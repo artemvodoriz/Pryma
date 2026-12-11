@@ -507,7 +507,9 @@ body,
 }
 
 .pryma-tool-btn.is-temp {
-  border-color: var(--accent);
+  background-color: rgba(79, 143, 247, 0.45);
+  border-color: rgba(79, 143, 247, 0.55);
+  color: #ffffff;
 }
 
 /* Color widget inside Color panel */

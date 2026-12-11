@@ -1,5 +1,6 @@
 import {
   getBrushMask,
+  packedToHex,
   unpackRgba,
   type BrushResizePreview,
   type BrushShape,
@@ -18,6 +19,10 @@ import { DocumentCompositor } from "./compositor";
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
 const AUTO_GRID_THRESHOLD = 8;
+
+const EYEDROPPER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M11 7l6 6M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4z" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 7l6 6M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4z" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)}") 3 17, crosshair`;
 
 /**
  * Viewport module: composites the document tree, renders pixelated canvas,
@@ -63,6 +68,8 @@ export class ViewportModule implements PrymaModule {
   private cursorPy = -1;
   private cursorInside = false;
   private cursorInViewport = false;
+  private mouseViewX = 0;
+  private mouseViewY = 0;
 
   private needsComposite = true;
   private rafId = 0;
@@ -248,9 +255,11 @@ export class ViewportModule implements PrymaModule {
           zoom: this.zoom,
         });
       }),
-      this.hub.events.on("tool:changed", ({ toolId }) => {
+      this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
-        this.fitButton.style.display = toolId === "zoom" ? "inline-block" : "none";
+        if (!temporary) {
+          this.fitButton.style.display = toolId === "zoom" ? "inline-block" : "none";
+        }
         this.updateCursorStyle();
         this.scheduleRender();
       }),
@@ -358,6 +367,12 @@ export class ViewportModule implements PrymaModule {
 
       this.updateCursorCoords(e.clientX, e.clientY);
       this.updateGuideHoverCursor(e.clientX, e.clientY);
+      if (this.activeTool === "eyedropper") {
+        const rect = this.canvas.getBoundingClientRect();
+        this.mouseViewX = e.clientX - rect.left;
+        this.mouseViewY = e.clientY - rect.top;
+        this.scheduleRender();
+      }
       const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
       this.hub.events.emit("viewport:pointermove", {
         x: px,
@@ -572,6 +587,8 @@ export class ViewportModule implements PrymaModule {
       this.canvas.style.cursor = "grab";
     } else if (this.activeTool === "zoom") {
       this.canvas.style.cursor = "zoom-in";
+    } else if (this.activeTool === "eyedropper") {
+      this.canvas.style.cursor = EYEDROPPER_CURSOR;
     } else if (this.transformOverlay) {
       this.canvas.style.cursor = this.transformOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
@@ -749,6 +766,14 @@ export class ViewportModule implements PrymaModule {
         this.resizePreview.shape,
         `${this.resizePreview.size}px`
       );
+    } else if (
+      !this.isPanning &&
+      !this.isSpaceDown &&
+      this.activeTool === "eyedropper" &&
+      this.cursorInViewport &&
+      this.cursorInside
+    ) {
+      this.renderEyedropperLoupe(ctx, docW, docH, state.primaryColor);
     } else if (
       !this.isPanning &&
       !this.isSpaceDown &&
@@ -1307,6 +1332,136 @@ export class ViewportModule implements PrymaModule {
     ctx.moveTo(axScreen, ayScreen - 7);
     ctx.lineTo(axScreen, ayScreen + 7);
     ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private renderEyedropperLoupe(
+    ctx: CanvasRenderingContext2D,
+    docW: number,
+    docH: number,
+    primaryColor: number
+  ): void {
+    const outerR = 38;
+    const innerR = 25;
+    const pillW = 64;
+    const pillH = 20;
+    const pillGap = 8;
+    const cx = Math.max(
+      outerR + 8,
+      Math.min(this.viewWidth - outerR - pillW - pillGap - 8, Math.round(this.mouseViewX + 46))
+    );
+    const cy = Math.max(
+      outerR + 8,
+      Math.min(this.viewHeight - outerR - 8, Math.round(this.mouseViewY - 42))
+    );
+
+    const sampleIdx = this.cursorPy * docW + this.cursorPx;
+    const sampledColor = this.compositeBuffer[sampleIdx] ?? 0;
+    const [pr, pg, pb, pa] = unpackRgba(primaryColor);
+    const [sr, sg, sb, sa] = unpackRgba(sampledColor);
+
+    ctx.save();
+
+    // Outer comparison ring: top = current primary color, bottom = hovered sample color
+    const drawHalfRing = (
+      startAngle: number,
+      endAngle: number,
+      r: number,
+      g: number,
+      b: number,
+      a: number
+    ) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR, startAngle, endAngle);
+      ctx.arc(cx, cy, innerR, endAngle, startAngle, true);
+      ctx.closePath();
+      ctx.clip();
+      if (this.checkerPattern) {
+        ctx.fillStyle = this.checkerPattern;
+        ctx.fillRect(cx - outerR, cy - outerR, outerR * 2, outerR * 2);
+      }
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+      ctx.fillRect(cx - outerR, cy - outerR, outerR * 2, outerR * 2);
+      ctx.restore();
+    };
+
+    drawHalfRing(Math.PI, Math.PI * 2, pr, pg, pb, pa);
+    drawHalfRing(0, Math.PI, sr, sg, sb, sa);
+
+    // Center magnified pixel lens (5x5 neighborhood around cursorPx, cursorPy)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.fillStyle = "#18181b";
+    ctx.fillRect(cx - innerR, cy - innerR, innerR * 2, innerR * 2);
+
+    const sampleRadius = 2;
+    const gridCount = sampleRadius * 2 + 1;
+    const cellSize = (innerR * 2) / gridCount;
+    ctx.imageSmoothingEnabled = false;
+    for (let dy = -sampleRadius; dy <= sampleRadius; dy++) {
+      for (let dx = -sampleRadius; dx <= sampleRadius; dx++) {
+        const px = this.cursorPx + dx;
+        const py = this.cursorPy + dy;
+        if (px < 0 || py < 0 || px >= docW || py >= docH) continue;
+        const col = this.compositeBuffer[py * docW + px] ?? 0;
+        const [cr, cg, cb, ca] = unpackRgba(col);
+        if (ca === 0) continue;
+        ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${ca / 255})`;
+        ctx.fillRect(
+          cx + (dx - 0.5) * cellSize,
+          cy + (dy - 0.5) * cellSize,
+          Math.ceil(cellSize),
+          Math.ceil(cellSize)
+        );
+      }
+    }
+
+    // Center target pixel outline inside lens
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.3)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - cellSize / 2, cy - cellSize / 2, cellSize, cellSize);
+    ctx.restore();
+
+    // Uniform 30% black contour on outer ring, inner lens, and semicircle dividers
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.3)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+    ctx.moveTo(cx + innerR, cy);
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+    ctx.moveTo(cx - outerR, cy);
+    ctx.lineTo(cx - innerR, cy);
+    ctx.moveTo(cx + innerR, cy);
+    ctx.lineTo(cx + outerR, cy);
+    ctx.stroke();
+
+    // Two color hex readout pills to the right of the ring
+    const currentHex = packedToHex(primaryColor).toUpperCase();
+    const sampleHex = sa === 0 ? "EMPTY" : packedToHex(sampledColor).toUpperCase();
+    const pillX = cx + outerR + pillGap;
+    const drawCodePill = (py: number, hex: string) => {
+      ctx.fillStyle = "rgba(28, 28, 34, 0.92)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(pillX, py, pillW, pillH, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#f4f4f5";
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hex, pillX + pillW / 2, py + pillH / 2 + 0.5);
+    };
+
+    drawCodePill(cy - pillH - 2, currentHex);
+    drawCodePill(cy + 2, sampleHex);
 
     ctx.restore();
   }

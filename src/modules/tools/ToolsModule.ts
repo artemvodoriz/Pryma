@@ -67,6 +67,7 @@ export class ToolsModule implements PrymaModule {
   private hotkeys!: HotkeyController;
 
   private activeTool: ToolId = "pencil";
+  private primaryTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
@@ -497,18 +498,25 @@ export class ToolsModule implements PrymaModule {
       this.finishMove();
     }
     this.activeTool = toolId;
-
-    for (const [id, btn] of this.buttonMap) {
-      btn.classList.toggle("is-active", id === toolId);
-      btn.classList.toggle("is-temp", id === toolId && temporary);
+    if (!temporary) {
+      this.primaryTool = toolId;
     }
 
-    const showBrush = toolId === "pencil" || toolId === "eraser";
-    const showSel = toolId === "marquee" || toolId === "lasso";
+    for (const [id, btn] of this.buttonMap) {
+      btn.classList.toggle("is-active", id === this.primaryTool);
+      btn.classList.toggle(
+        "is-temp",
+        temporary && id === toolId && id !== this.primaryTool
+      );
+    }
+
+    const optionsTool = temporary ? this.primaryTool : toolId;
+    const showBrush = optionsTool === "pencil" || optionsTool === "eraser";
+    const showSel = optionsTool === "marquee" || optionsTool === "lasso";
     this.sizeGroup.style.display = showBrush ? "flex" : "none";
     this.shapeGroup.style.display = showBrush ? "flex" : "none";
     this.opacityGroup.style.display = showBrush ? "flex" : "none";
-    this.ppLabel.style.display = toolId === "pencil" ? "flex" : "none";
+    this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
 
     this.hub.events.emit("tool:changed", { toolId, temporary });
