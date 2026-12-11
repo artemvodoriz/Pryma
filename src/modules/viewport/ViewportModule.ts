@@ -5,6 +5,7 @@ import {
   type BrushShape,
   type GuideLine,
   type GuideLineStyle,
+  type PixelGridMode,
   type PrymaHub,
   type PrymaModule,
   type SelectionPreview,
@@ -12,8 +13,6 @@ import {
   type ToolPixelPreview,
 } from "../../core";
 import { DocumentCompositor } from "./compositor";
-
-type GridMode = "auto" | "on" | "off";
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
@@ -37,7 +36,6 @@ export class ViewportModule implements PrymaModule {
   private compositeBuffer!: Uint32Array;
   private checkerPattern: CanvasPattern | null = null;
 
-  private gridButton!: HTMLButtonElement;
   private fitButton!: HTMLButtonElement;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -49,7 +47,7 @@ export class ViewportModule implements PrymaModule {
   private panY = 0;
   private zoom = 1;
 
-  private gridMode: GridMode = "auto";
+  private gridMode: PixelGridMode = "auto";
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
@@ -133,47 +131,21 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.length = 0;
 
     this.canvas.remove();
-    this.gridButton.remove();
     this.fitButton.remove();
   }
 
   private mountControls(hub: PrymaHub): void {
-    this.gridButton = document.createElement("button");
-    this.gridButton.type = "button";
-    this.gridButton.className = "pryma-btn-compact";
-    this.gridButton.title = "Toggle Pixel Grid (Auto >= 800% / On / Off)";
-    this.updateGridButtonLabel();
-    this.gridButton.addEventListener("click", () => {
-      this.gridMode =
-        this.gridMode === "auto"
-          ? "on"
-          : this.gridMode === "on"
-            ? "off"
-            : "auto";
-      this.updateGridButtonLabel();
-      this.scheduleRender();
-    });
-
     this.fitButton = document.createElement("button");
     this.fitButton.type = "button";
     this.fitButton.className = "pryma-btn-compact";
     this.fitButton.textContent = "Fit";
     this.fitButton.title = "Fit canvas to viewport";
+    this.fitButton.style.display = "none";
     this.fitButton.addEventListener("click", () => {
       this.fitToViewport();
     });
 
-    hub.ui.toolOptions.append(this.gridButton, this.fitButton);
-  }
-
-  private updateGridButtonLabel(): void {
-    const labels: Record<GridMode, string> = {
-      auto: "Grid: Auto",
-      on: "Grid: On",
-      off: "Grid: Off",
-    };
-    this.gridButton.textContent = labels[this.gridMode];
-    this.gridButton.classList.toggle("is-active", this.gridMode === "on");
+    hub.ui.toolOptions.append(this.fitButton);
   }
 
   private allocateOffscreenBuffers(): void {
@@ -275,7 +247,12 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("tool:changed", ({ toolId }) => {
         this.activeTool = toolId;
+        this.fitButton.style.display = toolId === "zoom" ? "inline-block" : "none";
         this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("viewport:grid-mode", ({ mode }) => {
+        this.gridMode = mode;
         this.scheduleRender();
       }),
       this.hub.events.on("tool:brush-size", ({ size }) => {

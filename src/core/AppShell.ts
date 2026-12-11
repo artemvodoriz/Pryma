@@ -1,5 +1,6 @@
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
+import { RightDockManager } from "./RightDockManager";
 import type { DocumentTabInfo, LayoutSlots, ToolId } from "./types";
 
 const PASTEL_TAB_COLORS = [
@@ -36,16 +37,19 @@ const TOOL_LABELS: Record<ToolId, string> = {
 export class AppShell {
   readonly slots: LayoutSlots;
 
+  private readonly menuBar: HTMLElement;
   private readonly tabsBar: HTMLElement;
   private readonly toolOptions: HTMLElement;
   private readonly workspace: HTMLElement;
   private readonly galleryHost: HTMLElement;
   private readonly statusBar: HTMLElement;
+  private readonly optionsObserver: MutationObserver;
 
   private readonly statusSize: HTMLElement;
   private readonly statusCoords: HTMLElement;
   private readonly statusZoom: HTMLElement;
   private readonly statusTool: HTMLElement;
+  private readonly rightDock: RightDockManager;
   private tabContextMenu: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -57,20 +61,16 @@ export class AppShell {
     root.innerHTML = "";
     root.className = "pryma-shell";
 
-    const header = document.createElement("header");
-    header.className = "pryma-topbar";
+    this.menuBar = document.createElement("div");
+    this.menuBar.className = "pryma-menubar";
 
     const topMenu = document.createElement("div");
     topMenu.className = "pryma-top-menu";
-    const brand = document.createElement("span");
-    brand.className = "pryma-brand";
-    brand.textContent = "Pryma";
-    topMenu.appendChild(brand);
 
     this.toolOptions = document.createElement("div");
-    this.toolOptions.className = "pryma-tool-options";
-
-    header.append(topMenu, this.toolOptions);
+    this.toolOptions.className = "pryma-tool-options-pill";
+    this.toolOptions.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.toolOptions.addEventListener("contextmenu", (e) => e.stopPropagation());
 
     this.tabsBar = document.createElement("nav");
     this.tabsBar.className = "pryma-tabs-bar";
@@ -78,16 +78,24 @@ export class AppShell {
     this.workspace = document.createElement("div");
     this.workspace.className = "pryma-workspace";
 
-    const leftToolbar = document.createElement("aside");
-    leftToolbar.className = "pryma-left-toolbar";
+    const toolsDock = document.createElement("div");
+    toolsDock.className = "pryma-tools-dock";
+    toolsDock.addEventListener("pointerdown", (e) => e.stopPropagation());
+    toolsDock.addEventListener("contextmenu", (e) => e.stopPropagation());
+
+    const topRightFloating = document.createElement("div");
+    topRightFloating.className = "pryma-floating-top-right";
+    topRightFloating.append(this.toolOptions, toolsDock);
 
     const viewport = document.createElement("main");
     viewport.className = "pryma-viewport-host";
+    viewport.appendChild(topRightFloating);
 
     const rightPanels = document.createElement("aside");
     rightPanels.className = "pryma-right-panels";
+    this.rightDock = new RightDockManager(rightPanels);
 
-    this.workspace.append(leftToolbar, viewport, rightPanels);
+    this.workspace.append(viewport, rightPanels);
 
     this.galleryHost = document.createElement("section");
     this.galleryHost.className = "pryma-gallery-host";
@@ -108,7 +116,7 @@ export class AppShell {
     );
 
     root.append(
-      header,
+      this.menuBar,
       this.tabsBar,
       this.galleryHost,
       this.workspace,
@@ -116,20 +124,35 @@ export class AppShell {
     );
 
     this.slots = {
+      menuBar: this.menuBar,
       topMenu,
       toolOptions: this.toolOptions,
-      leftToolbar,
+      toolsDock,
       viewport,
       rightPanels,
+      registerRightPanel: (config) => this.rightDock.register(config),
       gallery: this.galleryHost,
     };
+
+    this.optionsObserver = new MutationObserver(() =>
+      this.syncToolOptionsVisibility()
+    );
+    this.optionsObserver.observe(this.toolOptions, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style"],
+    });
 
     this.bindEvents();
     this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
     this.syncMode();
+    this.syncToolOptionsVisibility();
   }
 
   dispose(): void {
+    this.optionsObserver.disconnect();
+    this.rightDock.destroy();
     this.closeTabColorMenu();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -181,8 +204,26 @@ export class AppShell {
     const hasDoc = this.doc.hasActiveDocument();
     this.galleryHost.style.display = hasDoc ? "none" : "flex";
     this.workspace.style.display = hasDoc ? "flex" : "none";
-    this.toolOptions.style.visibility = hasDoc ? "visible" : "hidden";
     this.statusBar.style.display = hasDoc ? "flex" : "none";
+  }
+
+  private syncToolOptionsVisibility(): void {
+    let hasVisible = false;
+    for (const child of Array.from(this.toolOptions.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child.classList.contains("pryma-option-group")) {
+        for (const sub of Array.from(child.children)) {
+          if (sub instanceof HTMLElement && sub.style.display !== "none") {
+            hasVisible = true;
+            break;
+          }
+        }
+      } else if (child.style.display !== "none") {
+        hasVisible = true;
+      }
+      if (hasVisible) break;
+    }
+    this.toolOptions.style.display = hasVisible ? "flex" : "none";
   }
 
   private renderTabs(tabs: DocumentTabInfo[], activeTabId: string | null): void {

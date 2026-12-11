@@ -33,6 +33,7 @@ export {
   type LayerNode,
   type LayoutSlots,
   type PackedColor,
+  type PixelGridMode,
   type PixelPatch,
   type Rect,
   type RulerSettings,

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { PrymaHub, PrymaModule } from "../../core";
 import {
@@ -10,20 +11,27 @@ const CANVAS_PRESETS = [16, 32, 64, 128];
 
 /**
  * File module: New Canvas dialog, Open / Save .pryma projects via Tauri FS
- * (with web download/upload fallback), and Ctrl/Cmd+N/O/S shortcuts.
+ * (with web download/upload fallback), native macOS File menu integration,
+ * and Windows/Linux top menubar dropdown.
  */
 export class FileModule implements PrymaModule {
   readonly id = "mod-file";
 
   private hub!: PrymaHub;
-  private menuWrap!: HTMLElement;
-  private saveBtn!: HTMLButtonElement;
+  private menuWrap: HTMLElement | null = null;
+  private dropdownEl: HTMLElement | null = null;
+  private fileBtn: HTMLButtonElement | null = null;
+  private saveMenuItem: HTMLButtonElement | null = null;
+  private saveAsMenuItem: HTMLButtonElement | null = null;
+  private dropdownOpen = false;
   private modalOverlay: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
     this.hub = hub;
-    this.mountMenu();
+    if (!(this.isTauriRuntime() && this.isMacPlatform())) {
+      this.mountDesktopMenuBar();
+    }
     this.bindEvents();
   }
 
@@ -33,44 +41,114 @@ export class FileModule implements PrymaModule {
     }
     this.unsubscribers.length = 0;
     this.closeNewDialog();
-    this.menuWrap.remove();
+    this.menuWrap?.remove();
   }
 
-  private mountMenu(): void {
+  private isMacPlatform(): boolean {
+    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  }
+
+  private mountDesktopMenuBar(): void {
     this.menuWrap = document.createElement("div");
-    this.menuWrap.className = "pryma-file-menu";
+    this.menuWrap.className = "pryma-menubar-item";
 
-    const newBtn = this.createMenuBtn("New", "New Canvas (Ctrl/Cmd+N)", () =>
-      this.openNewDialog()
-    );
-    const openBtn = this.createMenuBtn("Open", "Open .pryma (Ctrl/Cmd+O)", () =>
-      void this.handleOpen()
-    );
-    this.saveBtn = this.createMenuBtn("Save", "Save .pryma (Ctrl/Cmd+S)", () =>
-      void this.handleSave()
-    );
-    this.saveBtn.disabled = !this.hub.doc.hasActiveDocument();
+    this.fileBtn = document.createElement("button");
+    this.fileBtn.type = "button";
+    this.fileBtn.className = "pryma-menubar-btn";
+    this.fileBtn.textContent = "File";
+    this.fileBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.fileBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setDropdownOpen(!this.dropdownOpen);
+    });
 
-    this.menuWrap.append(newBtn, openBtn, this.saveBtn);
-    this.hub.ui.topMenu.appendChild(this.menuWrap);
+    this.dropdownEl = document.createElement("div");
+    this.dropdownEl.className = "pryma-menubar-dropdown";
+    this.dropdownEl.style.display = "none";
+    this.dropdownEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const newItem = this.createDropdownItem("New Canvas...", "Ctrl+N", () => {
+      this.setDropdownOpen(false);
+      this.openNewDialog();
+    });
+    const openItem = this.createDropdownItem("Open...", "Ctrl+O", () => {
+      this.setDropdownOpen(false);
+      void this.handleOpen();
+    });
+
+    const sep = document.createElement("div");
+    sep.className = "pryma-menubar-sep";
+
+    this.saveMenuItem = this.createDropdownItem("Save", "Ctrl+S", () => {
+      this.setDropdownOpen(false);
+      void this.handleSave(false);
+    });
+    this.saveAsMenuItem = this.createDropdownItem(
+      "Save As...",
+      "Ctrl+Shift+S",
+      () => {
+        this.setDropdownOpen(false);
+        void this.handleSave(true);
+      }
+    );
+
+    this.dropdownEl.append(
+      newItem,
+      openItem,
+      sep,
+      this.saveMenuItem,
+      this.saveAsMenuItem
+    );
+
+    this.menuWrap.append(this.fileBtn, this.dropdownEl);
+    this.hub.ui.menuBar.appendChild(this.menuWrap);
+    this.syncMenuState();
   }
 
-  private createMenuBtn(
+  private createDropdownItem(
     label: string,
-    title: string,
+    shortcut: string,
     onClick: () => void
   ): HTMLButtonElement {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "pryma-btn-compact";
-    btn.textContent = label;
-    btn.title = title;
+    btn.className = "pryma-menubar-option";
+
+    const lblSpan = document.createElement("span");
+    lblSpan.textContent = label;
+    const keySpan = document.createElement("span");
+    keySpan.className = "pryma-menubar-shortcut";
+    keySpan.textContent = shortcut;
+
+    btn.append(lblSpan, keySpan);
     btn.addEventListener("click", onClick);
     return btn;
   }
 
+  private setDropdownOpen(open: boolean): void {
+    this.dropdownOpen = open;
+    if (this.dropdownEl) {
+      this.dropdownEl.style.display = open ? "flex" : "none";
+    }
+    this.fileBtn?.classList.toggle("is-active", open);
+  }
+
+  private syncMenuState(): void {
+    const hasDoc = this.hub.doc.hasActiveDocument();
+    if (this.saveMenuItem) this.saveMenuItem.disabled = !hasDoc;
+    if (this.saveAsMenuItem) this.saveAsMenuItem.disabled = !hasDoc;
+  }
+
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.dropdownOpen) {
+        this.setDropdownOpen(false);
+        return;
+      }
+
+      // On macOS Tauri, native menu accelerators handle Cmd+N/O/S via "menu-action"
+      if (this.isTauriRuntime() && this.isMacPlatform()) return;
+
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       if (e.code === "KeyN") {
@@ -85,12 +163,39 @@ export class FileModule implements PrymaModule {
       }
     };
 
+    const onOutsidePointer = (e: PointerEvent) => {
+      if (!this.dropdownOpen || !this.menuWrap) return;
+      if (e.target instanceof Node && !this.menuWrap.contains(e.target)) {
+        this.setDropdownOpen(false);
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onOutsidePointer);
+
+    if (this.isTauriRuntime()) {
+      void listen<string>("menu-action", (event) => {
+        const action = event.payload;
+        if (action === "file-new") {
+          this.openNewDialog();
+        } else if (action === "file-open") {
+          void this.handleOpen();
+        } else if (action === "file-save") {
+          void this.handleSave(false);
+        } else if (action === "file-save-as") {
+          void this.handleSave(true);
+        }
+      }).then((unlisten) => {
+        this.unsubscribers.push(unlisten);
+      });
+    }
+
     this.unsubscribers.push(
-      () => window.removeEventListener("keydown", onKeyDown),
-      this.hub.events.on("tabs:changed", () => {
-        this.saveBtn.disabled = !this.hub.doc.hasActiveDocument();
-      }),
+      () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("pointerdown", onOutsidePointer);
+      },
+      this.hub.events.on("tabs:changed", () => this.syncMenuState()),
       this.hub.events.on("file:new-request", () => this.openNewDialog()),
       this.hub.events.on("file:open-request", () => void this.handleOpen()),
       this.hub.events.on("file:open-path-request", ({ path }) => {

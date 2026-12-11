@@ -1,6 +1,7 @@
 import type {
   GuideLine,
   GuideLineStyle,
+  PixelGridMode,
   PrymaHub,
   PrymaModule,
   ToolId,
@@ -135,6 +136,8 @@ export class RulersModule implements PrymaModule {
   private toggleGuidesBtn!: HTMLButtonElement;
   private snapInput!: HTMLInputElement;
   private readonly snapPresetBtns = new Map<number, HTMLButtonElement>();
+  private readonly gridModeBtns = new Map<PixelGridMode, HTMLButtonElement>();
+  private gridMode: PixelGridMode = "auto";
   private guideColorInput!: HTMLInputElement;
   private readonly guideStyleBtns = new Map<GuideLineStyle, HTMLButtonElement>();
   private guideOpacityInput!: HTMLInputElement;
@@ -380,9 +383,34 @@ export class RulersModule implements PrymaModule {
 
     opacityRow.append(opLabel, this.guideOpacityInput, this.guideOpacityValue);
 
+    // Pixel Grid mode
+    const gridHeader = document.createElement("div");
+    gridHeader.className = "pryma-ruler-popover-label";
+    gridHeader.textContent = "Pixel Grid";
+
+    const gridRow = document.createElement("div");
+    gridRow.className = "pryma-ruler-snap-row";
+    const gridModes: Array<{ mode: PixelGridMode; label: string }> = [
+      { mode: "auto", label: "Auto (≥800%)" },
+      { mode: "on", label: "On" },
+      { mode: "off", label: "Off" },
+    ];
+    for (const def of gridModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => this.setGridMode(def.mode));
+      this.gridModeBtns.set(def.mode, btn);
+      gridRow.appendChild(btn);
+    }
+    this.syncGridButtons();
+
     this.popoverEl.append(
       title,
       visLabel,
+      gridHeader,
+      gridRow,
       snapHeader,
       snapRow,
       colorHeader,
@@ -490,6 +518,19 @@ export class RulersModule implements PrymaModule {
   private syncSnapButtons(): void {
     for (const [step, btn] of this.snapPresetBtns) {
       btn.classList.toggle("is-active", step === this.snapStep);
+    }
+  }
+
+  private setGridMode(mode: PixelGridMode): void {
+    if (this.gridMode === mode) return;
+    this.gridMode = mode;
+    this.syncGridButtons();
+    this.hub.events.emit("viewport:grid-mode", { mode });
+  }
+
+  private syncGridButtons(): void {
+    for (const [mode, btn] of this.gridModeBtns) {
+      btn.classList.toggle("is-active", mode === this.gridMode);
     }
   }
 
@@ -1223,6 +1264,7 @@ export class RulersModule implements PrymaModule {
     this.topCanvas.style.display = display;
     this.leftCanvas.style.display = display;
     this.showRulersCheck.checked = this.visible;
+    this.hub.ui.viewport.classList.toggle("pryma-has-rulers", this.visible);
 
     const offset = this.visible ? RULER_SIZE + 8 : 8;
     this.settingsBtn.style.top = `${offset}px`;

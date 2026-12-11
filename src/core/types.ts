@@ -100,12 +100,22 @@ export interface DocumentTabInfo {
   tabColor: string | null;
 }
 
+export interface RightPanelConfig {
+  id: string;
+  title: string;
+  /** Tabler SVG icon markup (18x18) */
+  iconSvg: string;
+  element: HTMLElement;
+}
+
 export interface LayoutSlots {
+  menuBar: HTMLElement;
   topMenu: HTMLElement;
   toolOptions: HTMLElement;
-  leftToolbar: HTMLElement;
+  toolsDock: HTMLElement;
   viewport: HTMLElement;
   rightPanels: HTMLElement;
+  registerRightPanel(config: RightPanelConfig): void;
   gallery: HTMLElement;
 }
 
@@ -117,6 +127,8 @@ export interface Command {
 }
 
 export type BrushShape = "circle" | "square";
+
+export type PixelGridMode = "auto" | "on" | "off";
 
 export interface ViewportPointerPayload {
   /** Pixel X in document space */
@@ -209,6 +221,7 @@ export interface CoreEventMap {
   "viewport:zoom": { zoom: number };
   "viewport:transform": ViewportTransform;
   "viewport:sync-camera": Record<string, never>;
+  "viewport:grid-mode": { mode: PixelGridMode };
   "viewport:zoom-at": { factor: number; px: number; py: number };
   "viewport:pointerdown": ViewportPointerPayload;
   "viewport:pointermove": ViewportPointerPayload;

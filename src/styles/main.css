@@ -40,6 +40,98 @@ body,
   height: 100%;
 }
 
+.pryma-menubar {
+  height: 24px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  gap: 4px;
+  background-color: #141418;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pryma-menubar:empty {
+  display: none;
+}
+
+.pryma-menubar-item {
+  position: relative;
+}
+
+.pryma-menubar-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pryma-menubar-btn:hover,
+.pryma-menubar-btn.is-active {
+  background-color: var(--bg-panel-elevated);
+}
+
+.pryma-menubar-dropdown {
+  position: absolute;
+  top: 22px;
+  left: 0;
+  z-index: 1300;
+  min-width: 196px;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background-color: var(--bg-panel);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pryma-menubar-option {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+}
+
+.pryma-menubar-option:hover:not(:disabled) {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-menubar-option:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pryma-menubar-shortcut {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.pryma-menubar-option:hover:not(:disabled) .pryma-menubar-shortcut {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.pryma-menubar-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background-color: var(--border-subtle);
+}
+
 .pryma-topbar {
   height: 34px;
   flex-shrink: 0;
@@ -66,12 +158,54 @@ body,
   border-right: 1px solid var(--border-subtle);
 }
 
-.pryma-tool-options {
+.pryma-floating-top-right {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 25;
+  max-width: calc(100% - 52px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pryma-viewport-host.pryma-has-rulers .pryma-floating-top-right {
+  top: 26px;
+  right: 8px;
+  max-width: calc(100% - 70px);
+}
+
+.pryma-tool-options-pill {
+  height: 34px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0 10px;
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1;
-  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background-color: rgba(35, 35, 40, 0.9);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  overflow-x: auto;
+  pointer-events: auto;
+}
+
+.pryma-tools-dock {
+  width: 34px;
+  flex-shrink: 0;
+  padding: 3px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background-color: rgba(35, 35, 40, 0.9);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
 }
 
 .pryma-workspace {
@@ -102,6 +236,96 @@ body,
 }
 
 .pryma-right-panels {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.pryma-right-panels:empty {
+  display: none;
+}
+
+.pryma-right-icon-wrap {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.pryma-right-icon-wrap[hidden] {
+  display: none;
+}
+
+.pryma-right-icon-dock {
+  position: relative;
+  width: 34px;
+  padding: 3px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background-color: var(--bg-panel);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.pryma-right-icon-dock.is-drop-target {
+  background-color: rgba(74, 144, 226, 0.14);
+  border-left-color: var(--accent);
+}
+
+.pryma-right-icon-btn {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.pryma-right-icon-btn svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-right-icon-btn:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+.pryma-right-icon-btn.is-active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-right-flyout {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  width: 240px;
+  max-height: 100%;
+  overflow-y: auto;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-right: none;
+  border-radius: 6px 0 0 6px;
+  box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.45);
+  z-index: 30;
+}
+
+.pryma-right-flyout[hidden] {
+  display: none;
+}
+
+.pryma-right-pinned-dock {
+  position: relative;
   width: 240px;
   flex-shrink: 0;
   display: flex;
@@ -111,8 +335,85 @@ body,
   overflow-y: auto;
 }
 
-.pryma-right-panels:empty {
+.pryma-right-pinned-dock[hidden] {
   display: none;
+}
+
+.pryma-right-pinned-dock.is-drop-target {
+  background-color: rgba(74, 144, 226, 0.06);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.pryma-dock-insert-line {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background-color: var(--accent);
+  box-shadow: 0 0 8px rgba(74, 144, 226, 0.85);
+  pointer-events: none;
+  z-index: 45;
+}
+
+.pryma-dock-insert-line[hidden] {
+  display: none;
+}
+
+.pryma-right-drop-edge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  background-color: rgba(74, 144, 226, 0.35);
+  pointer-events: none;
+  z-index: 40;
+}
+
+.pryma-right-drop-edge[hidden] {
+  display: none;
+}
+
+.pryma-right-drop-edge.is-active {
+  width: 10px;
+  background-color: var(--accent);
+}
+
+.pryma-right-drag-ghost {
+  position: fixed;
+  z-index: 200;
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background-color: var(--bg-panel-elevated);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.pryma-right-drag-ghost svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75;
+}
+
+.pryma-panel-header {
+  cursor: grab;
+  user-select: none;
+}
+
+.pryma-panel-pin-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
+  pointer-events: none;
 }
 
 .pryma-left-toolbar:empty {
@@ -158,10 +459,10 @@ body,
   color: #ffffff;
 }
 
-/* Tool buttons in left toolbar */
+/* Tool buttons in floating dock */
 .pryma-tool-btn {
-  width: 32px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -195,14 +496,13 @@ body,
   border-color: var(--accent);
 }
 
-/* Color widget in left toolbar */
+/* Color widget inside Color panel */
 .pryma-color-widget {
-  margin-top: auto;
-  padding-top: 8px;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding-right: 4px;
+  border-right: 1px solid var(--border-subtle);
 }
 
 .pryma-swatch-stack {
@@ -656,8 +956,9 @@ body,
 }
 
 .pryma-ruler-fab svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
   pointer-events: none;
 }
 
@@ -799,6 +1100,41 @@ body,
   border-color: #ef4444;
   background-color: rgba(239, 68, 68, 0.18);
   color: #ffffff;
+}
+
+/* Brush & Eraser context menu + options */
+.pryma-option-range {
+  width: 72px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pryma-option-val {
+  min-width: 32px;
+  font-size: 11px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pryma-brush-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 236px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background-color: var(--bg-panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pryma-brush-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* Tabs bar */

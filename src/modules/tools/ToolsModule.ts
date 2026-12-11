@@ -1,6 +1,8 @@
 import {
   createPixelEditCommand,
   getBrushMask,
+  packRgba,
+  unpackRgba,
   type BrushShape,
   type LayerNode,
   type PackedColor,
@@ -52,7 +54,7 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "zoom", badge: "Z", title: "Zoom (Z)" },
 ];
 
-const MAX_BRUSH_SIZE = 64;
+const MAX_BRUSH_SIZE = 256;
 
 /**
  * Tools module: unified Spring-Loaded hotkey controller, left toolbar,
@@ -67,6 +69,7 @@ export class ToolsModule implements PrymaModule {
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
+  private brushOpacity = 100;
   private pixelPerfect = true;
   private selectionMode: SelectionMode = "replace";
 
@@ -76,10 +79,15 @@ export class ToolsModule implements PrymaModule {
   private sizeInput!: HTMLInputElement;
   private shapeGroup!: HTMLElement;
   private readonly shapeButtons = new Map<BrushShape, HTMLButtonElement>();
+  private opacityGroup!: HTMLElement;
+  private opacityInput!: HTMLInputElement;
+  private opacityLabelVal!: HTMLElement;
   private ppLabel!: HTMLLabelElement;
   private ppCheckbox!: HTMLInputElement;
   private selModeGroup!: HTMLElement;
   private readonly selModeButtons = new Map<SelectionMode, HTMLButtonElement>();
+  private brushContextMenu: HTMLElement | null = null;
+  private brushMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
 
   // Ctrl+Opt+Drag brush resize state
   private isResizingBrush = false;
@@ -98,6 +106,7 @@ export class ToolsModule implements PrymaModule {
   private isDrawing = false;
   private strokeLayerId: string | null = null;
   private strokeStartBuffer: Uint32Array | null = null;
+  private strokeTouched: Uint8Array | null = null;
   private strokeColor: PackedColor = 0;
   private strokeOrigin: Point = { x: 0, y: 0 };
   private strokeLastPoint: Point = { x: 0, y: 0 };
@@ -156,6 +165,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.closeBrushContextMenu();
     this.hotkeys.dispose();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -186,7 +196,7 @@ export class ToolsModule implements PrymaModule {
         this.setTool(def.id, false);
       });
       this.buttonMap.set(def.id, btn);
-      this.hub.ui.leftToolbar.appendChild(btn);
+      this.hub.ui.toolsDock.appendChild(btn);
     }
   }
 
@@ -229,6 +239,28 @@ export class ToolsModule implements PrymaModule {
     }
     this.syncBrushShapeButtons();
 
+    this.opacityGroup = document.createElement("label");
+    this.opacityGroup.className = "pryma-option-group";
+    this.opacityGroup.textContent = "Opacity:";
+
+    this.opacityInput = document.createElement("input");
+    this.opacityInput.type = "range";
+    this.opacityInput.min = "1";
+    this.opacityInput.max = "100";
+    this.opacityInput.value = String(this.brushOpacity);
+    this.opacityInput.className = "pryma-option-range";
+    this.opacityInput.title = "Brush opacity (1–100%)";
+
+    this.opacityLabelVal = document.createElement("span");
+    this.opacityLabelVal.className = "pryma-option-val";
+    this.opacityLabelVal.textContent = `${this.brushOpacity}%`;
+
+    this.opacityInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(this.opacityInput.value, 10);
+      this.setBrushOpacity(Number.isNaN(parsed) ? 100 : parsed);
+    });
+    this.opacityGroup.append(this.opacityInput, this.opacityLabelVal);
+
     this.ppLabel = document.createElement("label");
     this.ppLabel.className = "pryma-option-check";
     this.ppLabel.title = "Remove redundant L-shaped corners on 1px strokes";
@@ -268,10 +300,19 @@ export class ToolsModule implements PrymaModule {
     this.optionsWrap.append(
       this.sizeGroup,
       this.shapeGroup,
+      this.opacityGroup,
       this.ppLabel,
       this.selModeGroup
     );
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
+  }
+
+  private setBrushOpacity(next: number): void {
+    const clamped = Math.max(1, Math.min(100, Math.round(next)));
+    this.brushOpacity = clamped;
+    this.opacityInput.value = String(clamped);
+    this.opacityLabelVal.textContent = `${clamped}%`;
+    this.updateShiftLinePreview();
   }
 
   private syncBrushShapeButtons(): void {
@@ -296,6 +337,11 @@ export class ToolsModule implements PrymaModule {
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.brushContextMenu) {
+        this.closeBrushContextMenu();
+        return;
+      }
+
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         if (!this.isShiftDown) {
           this.isShiftDown = true;
@@ -405,6 +451,7 @@ export class ToolsModule implements PrymaModule {
     const showSel = toolId === "marquee" || toolId === "lasso";
     this.sizeGroup.style.display = showBrush ? "flex" : "none";
     this.shapeGroup.style.display = showBrush ? "flex" : "none";
+    this.opacityGroup.style.display = showBrush ? "flex" : "none";
     this.ppLabel.style.display = toolId === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
 
@@ -468,7 +515,11 @@ export class ToolsModule implements PrymaModule {
         });
         return;
       }
-      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) {
+        this.openBrushContextMenu(e.clientX, e.clientY);
+        return;
+      }
+      if (e.button !== 0) return;
       this.beginStroke(e);
       return;
     }
@@ -635,6 +686,8 @@ export class ToolsModule implements PrymaModule {
     this.clearShiftLinePreview();
     this.strokeLayerId = layer.id;
     this.strokeStartBuffer = new Uint32Array(layer.pixels);
+    this.strokeTouched =
+      this.brushOpacity < 100 ? new Uint8Array(state.width * state.height) : null;
     this.strokeColor = color;
     this.strokeOrigin = { x: e.x, y: e.y };
     this.strokeLastPoint = { x: e.x, y: e.y };
@@ -679,6 +732,7 @@ export class ToolsModule implements PrymaModule {
 
     if (e.shiftKey) {
       layer.pixels.set(this.strokeStartBuffer);
+      this.strokeTouched?.fill(0);
       this.strokeDirty = null;
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
@@ -725,6 +779,7 @@ export class ToolsModule implements PrymaModule {
         this.strokeRawPath.push(segment[i]);
       }
       layer.pixels.set(this.strokeStartBuffer);
+      this.strokeTouched?.fill(0);
       this.strokeDirty = null;
       const filtered = filterPixelPerfect(this.strokeRawPath);
       this.stampPoints(layer.pixels, filtered);
@@ -814,10 +869,18 @@ export class ToolsModule implements PrymaModule {
           this.lastCursor.y
         );
 
+    const [pr, pg, pb] = unpackRgba(this.hub.doc.getState().primaryColor);
+    const previewColor = packRgba(
+      pr,
+      pg,
+      pb,
+      Math.round((this.brushOpacity / 100) * 255)
+    );
+
     this.hasPixelPreview = true;
     this.hub.events.emit("tool:preview-pixels", {
       kind: this.activeTool === "eraser" ? "erase" : "draw",
-      color: this.hub.doc.getState().primaryColor,
+      color: previewColor,
       size: this.brushSize,
       shape: this.brushShape,
       points,
@@ -828,8 +891,132 @@ export class ToolsModule implements PrymaModule {
     this.isDrawing = false;
     this.strokeLayerId = null;
     this.strokeStartBuffer = null;
+    this.strokeTouched = null;
     this.strokeRawPath = [];
     this.strokeDirty = null;
+  }
+
+  private openBrushContextMenu(clientX: number, clientY: number): void {
+    this.closeBrushContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-brush-menu";
+    menu.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const title = document.createElement("div");
+    title.className = "pryma-ruler-popover-title";
+    title.textContent =
+      this.activeTool === "eraser" ? "Eraser Settings" : "Pencil Settings";
+
+    // Size row
+    const sizeRow = document.createElement("div");
+    sizeRow.className = "pryma-brush-menu-row";
+    const sizeLbl = document.createElement("span");
+    sizeLbl.className = "pryma-ruler-popover-label";
+    sizeLbl.textContent = "Size";
+    const sizeSlider = document.createElement("input");
+    sizeSlider.type = "range";
+    sizeSlider.min = "1";
+    sizeSlider.max = String(MAX_BRUSH_SIZE);
+    sizeSlider.value = String(this.brushSize);
+    sizeSlider.className = "pryma-opacity-slider";
+    const sizeVal = document.createElement("span");
+    sizeVal.className = "pryma-opacity-value";
+    sizeVal.textContent = `${this.brushSize}px`;
+    sizeSlider.addEventListener("input", () => {
+      const next = Number.parseInt(sizeSlider.value, 10) || 1;
+      this.setBrushSize(next);
+      sizeVal.textContent = `${this.brushSize}px`;
+    });
+    sizeRow.append(sizeLbl, sizeSlider, sizeVal);
+
+    // Shape row
+    const shapeRow = document.createElement("div");
+    shapeRow.className = "pryma-brush-menu-row";
+    const shapeLbl = document.createElement("span");
+    shapeLbl.className = "pryma-ruler-popover-label";
+    shapeLbl.textContent = "Shape";
+    const shapeBtnsWrap = document.createElement("div");
+    shapeBtnsWrap.className = "pryma-ruler-snap-row";
+
+    const circleBtn = document.createElement("button");
+    circleBtn.type = "button";
+    circleBtn.className = `pryma-btn-compact ${
+      this.brushShape === "circle" ? "is-active" : ""
+    }`;
+    circleBtn.textContent = "● Circle";
+
+    const squareBtn = document.createElement("button");
+    squareBtn.type = "button";
+    squareBtn.className = `pryma-btn-compact ${
+      this.brushShape === "square" ? "is-active" : ""
+    }`;
+    squareBtn.textContent = "■ Square";
+
+    circleBtn.addEventListener("click", () => {
+      this.setBrushShape("circle");
+      circleBtn.classList.add("is-active");
+      squareBtn.classList.remove("is-active");
+    });
+    squareBtn.addEventListener("click", () => {
+      this.setBrushShape("square");
+      squareBtn.classList.add("is-active");
+      circleBtn.classList.remove("is-active");
+    });
+
+    shapeBtnsWrap.append(circleBtn, squareBtn);
+    shapeRow.append(shapeLbl, shapeBtnsWrap);
+
+    // Opacity row
+    const opRow = document.createElement("div");
+    opRow.className = "pryma-brush-menu-row";
+    const opLbl = document.createElement("span");
+    opLbl.className = "pryma-ruler-popover-label";
+    opLbl.textContent = "Opacity";
+    const opSlider = document.createElement("input");
+    opSlider.type = "range";
+    opSlider.min = "1";
+    opSlider.max = "100";
+    opSlider.value = String(this.brushOpacity);
+    opSlider.className = "pryma-opacity-slider";
+    const opVal = document.createElement("span");
+    opVal.className = "pryma-opacity-value";
+    opVal.textContent = `${this.brushOpacity}%`;
+    opSlider.addEventListener("input", () => {
+      const next = Number.parseInt(opSlider.value, 10) || 100;
+      this.setBrushOpacity(next);
+      opVal.textContent = `${this.brushOpacity}%`;
+    });
+    opRow.append(opLbl, opSlider, opVal);
+
+    menu.append(title, sizeRow, shapeRow, opRow);
+    document.body.appendChild(menu);
+
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+
+    const onOutside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.contains(e.target)) {
+        this.closeBrushContextMenu();
+      }
+    };
+    this.brushMenuOutsideHandler = onOutside;
+    window.addEventListener("pointerdown", onOutside, true);
+    this.brushContextMenu = menu;
+  }
+
+  private closeBrushContextMenu(): void {
+    if (this.brushMenuOutsideHandler) {
+      window.removeEventListener("pointerdown", this.brushMenuOutsideHandler, true);
+      this.brushMenuOutsideHandler = null;
+    }
+    if (this.brushContextMenu) {
+      this.brushContextMenu.remove();
+      this.brushContextMenu = null;
+    }
   }
 
   private stampPoints(pixels: Uint32Array, points: Point[]): void {
@@ -854,6 +1041,11 @@ export class ToolsModule implements PrymaModule {
 
     if (x0 > x1 || y0 > y1) return;
 
+    const fullOpacity = this.brushOpacity >= 100;
+    const opacityScale = this.brushOpacity / 100;
+    const isEraser = this.activeTool === "eraser";
+    const [sr, sg, sb] = unpackRgba(this.strokeColor);
+
     for (let y = y0; y <= y1; y++) {
       const rowOffset = y * width;
       const maskRow = (y - yBase) * s;
@@ -861,7 +1053,37 @@ export class ToolsModule implements PrymaModule {
         if (mask[maskRow + (x - xBase)] === 0) continue;
         const idx = rowOffset + x;
         if (hasSelection && selectionMask[idx] === 0) continue;
-        pixels[idx] = this.strokeColor;
+
+        if (fullOpacity) {
+          pixels[idx] = this.strokeColor;
+        } else if (this.strokeTouched && this.strokeStartBuffer) {
+          if (this.strokeTouched[idx] !== 0) continue;
+          this.strokeTouched[idx] = 1;
+
+          const base = this.strokeStartBuffer[idx];
+          if (isEraser) {
+            const baseA = (base >>> 24) & 0xff;
+            const nextA = Math.round(baseA * (1 - opacityScale));
+            pixels[idx] =
+              nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
+          } else {
+            const sa = opacityScale;
+            const da = ((base >>> 24) & 0xff) / 255;
+            if (da === 0) {
+              pixels[idx] = packRgba(sr, sg, sb, Math.round(sa * 255));
+            } else {
+              const invSa = 1 - sa;
+              const outA = sa + da * invSa;
+              const [dr, dg, db] = unpackRgba(base);
+              pixels[idx] = packRgba(
+                Math.round((sr * sa + dr * da * invSa) / outA),
+                Math.round((sg * sa + dg * da * invSa) / outA),
+                Math.round((sb * sa + db * da * invSa) / outA),
+                Math.round(outA * 255)
+              );
+            }
+          }
+        }
         this.expandDirty(x, y);
       }
     }

@@ -45,7 +45,6 @@ export class ColorModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
-    this.mountToolbarWidget();
     this.mountRightPanel();
     this.syncFromStore();
     this.bindEvents();
@@ -56,11 +55,10 @@ export class ColorModule implements PrymaModule {
       unsub();
     }
     this.unsubscribers.length = 0;
-    this.toolbarSwatchBox.remove();
     this.panelEl.remove();
   }
 
-  private mountToolbarWidget(): void {
+  private buildSwatchWidget(): HTMLElement {
     this.toolbarSwatchBox = document.createElement("div");
     this.toolbarSwatchBox.className = "pryma-color-widget";
 
@@ -108,7 +106,7 @@ export class ColorModule implements PrymaModule {
 
     actions.append(swapBtn, resetBtn);
     this.toolbarSwatchBox.append(stack, actions);
-    this.hub.ui.leftToolbar.appendChild(this.toolbarSwatchBox);
+    return this.toolbarSwatchBox;
   }
 
   private mountRightPanel(): void {
@@ -159,7 +157,7 @@ export class ColorModule implements PrymaModule {
       }
     });
 
-    pickerRow.append(this.colorPicker, this.hexInput);
+    pickerRow.append(this.buildSwatchWidget(), this.colorPicker, this.hexInput);
 
     const paletteGrid = document.createElement("div");
     paletteGrid.className = "pryma-palette-grid";
@@ -181,7 +179,13 @@ export class ColorModule implements PrymaModule {
 
     body.append(pickerRow, paletteGrid);
     this.panelEl.append(header, body);
-    this.hub.ui.rightPanels.appendChild(this.panelEl);
+    this.hub.ui.registerRightPanel({
+      id: "color",
+      title: "Color",
+      iconSvg:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a9 9 0 0 1 0 -18c4.97 0 9 3.582 9 8c0 1.06 -.474 2.078 -1.318 2.828c-.844 .75 -1.989 1.172 -3.182 1.172h-2.5a2 2 0 0 0 -1 3.75a1.3 1.3 0 0 1 -1 2.25"/><path d="M8.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M16.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></svg>',
+      element: this.panelEl,
+    });
   }
 
   private bindEvents(): void {

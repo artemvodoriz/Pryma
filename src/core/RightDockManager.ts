@@ -1,0 +1,494 @@
+import type { RightPanelConfig } from "./types";
+
+type DockZone = "icon" | "pinned";
+
+interface SavedDockLayout {
+  iconOrder: string[];
+  pinnedOrder: string[];
+}
+
+interface RegisteredPanel {
+  config: RightPanelConfig;
+  iconBtn: HTMLButtonElement;
+  pinBtn: HTMLButtonElement;
+  headerEl: HTMLElement | null;
+}
+
+const STORAGE_KEY = "pryma.rightDockLayout.v1";
+
+const PIN_TO_RIGHT_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M9 10l2 2l-2 2"/></svg>';
+
+const COLLAPSE_TO_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M11 10l-2 2l2 2"/></svg>';
+
+/**
+ * Manages Photoshop-style right-side dockable panels:
+ * - Collapsed vertical icon strip with focus-dismissed flyout popovers
+ * - Pinned far-right column for stacking always-open panels
+ * - Drag-and-drop & 1-click pinning/collapsing with localStorage persistence
+ */
+export class RightDockManager {
+  private readonly panels = new Map<string, RegisteredPanel>();
+  private iconOrder: string[] = [];
+  private pinnedOrder: string[] = [];
+  private openFlyoutId: string | null = null;
+  private savedLayout: SavedDockLayout;
+
+  private readonly iconDockWrap: HTMLElement;
+  private readonly iconDockEl: HTMLElement;
+  private readonly iconInsertLineEl: HTMLElement;
+  private readonly flyoutEl: HTMLElement;
+  private readonly pinnedDockEl: HTMLElement;
+  private readonly pinnedInsertLineEl: HTMLElement;
+  private readonly rightEdgeDropEl: HTMLElement;
+
+  private suppressNextClick = false;
+  private dragState: {
+    panelId: string;
+    sourceZone: DockZone;
+    startX: number;
+    startY: number;
+    active: boolean;
+    ghostEl: HTMLElement | null;
+    targetZone: DockZone | null;
+    targetIndex: number;
+  } | null = null;
+
+  constructor(private readonly hostEl: HTMLElement) {
+    this.savedLayout = this.loadLayout();
+
+    this.iconDockWrap = document.createElement("div");
+    this.iconDockWrap.className = "pryma-right-icon-wrap";
+
+    this.iconDockEl = document.createElement("div");
+    this.iconDockEl.className = "pryma-right-icon-dock";
+
+    this.iconInsertLineEl = document.createElement("div");
+    this.iconInsertLineEl.className = "pryma-dock-insert-line";
+    this.iconInsertLineEl.hidden = true;
+
+    this.flyoutEl = document.createElement("div");
+    this.flyoutEl.className = "pryma-right-flyout";
+    this.flyoutEl.hidden = true;
+
+    this.iconDockWrap.append(this.flyoutEl, this.iconDockEl);
+
+    this.pinnedDockEl = document.createElement("div");
+    this.pinnedDockEl.className = "pryma-right-pinned-dock";
+
+    this.pinnedInsertLineEl = document.createElement("div");
+    this.pinnedInsertLineEl.className = "pryma-dock-insert-line";
+    this.pinnedInsertLineEl.hidden = true;
+
+    this.rightEdgeDropEl = document.createElement("div");
+    this.rightEdgeDropEl.className = "pryma-right-drop-edge";
+    this.rightEdgeDropEl.hidden = true;
+
+    this.hostEl.append(this.iconDockWrap, this.pinnedDockEl, this.rightEdgeDropEl);
+
+    this.bindGlobalEvents();
+    this.render();
+  }
+
+  register(config: RightPanelConfig): void {
+    if (this.panels.has(config.id)) return;
+
+    const iconBtn = document.createElement("button");
+    iconBtn.type = "button";
+    iconBtn.className = "pryma-right-icon-btn";
+    iconBtn.title = `${config.title} (Click to open, drag to dock)`;
+    iconBtn.innerHTML = config.iconSvg;
+    iconBtn.addEventListener("click", () => {
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
+      }
+      this.toggleFlyout(config.id);
+    });
+
+    const headerEl = config.element.querySelector<HTMLElement>(".pryma-panel-header");
+    const pinBtn = this.injectPinButton(headerEl, config.id);
+
+    const entry: RegisteredPanel = { config, iconBtn, pinBtn, headerEl };
+    this.panels.set(config.id, entry);
+
+    this.bindDragSource(iconBtn, config.id, () => "icon");
+    if (headerEl) {
+      this.bindDragSource(headerEl, config.id, () => this.getZone(config.id));
+    }
+
+    if (this.savedLayout.pinnedOrder.includes(config.id)) {
+      this.pinnedOrder.push(config.id);
+      this.sortOrderBySaved(this.pinnedOrder, this.savedLayout.pinnedOrder);
+    } else {
+      this.iconOrder.push(config.id);
+      this.sortOrderBySaved(this.iconOrder, this.savedLayout.iconOrder);
+    }
+
+    this.render();
+  }
+
+  destroy(): void {
+    window.removeEventListener("pointerdown", this.onGlobalPointerDown);
+    window.removeEventListener("pointermove", this.onGlobalPointerMove);
+    window.removeEventListener("pointerup", this.onGlobalPointerUp);
+    window.removeEventListener("keydown", this.onGlobalKeyDown);
+  }
+
+  private getZone(panelId: string): DockZone {
+    return this.pinnedOrder.includes(panelId) ? "pinned" : "icon";
+  }
+
+  private toggleFlyout(panelId: string): void {
+    if (this.getZone(panelId) !== "icon") return;
+    this.openFlyoutId = this.openFlyoutId === panelId ? null : panelId;
+    this.render();
+  }
+
+  private closeFlyout(): void {
+    if (this.openFlyoutId === null) return;
+    this.openFlyoutId = null;
+    this.render();
+  }
+
+  private togglePin(panelId: string): void {
+    const currentZone = this.getZone(panelId);
+    if (currentZone === "icon") {
+      this.movePanel(panelId, "pinned", this.pinnedOrder.length);
+    } else {
+      this.movePanel(panelId, "icon", this.iconOrder.length);
+    }
+  }
+
+  private movePanel(panelId: string, targetZone: DockZone, targetIndex: number): void {
+    this.iconOrder = this.iconOrder.filter((id) => id !== panelId);
+    this.pinnedOrder = this.pinnedOrder.filter((id) => id !== panelId);
+
+    const list = targetZone === "pinned" ? this.pinnedOrder : this.iconOrder;
+    const clampedIndex = Math.max(0, Math.min(list.length, targetIndex));
+    list.splice(clampedIndex, 0, panelId);
+
+    if (targetZone === "pinned" && this.openFlyoutId === panelId) {
+      this.openFlyoutId = null;
+    }
+
+    this.saveLayout();
+    this.render();
+  }
+
+  private injectPinButton(headerEl: HTMLElement | null, panelId: string): HTMLButtonElement {
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "pryma-icon-btn pryma-panel-pin-btn";
+    pinBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.togglePin(panelId);
+    });
+
+    if (!headerEl) return pinBtn;
+
+    let actionsEl = headerEl.querySelector<HTMLElement>(".pryma-panel-actions");
+    if (!actionsEl) {
+      // Ensure plain-text headers keep their label in a span before appending actions
+      if (headerEl.childNodes.length === 1 && headerEl.firstChild?.nodeType === Node.TEXT_NODE) {
+        const label = document.createElement("span");
+        label.textContent = headerEl.textContent ?? "";
+        headerEl.textContent = "";
+        headerEl.appendChild(label);
+      }
+      actionsEl = document.createElement("div");
+      actionsEl.className = "pryma-panel-actions";
+      headerEl.appendChild(actionsEl);
+    }
+
+    actionsEl.appendChild(pinBtn);
+    return pinBtn;
+  }
+
+  private bindDragSource(
+    el: HTMLElement,
+    panelId: string,
+    getSourceZone: () => DockZone
+  ): void {
+    el.addEventListener("pointerdown", (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      // Ignore clicks on nested buttons or inputs inside a panel header
+      if (el !== target && target.closest("button, input, select, a")) return;
+
+      this.dragState = {
+        panelId,
+        sourceZone: getSourceZone(),
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        ghostEl: null,
+        targetZone: null,
+        targetIndex: 0,
+      };
+    });
+  }
+
+  private bindGlobalEvents(): void {
+    window.addEventListener("pointerdown", this.onGlobalPointerDown);
+    window.addEventListener("pointermove", this.onGlobalPointerMove);
+    window.addEventListener("pointerup", this.onGlobalPointerUp);
+    window.addEventListener("keydown", this.onGlobalKeyDown);
+  }
+
+  private readonly onGlobalPointerDown = (e: PointerEvent): void => {
+    if (this.openFlyoutId === null) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (this.flyoutEl.contains(target) || this.iconDockEl.contains(target)) {
+      return;
+    }
+    this.closeFlyout();
+  };
+
+  private readonly onGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === "Escape" && this.openFlyoutId !== null) {
+      this.closeFlyout();
+    }
+  };
+
+  private readonly onGlobalPointerMove = (e: PointerEvent): void => {
+    if (!this.dragState) return;
+
+    const dx = e.clientX - this.dragState.startX;
+    const dy = e.clientY - this.dragState.startY;
+    if (!this.dragState.active) {
+      if (Math.hypot(dx, dy) < 6) return;
+      this.dragState.active = true;
+      this.startDragVisuals(this.dragState.panelId);
+    }
+
+    if (this.dragState.ghostEl) {
+      this.dragState.ghostEl.style.left = `${e.clientX + 12}px`;
+      this.dragState.ghostEl.style.top = `${e.clientY + 12}px`;
+    }
+
+    this.updateDropTarget(e.clientX, e.clientY);
+  };
+
+  private readonly onGlobalPointerUp = (): void => {
+    if (!this.dragState) return;
+    const state = this.dragState;
+    this.dragState = null;
+
+    if (!state.active) return;
+
+    this.suppressNextClick = true;
+    queueMicrotask(() => {
+      this.suppressNextClick = false;
+    });
+
+    state.ghostEl?.remove();
+    this.clearDropHighlights();
+
+    if (state.targetZone) {
+      this.movePanel(state.panelId, state.targetZone, state.targetIndex);
+    }
+  };
+
+  private startDragVisuals(panelId: string): void {
+    const panel = this.panels.get(panelId);
+    if (!panel || !this.dragState) return;
+
+    const ghost = document.createElement("div");
+    ghost.className = "pryma-right-drag-ghost";
+    ghost.innerHTML = `${panel.config.iconSvg}<span>${panel.config.title}</span>`;
+    document.body.appendChild(ghost);
+    this.dragState.ghostEl = ghost;
+
+    this.rightEdgeDropEl.hidden = false;
+    if (this.iconOrder.length === 0) {
+      this.iconDockWrap.hidden = false;
+    }
+  }
+
+  private updateDropTarget(clientX: number, clientY: number): void {
+    if (!this.dragState) return;
+
+    const pinnedRect = this.pinnedDockEl.getBoundingClientRect();
+    const iconRect = this.iconDockEl.getBoundingClientRect();
+    const edgeThreshold = window.innerWidth - 48;
+
+    let targetZone: DockZone | null = null;
+    let targetIndex = 0;
+
+    const overPinned =
+      (this.pinnedOrder.length > 0 && clientX >= pinnedRect.left - 12) ||
+      clientX >= edgeThreshold;
+
+    if (overPinned) {
+      targetZone = "pinned";
+      targetIndex = this.computeInsertIndex(this.pinnedOrder, clientY, "pinned");
+    } else if (
+      clientX >= iconRect.left - 24 &&
+      clientX <= iconRect.right + 16
+    ) {
+      targetZone = "icon";
+      targetIndex = this.computeInsertIndex(this.iconOrder, clientY, "icon");
+    }
+
+    this.dragState.targetZone = targetZone;
+    this.dragState.targetIndex = targetIndex;
+
+    this.iconDockEl.classList.toggle("is-drop-target", targetZone === "icon");
+    this.pinnedDockEl.classList.toggle("is-drop-target", targetZone === "pinned");
+    this.rightEdgeDropEl.classList.toggle(
+      "is-active",
+      targetZone === "pinned" && this.pinnedOrder.length === 0
+    );
+
+    this.updateInsertLine(
+      this.pinnedInsertLineEl,
+      this.pinnedOrder,
+      targetZone === "pinned" ? targetIndex : null,
+      "pinned"
+    );
+    this.updateInsertLine(
+      this.iconInsertLineEl,
+      this.iconOrder,
+      targetZone === "icon" ? targetIndex : null,
+      "icon"
+    );
+  }
+
+  private updateInsertLine(
+    lineEl: HTMLElement,
+    order: string[],
+    insertIndex: number | null,
+    zone: DockZone
+  ): void {
+    if (insertIndex === null) {
+      lineEl.hidden = true;
+      return;
+    }
+
+    const filtered = order.filter((id) => id !== this.dragState?.panelId);
+    if (filtered.length === 0) {
+      lineEl.hidden = true;
+      return;
+    }
+
+    const getEl = (id: string): HTMLElement | null => {
+      const entry = this.panels.get(id);
+      if (!entry) return null;
+      return zone === "icon" ? entry.iconBtn : entry.config.element;
+    };
+
+    let y = 0;
+    if (insertIndex <= 0) {
+      const firstEl = getEl(filtered[0]);
+      y = firstEl ? Math.max(1, firstEl.offsetTop) : 1;
+    } else if (insertIndex >= filtered.length) {
+      const lastEl = getEl(filtered[filtered.length - 1]);
+      y = lastEl ? lastEl.offsetTop + lastEl.offsetHeight - 2 : 1;
+    } else {
+      const nextEl = getEl(filtered[insertIndex]);
+      y = nextEl ? nextEl.offsetTop - 1 : 1;
+    }
+
+    lineEl.style.top = `${y}px`;
+    lineEl.hidden = false;
+  }
+
+  private computeInsertIndex(order: string[], clientY: number, zone: DockZone): number {
+    let idx = 0;
+    for (const id of order) {
+      if (id === this.dragState?.panelId) continue;
+      const entry = this.panels.get(id);
+      if (!entry) continue;
+      const el = zone === "icon" ? entry.iconBtn : entry.config.element;
+      const rect = el.getBoundingClientRect();
+      if (clientY > rect.top + rect.height / 2) {
+        idx++;
+      }
+    }
+    return idx;
+  }
+
+  private clearDropHighlights(): void {
+    this.iconDockEl.classList.remove("is-drop-target");
+    this.pinnedDockEl.classList.remove("is-drop-target");
+    this.rightEdgeDropEl.classList.remove("is-active");
+    this.rightEdgeDropEl.hidden = true;
+    this.iconInsertLineEl.hidden = true;
+    this.pinnedInsertLineEl.hidden = true;
+    this.iconDockWrap.hidden = this.iconOrder.length === 0;
+  }
+
+  private render(): void {
+    // 1. Render icon strip
+    this.iconDockEl.innerHTML = "";
+    for (const id of this.iconOrder) {
+      const entry = this.panels.get(id);
+      if (!entry) continue;
+      entry.iconBtn.classList.toggle("is-active", this.openFlyoutId === id);
+      entry.pinBtn.innerHTML = PIN_TO_RIGHT_SVG;
+      entry.pinBtn.title = "Pin to right edge";
+      this.iconDockEl.appendChild(entry.iconBtn);
+    }
+    this.iconDockEl.appendChild(this.iconInsertLineEl);
+    this.iconDockWrap.hidden = this.iconOrder.length === 0;
+
+    // 2. Render flyout if an icon panel is open
+    this.flyoutEl.innerHTML = "";
+    if (this.openFlyoutId && this.iconOrder.includes(this.openFlyoutId)) {
+      const entry = this.panels.get(this.openFlyoutId);
+      if (entry) {
+        this.flyoutEl.appendChild(entry.config.element);
+        this.flyoutEl.hidden = false;
+      } else {
+        this.flyoutEl.hidden = true;
+      }
+    } else {
+      this.flyoutEl.hidden = true;
+    }
+
+    // 3. Render pinned far-right dock
+    this.pinnedDockEl.innerHTML = "";
+    for (const id of this.pinnedOrder) {
+      const entry = this.panels.get(id);
+      if (!entry) continue;
+      entry.pinBtn.innerHTML = COLLAPSE_TO_ICON_SVG;
+      entry.pinBtn.title = "Collapse to icon dock";
+      this.pinnedDockEl.appendChild(entry.config.element);
+    }
+    this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
+    this.pinnedDockEl.hidden = this.pinnedOrder.length === 0;
+  }
+
+  private sortOrderBySaved(list: string[], saved: string[]): void {
+    list.sort((a, b) => saved.indexOf(a) - saved.indexOf(b));
+  }
+
+  private loadLayout(): SavedDockLayout {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { iconOrder: [], pinnedOrder: [] };
+      const parsed = JSON.parse(raw) as Partial<SavedDockLayout>;
+      return {
+        iconOrder: Array.isArray(parsed.iconOrder) ? parsed.iconOrder : [],
+        pinnedOrder: Array.isArray(parsed.pinnedOrder) ? parsed.pinnedOrder : [],
+      };
+    } catch {
+      return { iconOrder: [], pinnedOrder: [] };
+    }
+  }
+
+  private saveLayout(): void {
+    try {
+      const data: SavedDockLayout = {
+        iconOrder: [...this.iconOrder],
+        pinnedOrder: [...this.pinnedOrder],
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}

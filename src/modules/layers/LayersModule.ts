@@ -137,7 +137,13 @@ export class LayersModule implements PrymaModule {
     this.treeEl.className = "pryma-layers-tree";
 
     this.panelEl.append(header, opacityRow, this.treeEl);
-    this.hub.ui.rightPanels.appendChild(this.panelEl);
+    this.hub.ui.registerRightPanel({
+      id: "layers",
+      title: "Layers",
+      iconSvg:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l-8 4l8 4l8 -4l-8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/></svg>',
+      element: this.panelEl,
+    });
   }
 
   private bindEvents(): void {
