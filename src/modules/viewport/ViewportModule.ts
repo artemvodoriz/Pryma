@@ -42,6 +42,9 @@ export class ViewportModule implements PrymaModule {
   private compositeBuffer!: Uint32Array;
   private checkerPattern: CanvasPattern | null = null;
 
+  private zoomOptionsWrap!: HTMLElement;
+  private zoomGroup!: HTMLElement;
+  private zoomInput!: HTMLInputElement;
   private fitButton!: HTMLButtonElement;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -53,7 +56,7 @@ export class ViewportModule implements PrymaModule {
   private panY = 0;
   private zoom = 1;
 
-  private gridMode: PixelGridMode = "auto";
+  private gridMode: PixelGridMode = "off";
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
@@ -141,10 +144,59 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.length = 0;
 
     this.canvas.remove();
-    this.fitButton.remove();
+    this.zoomOptionsWrap.remove();
   }
 
   private mountControls(hub: PrymaHub): void {
+    this.zoomOptionsWrap = document.createElement("div");
+    this.zoomOptionsWrap.className = "pryma-option-group";
+
+    this.zoomGroup = document.createElement("label");
+    this.zoomGroup.className = "pryma-option-group";
+    this.zoomGroup.textContent = "Zoom:";
+    this.zoomGroup.style.display = "none";
+
+    this.zoomInput = document.createElement("input");
+    this.zoomInput.type = "number";
+    this.zoomInput.min = String(Math.round(MIN_ZOOM * 100));
+    this.zoomInput.max = String(Math.round(MAX_ZOOM * 100));
+    this.zoomInput.value = String(Math.round(this.zoom * 100));
+    this.zoomInput.className = "pryma-option-input";
+    this.zoomInput.style.width = "54px";
+    this.zoomInput.title = "Zoom percentage (25–6400%)";
+
+    const commitZoomInput = () => {
+      const parsed = Number.parseInt(this.zoomInput.value, 10);
+      if (Number.isNaN(parsed)) {
+        this.zoomInput.value = String(Math.round(this.zoom * 100));
+        return;
+      }
+      this.applyZoomAroundCenter(parsed / 100);
+      this.zoomInput.value = String(Math.round(this.zoom * 100));
+    };
+
+    this.zoomInput.addEventListener("focus", () => {
+      this.zoomInput.select();
+    });
+    this.zoomInput.addEventListener("change", commitZoomInput);
+    this.zoomInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitZoomInput();
+        this.zoomInput.blur();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this.zoomInput.value = String(Math.round(this.zoom * 100));
+        this.zoomInput.blur();
+      }
+    });
+
+    const percentSuffix = document.createElement("span");
+    percentSuffix.className = "pryma-option-val";
+    percentSuffix.style.minWidth = "auto";
+    percentSuffix.textContent = "%";
+    this.zoomGroup.append(this.zoomInput, percentSuffix);
+
     this.fitButton = document.createElement("button");
     this.fitButton.type = "button";
     this.fitButton.className = "pryma-btn-compact";
@@ -155,7 +207,8 @@ export class ViewportModule implements PrymaModule {
       this.fitToViewport();
     });
 
-    hub.ui.toolOptions.append(this.fitButton);
+    this.zoomOptionsWrap.append(this.zoomGroup, this.fitButton);
+    hub.ui.toolOptions.append(this.zoomOptionsWrap);
   }
 
   private allocateOffscreenBuffers(): void {
@@ -221,7 +274,24 @@ export class ViewportModule implements PrymaModule {
     const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom));
     if (clamped === this.zoom) return;
     this.zoom = clamped;
+    if (this.zoomInput && document.activeElement !== this.zoomInput) {
+      this.zoomInput.value = String(Math.round(this.zoom * 100));
+    }
     this.hub.events.emit("viewport:zoom", { zoom: this.zoom });
+  }
+
+  private applyZoomAroundCenter(nextZoom: number): void {
+    const prevZoom = this.zoom;
+    const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom));
+    if (clamped === prevZoom) return;
+    const anchorX = this.viewWidth / 2;
+    const anchorY = this.viewHeight / 2;
+    const docX = (anchorX - this.panX) / prevZoom;
+    const docY = (anchorY - this.panY) / prevZoom;
+    this.setZoom(clamped);
+    this.panX = Math.round(anchorX - docX * this.zoom);
+    this.panY = Math.round(anchorY - docY * this.zoom);
+    this.scheduleRender();
   }
 
   private bindEvents(): void {
@@ -258,7 +328,9 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
         if (!temporary) {
-          this.fitButton.style.display = toolId === "zoom" ? "inline-block" : "none";
+          const isZoom = toolId === "zoom";
+          this.zoomGroup.style.display = isZoom ? "flex" : "none";
+          this.fitButton.style.display = isZoom ? "inline-block" : "none";
         }
         this.updateCursorStyle();
         this.scheduleRender();
@@ -294,6 +366,9 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("viewport:zoom-at", ({ factor, px, py }) => {
         this.zoomAtDocPoint(factor, px + 0.5, py + 0.5);
+      }),
+      this.hub.events.on("viewport:set-zoom", ({ zoom }) => {
+        this.applyZoomAroundCenter(zoom);
       }),
       this.hub.events.on("selection:changed", ({ hasSelection }) => {
         if (hasSelection) {
@@ -1070,25 +1145,43 @@ export class ViewportModule implements PrymaModule {
 
     if (uniquePixels.size === 0) return;
 
+    // Sort pixel indices to merge contiguous horizontal spans into a single path,
+    // eliminating subpixel seams and alpha overlap between individual pixel rects.
+    const sorted = Array.from(uniquePixels);
+    sorted.sort((a, b) => a - b);
+
     ctx.save();
     const z = this.zoom;
+    ctx.beginPath();
+
+    let i = 0;
+    while (i < sorted.length) {
+      const startIdx = sorted[i];
+      const y = Math.floor(startIdx / docW);
+      const xStart = startIdx - y * docW;
+      let xEnd = xStart;
+
+      while (i + 1 < sorted.length && sorted[i + 1] === y * docW + xEnd + 1) {
+        i++;
+        xEnd++;
+      }
+
+      const px0 = Math.round(drawX + xStart * z);
+      const px1 = Math.round(drawX + (xEnd + 1) * z);
+      const py0 = Math.round(drawY + y * z);
+      const py1 = Math.round(drawY + (y + 1) * z);
+      ctx.rect(px0, py0, px1 - px0, py1 - py0);
+      i++;
+    }
 
     if (preview.kind === "draw") {
       const [r, g, b, a] = unpackRgba(preview.color);
       ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
-      for (const idx of uniquePixels) {
-        const x = idx % docW;
-        const y = (idx - x) / docW;
-        ctx.fillRect(drawX + x * z, drawY + y * z, z, z);
-      }
+      ctx.fill();
     } else if (this.checkerPattern) {
       ctx.translate(drawX, drawY);
       ctx.fillStyle = this.checkerPattern;
-      for (const idx of uniquePixels) {
-        const x = idx % docW;
-        const y = (idx - x) / docW;
-        ctx.fillRect(x * z, y * z, z, z);
-      }
+      ctx.fill();
     }
 
     ctx.restore();

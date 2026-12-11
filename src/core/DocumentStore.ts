@@ -621,6 +621,7 @@ export class DocumentStore {
       rulers: {
         rulersVisible: true,
         guidesVisible: true,
+        pixelGridMode: "off",
         snapStep: 5,
         guideColor: "#38bdf8",
         guideStyle: "solid",

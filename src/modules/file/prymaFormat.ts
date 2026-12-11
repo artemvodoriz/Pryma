@@ -69,6 +69,7 @@ export async function serializePrymaDocument(
     rulers: {
       rulersVisible: state.rulers.rulersVisible,
       guidesVisible: state.rulers.guidesVisible,
+      pixelGridMode: state.rulers.pixelGridMode,
       snapStep: state.rulers.snapStep,
       guideColor: state.rulers.guideColor,
       guideStyle: state.rulers.guideStyle,
@@ -136,9 +137,17 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
       ? raw.guideStyle
       : "solid";
 
+  const validGridMode =
+    raw?.pixelGridMode === "auto" ||
+    raw?.pixelGridMode === "on" ||
+    raw?.pixelGridMode === "off"
+      ? raw.pixelGridMode
+      : "off";
+
   return {
     rulersVisible: raw?.rulersVisible ?? true,
     guidesVisible: raw?.guidesVisible ?? true,
+    pixelGridMode: validGridMode,
     snapStep:
       typeof raw?.snapStep === "number" && raw.snapStep >= 1
         ? Math.min(256, Math.round(raw.snapStep))

@@ -68,7 +68,8 @@ export class ToolsModule implements PrymaModule {
 
   private activeTool: ToolId = "pencil";
   private primaryTool: ToolId = "pencil";
-  private brushSize = 1;
+  private pencilSize = 1;
+  private eraserSize = 1;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
   private pixelPerfect = true;
@@ -104,10 +105,14 @@ export class ToolsModule implements PrymaModule {
   private zoomHasDragged = false;
   private opacityDigitBuffer = "";
   private opacityDigitTimer: number | null = null;
+  private isZoomKeyDown = false;
+  private zoomDigitBuffer = "";
+  private zoomDigitTimer: number | null = null;
   private isTransforming = false;
 
   // Active stroke state
   private isDrawing = false;
+  private pendingPickedColor: PackedColor | null = null;
   private strokeLayerId: string | null = null;
   private strokeStartBuffer: Uint32Array | null = null;
   private strokeTouched: Uint8Array | null = null;
@@ -160,7 +165,13 @@ export class ToolsModule implements PrymaModule {
     this.hotkeys = new HotkeyController({
       getActiveTool: () => this.activeTool,
       setActiveTool: (toolId, temporary) => this.setTool(toolId, temporary),
-      stepBrushSize: (delta) => this.setBrushSize(this.brushSize + delta),
+      stepBrushSize: (delta) => {
+        const target =
+          this.activeTool === "eraser" || this.activeTool === "pencil"
+            ? this.activeTool
+            : this.primaryTool;
+        this.setBrushSize(this.getBrushSizeForTool(target) + delta);
+      },
     });
 
     this.bindEvents();
@@ -342,6 +353,39 @@ export class ToolsModule implements PrymaModule {
     this.setBrushOpacity(val);
   }
 
+  private clearZoomDigitBuffer(): void {
+    this.zoomDigitBuffer = "";
+    if (this.zoomDigitTimer !== null) {
+      window.clearTimeout(this.zoomDigitTimer);
+      this.zoomDigitTimer = null;
+    }
+  }
+
+  private handleZoomDigit(digit: string): void {
+    if (this.zoomDigitBuffer.length >= 4) {
+      this.zoomDigitBuffer = "";
+    }
+
+    let percent: number;
+    if (this.zoomDigitBuffer.length === 0) {
+      this.zoomDigitBuffer = digit;
+      percent = digit === "0" ? 100 : Number(digit) * 10;
+    } else {
+      this.zoomDigitBuffer += digit;
+      percent = Number.parseInt(this.zoomDigitBuffer, 10);
+    }
+
+    if (this.zoomDigitTimer !== null) {
+      window.clearTimeout(this.zoomDigitTimer);
+    }
+    this.zoomDigitTimer = window.setTimeout(() => {
+      this.zoomDigitBuffer = "";
+      this.zoomDigitTimer = null;
+    }, 550);
+
+    this.hub.events.emit("viewport:set-zoom", { zoom: percent / 100 });
+  }
+
   private syncBrushShapeButtons(): void {
     for (const [shape, btn] of this.shapeButtons) {
       btn.classList.toggle("is-active", shape === this.brushShape);
@@ -406,18 +450,27 @@ export class ToolsModule implements PrymaModule {
       }
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target;
+        const isInputFocused =
+          target instanceof HTMLElement &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable);
+
+        if (e.code === "KeyZ" && !isInputFocused) {
+          this.isZoomKeyDown = true;
+        }
+
         const digitMatch = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
         if (digitMatch) {
-          const target = e.target;
-          if (
-            target instanceof HTMLElement &&
-            (target.tagName === "INPUT" ||
-              target.tagName === "TEXTAREA" ||
-              target.isContentEditable)
-          ) {
+          if (isInputFocused) return;
+          if (!this.hub.doc.hasActiveDocument()) return;
+          if (this.isZoomKeyDown) {
+            e.preventDefault();
+            this.hotkeys?.markActionUsed();
+            this.handleZoomDigit(digitMatch[1]);
             return;
           }
-          if (!this.hub.doc.hasActiveDocument()) return;
           if (this.activeTool !== "pencil" && this.activeTool !== "eraser") return;
           this.handleToolOpacityDigit(digitMatch[1]);
         }
@@ -425,7 +478,10 @@ export class ToolsModule implements PrymaModule {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+      if (e.code === "KeyZ") {
+        this.isZoomKeyDown = false;
+        this.clearZoomDigitBuffer();
+      } else if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         this.isShiftDown = false;
         this.updateShiftLinePreview();
       } else if (
@@ -440,6 +496,8 @@ export class ToolsModule implements PrymaModule {
     };
 
     const onBlur = () => {
+      this.isZoomKeyDown = false;
+      this.clearZoomDigitBuffer();
       if (this.isShiftDown || this.isStepSnapDown) {
         this.isShiftDown = false;
         this.isStepSnapDown = false;
@@ -460,6 +518,7 @@ export class ToolsModule implements PrymaModule {
           window.clearTimeout(this.opacityDigitTimer);
           this.opacityDigitTimer = null;
         }
+        this.clearZoomDigitBuffer();
       },
       this.hub.events.on("viewport:cursor", (cursor) => {
         this.lastCursor = cursor;
@@ -519,14 +578,39 @@ export class ToolsModule implements PrymaModule {
     this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
 
+    if (showBrush) {
+      this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
+    }
+    if (toolId === "pencil" || toolId === "eraser") {
+      this.hub.events.emit("tool:brush-size", {
+        size: this.getBrushSizeForTool(toolId),
+      });
+    }
+
     this.hub.events.emit("tool:changed", { toolId, temporary });
     this.updateShiftLinePreview();
   }
 
+  private getBrushSizeForTool(toolId: ToolId = this.activeTool): number {
+    return toolId === "eraser" ? this.eraserSize : this.pencilSize;
+  }
+
+  private get brushSize(): number {
+    return this.getBrushSizeForTool(this.activeTool);
+  }
+
   private setBrushSize(next: number): void {
     const clamped = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(next)));
-    if (clamped === this.brushSize) return;
-    this.brushSize = clamped;
+    const targetTool =
+      this.activeTool === "eraser" || this.activeTool === "pencil"
+        ? this.activeTool
+        : this.primaryTool;
+    if (clamped === this.getBrushSizeForTool(targetTool)) return;
+    if (targetTool === "eraser") {
+      this.eraserSize = clamped;
+    } else {
+      this.pencilSize = clamped;
+    }
     this.sizeInput.value = String(clamped);
     this.hub.events.emit("tool:brush-size", { size: clamped });
     this.updateShiftLinePreview();
@@ -652,6 +736,10 @@ export class ToolsModule implements PrymaModule {
   }
 
   private onPointerUp(e: ViewportPointerPayload): void {
+    if (this.pendingPickedColor !== null) {
+      this.hub.events.emit("color:used", { color: this.pendingPickedColor });
+      this.pendingPickedColor = null;
+    }
     if (this.isTransforming && !this.isZoomDragging) return;
     if (this.isZoomDragging) {
       this.isZoomDragging = false;
@@ -696,6 +784,7 @@ export class ToolsModule implements PrymaModule {
     if (((sampled >>> 24) & 0xff) === 0) return;
 
     const opaque = (sampled | 0xff000000) >>> 0;
+    this.pendingPickedColor = opaque;
     if (secondary) {
       this.hub.doc.setSecondaryColor(opaque);
     } else {
@@ -709,6 +798,7 @@ export class ToolsModule implements PrymaModule {
 
     const state = this.hub.doc.getState();
     const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
+    this.hub.events.emit("color:used", { color: fillColor });
 
     const beforeSnapshot = new Uint32Array(layer.pixels);
     const dirtyRect = floodFill(
@@ -748,6 +838,9 @@ export class ToolsModule implements PrymaModule {
       : e.button === 2
         ? state.secondaryColor
         : state.primaryColor;
+    if (!isEraser) {
+      this.hub.events.emit("color:used", { color });
+    }
 
     this.isDrawing = true;
     this.clearShiftLinePreview();

@@ -137,7 +137,7 @@ export class RulersModule implements PrymaModule {
   private snapInput!: HTMLInputElement;
   private readonly snapPresetBtns = new Map<number, HTMLButtonElement>();
   private readonly gridModeBtns = new Map<PixelGridMode, HTMLButtonElement>();
-  private gridMode: PixelGridMode = "auto";
+  private gridMode: PixelGridMode = "off";
   private guideColorInput!: HTMLInputElement;
   private readonly guideStyleBtns = new Map<GuideLineStyle, HTMLButtonElement>();
   private guideOpacityInput!: HTMLInputElement;
@@ -487,6 +487,7 @@ export class RulersModule implements PrymaModule {
     const { rulers } = this.hub.doc.getState();
     this.visible = rulers.rulersVisible;
     this.guidesVisible = rulers.guidesVisible;
+    this.gridMode = rulers.pixelGridMode;
     this.snapStep = rulers.snapStep;
     this.snapInput.value = String(rulers.snapStep);
     this.guideColor = rulers.guideColor;
@@ -496,6 +497,8 @@ export class RulersModule implements PrymaModule {
     this.guideOpacityInput.value = String(rulers.guideOpacity);
     this.guideOpacityValue.textContent = `${rulers.guideOpacity}%`;
     this.guides = rulers.guides.map((g) => ({ ...g }));
+    this.syncGridButtons();
+    this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
     this.syncSnapButtons();
     this.syncStyleButtons();
     this.syncVisibility();
@@ -507,6 +510,7 @@ export class RulersModule implements PrymaModule {
     this.hub.doc.updateRulerSettings({
       rulersVisible: this.visible,
       guidesVisible: this.guidesVisible,
+      pixelGridMode: this.gridMode,
       snapStep: this.snapStep,
       guideColor: this.guideColor,
       guideStyle: this.guideStyle,
@@ -525,6 +529,7 @@ export class RulersModule implements PrymaModule {
     if (this.gridMode === mode) return;
     this.gridMode = mode;
     this.syncGridButtons();
+    this.persistToDocument();
     this.hub.events.emit("viewport:grid-mode", { mode });
   }
 

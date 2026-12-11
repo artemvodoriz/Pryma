@@ -94,6 +94,7 @@ export type GuideLineStyle = "solid" | "dotted" | "dashed";
 export interface RulerSettings {
   rulersVisible: boolean;
   guidesVisible: boolean;
+  pixelGridMode: PixelGridMode;
   snapStep: number;
   guideColor: string;
   guideStyle: GuideLineStyle;
@@ -240,6 +241,7 @@ export interface CoreEventMap {
   "selection:changed": { hasSelection: boolean; bounds: Rect | null };
   "selection:preview": SelectionPreview;
   "color:changed": { primary: PackedColor; secondary: PackedColor };
+  "color:used": { color: PackedColor };
   "tool:changed": { toolId: ToolId; temporary: boolean };
   "tool:brush-size": { size: number };
   "tool:brush-shape": { shape: BrushShape };
@@ -257,6 +259,7 @@ export interface CoreEventMap {
   "viewport:sync-camera": Record<string, never>;
   "viewport:grid-mode": { mode: PixelGridMode };
   "viewport:zoom-at": { factor: number; px: number; py: number };
+  "viewport:set-zoom": { zoom: number };
   "viewport:pointerdown": ViewportPointerPayload;
   "viewport:pointermove": ViewportPointerPayload;
   "viewport:pointerup": ViewportPointerPayload;
