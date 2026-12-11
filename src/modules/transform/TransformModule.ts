@@ -1,10 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
 import {
-  createPixelEditCommand,
   packRgba,
+  type Command,
+  type DocumentNode,
   type GuideLine,
   type LayerNode,
   type PackedColor,
+  type PixelPatch,
   type PrymaHub,
   type PrymaModule,
   type ToolId,
@@ -35,13 +37,17 @@ type DragMode =
   | { kind: "skewY"; startLocalY: number; origSkewYDeg: number; leverX: number }
   | { kind: "anchor"; startClientX: number; startClientY: number; moved: boolean };
 
-interface ActiveTransform {
+interface TransformLayerTarget {
   layerId: string;
-  docW: number;
-  docH: number;
   beforePixels: Uint32Array;
   basePixels: Uint32Array;
   srcPixels: Uint32Array;
+}
+
+interface ActiveTransform {
+  targets: TransformLayerTarget[];
+  docW: number;
+  docH: number;
   srcW: number;
   srcH: number;
   x: number;
@@ -398,13 +404,13 @@ export class TransformModule implements PrymaModule {
     const targetNode = layerId
       ? this.hub.doc.findNode(layerId)
       : this.hub.doc.getActiveNode();
-    if (!targetNode || targetNode.kind !== "layer") return;
+    if (!targetNode) return;
 
-    const layer: LayerNode = targetNode;
+    const layers = this.collectTargetLayers(targetNode);
+    if (layers.length === 0) return;
+
     const docW = state.width;
     const docH = state.height;
-    const beforePixels = new Uint32Array(layer.pixels);
-    const basePixels = new Uint32Array(layer.pixels);
 
     let minX = docW;
     let minY = docH;
@@ -412,17 +418,16 @@ export class TransformModule implements PrymaModule {
     let maxY = -1;
 
     if (state.hasSelection && state.selectionBounds) {
-      for (let y = 0; y < docH; y++) {
-        for (let x = 0; x < docW; x++) {
-          const idx = y * docW + x;
-          if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (x > maxX) maxX = x;
-            if (y > maxY) maxY = y;
-          }
-          if (state.selectionMask[idx] !== 0) {
-            basePixels[idx] = 0;
+      for (const layer of layers) {
+        for (let y = 0; y < docH; y++) {
+          for (let x = 0; x < docW; x++) {
+            const idx = y * docW + x;
+            if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
           }
         }
       }
@@ -433,31 +438,55 @@ export class TransformModule implements PrymaModule {
         maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
       }
     } else {
-      for (let y = 0; y < docH; y++) {
-        for (let x = 0; x < docW; x++) {
-          if (layer.pixels[y * docW + x] !== 0) {
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (x > maxX) maxX = x;
-            if (y > maxY) maxY = y;
+      for (const layer of layers) {
+        for (let y = 0; y < docH; y++) {
+          for (let x = 0; x < docW; x++) {
+            if (layer.pixels[y * docW + x] !== 0) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
           }
         }
       }
-      basePixels.fill(0);
     }
 
     if (maxX < minX || maxY < minY) return;
 
     const srcW = maxX - minX + 1;
     const srcH = maxY - minY + 1;
-    const srcPixels = new Uint32Array(srcW * srcH);
-    for (let sy = 0; sy < srcH; sy++) {
-      for (let sx = 0; sx < srcW; sx++) {
-        const idx = (minY + sy) * docW + (minX + sx);
-        if (!state.hasSelection || state.selectionMask[idx] !== 0) {
-          srcPixels[sy * srcW + sx] = beforePixels[idx];
+    const targets: TransformLayerTarget[] = [];
+
+    for (const layer of layers) {
+      const beforePixels = new Uint32Array(layer.pixels);
+      const basePixels = new Uint32Array(layer.pixels);
+      if (state.hasSelection) {
+        for (let idx = 0; idx < docW * docH; idx++) {
+          if (state.selectionMask[idx] !== 0) {
+            basePixels[idx] = 0;
+          }
+        }
+      } else {
+        basePixels.fill(0);
+      }
+
+      const srcPixels = new Uint32Array(srcW * srcH);
+      for (let sy = 0; sy < srcH; sy++) {
+        for (let sx = 0; sx < srcW; sx++) {
+          const idx = (minY + sy) * docW + (minX + sx);
+          if (!state.hasSelection || state.selectionMask[idx] !== 0) {
+            srcPixels[sy * srcW + sx] = beforePixels[idx];
+          }
         }
       }
+
+      targets.push({
+        layerId: layer.id,
+        beforePixels,
+        basePixels,
+        srcPixels,
+      });
     }
 
     if (state.hasSelection) {
@@ -465,12 +494,9 @@ export class TransformModule implements PrymaModule {
     }
 
     this.active = {
-      layerId: layer.id,
+      targets,
       docW,
       docH,
-      beforePixels,
-      basePixels,
-      srcPixels,
       srcW,
       srcH,
       x: minX,
@@ -492,32 +518,64 @@ export class TransformModule implements PrymaModule {
     this.pushLocalSnapshot();
   }
 
+  private collectTargetLayers(node: DocumentNode): LayerNode[] {
+    if (node.kind === "layer") return [node];
+    const out: LayerNode[] = [];
+    for (const child of node.children) {
+      out.push(...this.collectTargetLayers(child));
+    }
+    return out;
+  }
+
   private commitTransform(): void {
     if (!this.active) return;
     const tr = this.active;
-    const node = this.hub.doc.findNode(tr.layerId);
-    if (node && node.kind === "layer") {
-      const afterPixels = new Uint32Array(node.pixels);
-      this.hub.history.pushExecuted(
-        createPixelEditCommand(this.hub.doc, "Free Transform", {
-          layerId: tr.layerId,
-          rect: { x: 0, y: 0, w: tr.docW, h: tr.docH },
-          before: tr.beforePixels,
-          after: afterPixels,
-        })
-      );
+    const rect = { x: 0, y: 0, w: tr.docW, h: tr.docH };
+    const patches: PixelPatch[] = [];
+
+    for (const target of tr.targets) {
+      const node = this.hub.doc.findNode(target.layerId);
+      if (!node || node.kind !== "layer") continue;
+      patches.push({
+        layerId: target.layerId,
+        rect,
+        before: target.beforePixels,
+        after: new Uint32Array(node.pixels),
+      });
     }
+
+    if (patches.length > 0) {
+      const doc = this.hub.doc;
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label: patches.length > 1 ? "Free Transform Group" : "Free Transform",
+        execute(): void {
+          for (const p of patches) {
+            doc.applyPixelPatch(p.layerId, p.rect, p.after);
+          }
+        },
+        undo(): void {
+          for (const p of patches) {
+            doc.applyPixelPatch(p.layerId, p.rect, p.before);
+          }
+        },
+      };
+      this.hub.history.pushExecuted(cmd);
+    }
+
     this.clearTransformState();
   }
 
   private cancelTransform(): void {
     if (!this.active) return;
     const tr = this.active;
-    const node = this.hub.doc.findNode(tr.layerId);
-    if (node && node.kind === "layer") {
-      node.pixels.set(tr.beforePixels);
-      this.hub.events.emit("document:dirty", {});
+    for (const target of tr.targets) {
+      const node = this.hub.doc.findNode(target.layerId);
+      if (node && node.kind === "layer") {
+        node.pixels.set(target.beforePixels);
+      }
     }
+    this.hub.events.emit("document:dirty", {});
     this.clearTransformState();
   }
 
@@ -860,10 +918,6 @@ export class TransformModule implements PrymaModule {
   private applyPreview(): void {
     if (!this.active) return;
     const tr = this.active;
-    const node = this.hub.doc.findNode(tr.layerId);
-    if (!node || node.kind !== "layer") return;
-
-    node.pixels.set(tr.basePixels);
 
     const corners = [
       this.localToWorld(tr, 0, 0),
@@ -887,19 +941,25 @@ export class TransformModule implements PrymaModule {
     const minPY = Math.max(0, Math.floor(minY) - 1);
     const maxPY = Math.min(tr.docH - 1, Math.ceil(maxY) + 1);
 
-    for (let py = minPY; py <= maxPY; py++) {
-      for (let px = minPX; px <= maxPX; px++) {
-        const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
-        if (!local) continue;
-        const sx = Math.floor((local.x / tr.width) * tr.srcW);
-        const sy = Math.floor((local.y / tr.height) * tr.srcH);
-        if (sx < 0 || sy < 0 || sx >= tr.srcW || sy >= tr.srcH) continue;
+    for (const target of tr.targets) {
+      const node = this.hub.doc.findNode(target.layerId);
+      if (!node || node.kind !== "layer") continue;
+      node.pixels.set(target.basePixels);
 
-        const src = tr.srcPixels[sy * tr.srcW + sx];
-        if (src === 0) continue;
+      for (let py = minPY; py <= maxPY; py++) {
+        for (let px = minPX; px <= maxPX; px++) {
+          const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
+          if (!local) continue;
+          const sx = Math.floor((local.x / tr.width) * tr.srcW);
+          const sy = Math.floor((local.y / tr.height) * tr.srcH);
+          if (sx < 0 || sy < 0 || sx >= tr.srcW || sy >= tr.srcH) continue;
 
-        const idx = py * tr.docW + px;
-        node.pixels[idx] = this.blendPixel(tr.basePixels[idx], src);
+          const src = target.srcPixels[sy * tr.srcW + sx];
+          if (src === 0) continue;
+
+          const idx = py * tr.docW + px;
+          node.pixels[idx] = this.blendPixel(target.basePixels[idx], src);
+        }
       }
     }
 
