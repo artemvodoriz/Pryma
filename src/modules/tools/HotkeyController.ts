@@ -11,7 +11,6 @@ const KEY_TO_TOOL: Record<string, ToolId> = {
   KeyM: "marquee",
   KeyL: "lasso",
   KeyZ: "zoom",
-  Space: "hand",
 };
 
 export interface HotkeyCallbacks {
@@ -34,6 +33,7 @@ export class HotkeyController {
   private pressTime = 0;
   private actionUsed = false;
   private altEyedropperActive = false;
+  private isTransforming = false;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
@@ -53,6 +53,10 @@ export class HotkeyController {
     if (this.heldCode !== null) {
       this.actionUsed = true;
     }
+  }
+
+  setTransforming(active: boolean): void {
+    this.isTransforming = active;
   }
 
   dispose(): void {
@@ -113,14 +117,14 @@ export class HotkeyController {
     const mapped = KEY_TO_TOOL[e.code];
     if (!mapped) return;
 
-    if (e.code === "Space") {
-      e.preventDefault();
+    if (this.isTransforming && e.code !== "KeyZ") {
+      return;
     }
 
     if (this.heldCode !== null) return;
 
     const current = this.callbacks.getActiveTool();
-    if (mapped === current && e.code !== "Space") return;
+    if (mapped === current) return;
 
     this.heldCode = e.code;
     this.previousTool = current;
@@ -145,7 +149,9 @@ export class HotkeyController {
 
     const elapsed = performance.now() - this.pressTime;
     const isSpring =
-      e.code === "Space" || this.actionUsed || elapsed >= SPRING_HOLD_MS;
+      this.isTransforming ||
+      this.actionUsed ||
+      elapsed >= SPRING_HOLD_MS;
 
     const restore = this.previousTool;
     const targetTool = this.callbacks.getActiveTool();

@@ -40,6 +40,7 @@ export {
   type SelectionPreview,
   type ToolId,
   type ToolPixelPreview,
+  type TransformOverlayState,
   type ViewportCamera,
   type ViewportPointerPayload,
   type ViewportTransform,

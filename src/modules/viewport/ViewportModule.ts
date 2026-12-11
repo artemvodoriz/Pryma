@@ -11,6 +11,7 @@ import {
   type SelectionPreview,
   type ToolId,
   type ToolPixelPreview,
+  type TransformOverlayState,
 } from "../../core";
 import { DocumentCompositor } from "./compositor";
 
@@ -52,6 +53,7 @@ export class ViewportModule implements PrymaModule {
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
   private isPanning = false;
+  private isSpaceDown = false;
   private panStartX = 0;
   private panStartY = 0;
   private panOriginX = 0;
@@ -67,6 +69,7 @@ export class ViewportModule implements PrymaModule {
   private selectionPreview: SelectionPreview = null;
   private pixelPreview: ToolPixelPreview | null = null;
   private resizePreview: BrushResizePreview | null = null;
+  private transformOverlay: TransformOverlayState | null = null;
   private guides: GuideLine[] = [];
   private guidePreview: GuideLine | null = null;
   private guidesVisible = true;
@@ -251,6 +254,19 @@ export class ViewportModule implements PrymaModule {
         this.updateCursorStyle();
         this.scheduleRender();
       }),
+      this.hub.events.on("layer:selected", () => {
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layer:removed", () => {
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("transform:state", ({ overlay }) => {
+        this.transformOverlay = overlay;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
       this.hub.events.on("viewport:grid-mode", ({ mode }) => {
         this.gridMode = mode;
         this.scheduleRender();
@@ -301,7 +317,10 @@ export class ViewportModule implements PrymaModule {
     );
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 1 || (e.button === 0 && this.activeTool === "hand")) {
+      if (
+        e.button === 1 ||
+        (e.button === 0 && (this.isSpaceDown || this.activeTool === "hand"))
+      ) {
         e.preventDefault();
         this.isPanning = true;
         this.panStartX = e.clientX;
@@ -424,6 +443,46 @@ export class ViewportModule implements PrymaModule {
       e.preventDefault();
     };
 
+    const onSpaceKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (!this.isSpaceDown) {
+        this.isSpaceDown = true;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }
+    };
+
+    const onSpaceKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      if (this.isSpaceDown) {
+        this.isSpaceDown = false;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (this.isSpaceDown) {
+        this.isSpaceDown = false;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }
+    };
+
+    window.addEventListener("keydown", onSpaceKeyDown);
+    window.addEventListener("keyup", onSpaceKeyUp);
+    window.addEventListener("blur", onWindowBlur);
+
     this.canvas.addEventListener("pointerdown", onPointerDown);
     this.canvas.addEventListener("pointermove", onPointerMove);
     this.canvas.addEventListener("pointerup", onPointerUp);
@@ -432,6 +491,9 @@ export class ViewportModule implements PrymaModule {
     this.canvas.addEventListener("contextmenu", onContextMenu);
 
     this.unsubscribers.push(() => {
+      window.removeEventListener("keydown", onSpaceKeyDown);
+      window.removeEventListener("keyup", onSpaceKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
       this.canvas.removeEventListener("pointerdown", onPointerDown);
       this.canvas.removeEventListener("pointermove", onPointerMove);
       this.canvas.removeEventListener("pointerup", onPointerUp);
@@ -493,13 +555,27 @@ export class ViewportModule implements PrymaModule {
     this.updateCursorStyle();
   }
 
+  private isFolderBlockedForTool(): boolean {
+    const active = this.hub.doc.getActiveNode();
+    if (!active || active.kind !== "folder") return false;
+    return (
+      this.activeTool === "pencil" ||
+      this.activeTool === "eraser" ||
+      this.activeTool === "bucket"
+    );
+  }
+
   private updateCursorStyle(): void {
     if (this.isPanning) {
       this.canvas.style.cursor = "grabbing";
-    } else if (this.activeTool === "hand") {
+    } else if (this.isSpaceDown || this.activeTool === "hand") {
       this.canvas.style.cursor = "grab";
     } else if (this.activeTool === "zoom") {
       this.canvas.style.cursor = "zoom-in";
+    } else if (this.transformOverlay) {
+      this.canvas.style.cursor = this.transformOverlay.cursor;
+    } else if (this.isFolderBlockedForTool()) {
+      this.canvas.style.cursor = "not-allowed";
     } else {
       this.canvas.style.cursor = "crosshair";
     }
@@ -659,8 +735,10 @@ export class ViewportModule implements PrymaModule {
       this.renderGuides(ctx, drawX, drawY);
     }
 
-    // 7. Live brush resize preview (Ctrl+Opt+Drag) or active pixel cursor
-    if (this.resizePreview) {
+    // 7. Transform bounding box OR live brush resize preview OR active pixel cursor
+    if (this.transformOverlay) {
+      this.renderTransformBox(ctx, drawX, drawY, this.transformOverlay);
+    } else if (this.resizePreview) {
       this.renderBrushOutline(
         ctx,
         drawX,
@@ -671,7 +749,12 @@ export class ViewportModule implements PrymaModule {
         this.resizePreview.shape,
         `${this.resizePreview.size}px`
       );
-    } else if (!this.isPanning && this.activeTool !== "hand") {
+    } else if (
+      !this.isPanning &&
+      !this.isSpaceDown &&
+      this.activeTool !== "hand" &&
+      !this.isFolderBlockedForTool()
+    ) {
       const showBrush =
         this.activeTool === "pencil" || this.activeTool === "eraser";
       if ((showBrush && this.cursorInViewport) || this.cursorInside) {
@@ -741,41 +824,66 @@ export class ViewportModule implements PrymaModule {
     const yEnd = bounds.y + bounds.h;
     const z = this.zoom;
 
+    // Merge horizontal boundary segments per row so line dashes stay uniform at any zoom
     for (let y = bounds.y; y < yEnd; y++) {
       const rowOffset = y * docW;
       const py0 = Math.round(drawY + y * z) + 0.5;
       const py1 = Math.round(drawY + (y + 1) * z) + 0.5;
 
-      for (let x = bounds.x; x < xEnd; x++) {
+      let topStart = -1;
+      let botStart = -1;
+      for (let x = bounds.x; x <= xEnd; x++) {
         const idx = rowOffset + x;
-        if (mask[idx] === 0) continue;
+        const selected = x < xEnd && mask[idx] !== 0;
+        const hasTop = selected && (y === 0 || mask[idx - docW] === 0);
+        const hasBot = selected && (y === docH - 1 || mask[idx + docW] === 0);
 
-        const px0 = Math.round(drawX + x * z) + 0.5;
-        const px1 = Math.round(drawX + (x + 1) * z) + 0.5;
+        if (hasTop && topStart === -1) topStart = x;
+        else if (!hasTop && topStart !== -1) {
+          ctx.moveTo(Math.round(drawX + topStart * z) + 0.5, py0);
+          ctx.lineTo(Math.round(drawX + x * z) + 0.5, py0);
+          topStart = -1;
+        }
 
-        if (x === 0 || mask[idx - 1] === 0) {
-          ctx.moveTo(px0, py0);
-          ctx.lineTo(px0, py1);
+        if (hasBot && botStart === -1) botStart = x;
+        else if (!hasBot && botStart !== -1) {
+          ctx.moveTo(Math.round(drawX + botStart * z) + 0.5, py1);
+          ctx.lineTo(Math.round(drawX + x * z) + 0.5, py1);
+          botStart = -1;
         }
-        if (x === docW - 1 || mask[idx + 1] === 0) {
-          ctx.moveTo(px1, py0);
-          ctx.lineTo(px1, py1);
+      }
+    }
+
+    // Merge vertical boundary segments per column so line dashes stay uniform at any zoom
+    for (let x = bounds.x; x < xEnd; x++) {
+      const px0 = Math.round(drawX + x * z) + 0.5;
+      const px1 = Math.round(drawX + (x + 1) * z) + 0.5;
+
+      let leftStart = -1;
+      let rightStart = -1;
+      for (let y = bounds.y; y <= yEnd; y++) {
+        const idx = y * docW + x;
+        const selected = y < yEnd && mask[idx] !== 0;
+        const hasLeft = selected && (x === 0 || mask[idx - 1] === 0);
+        const hasRight = selected && (x === docW - 1 || mask[idx + 1] === 0);
+
+        if (hasLeft && leftStart === -1) leftStart = y;
+        else if (!hasLeft && leftStart !== -1) {
+          ctx.moveTo(px0, Math.round(drawY + leftStart * z) + 0.5);
+          ctx.lineTo(px0, Math.round(drawY + y * z) + 0.5);
+          leftStart = -1;
         }
-        if (y === 0 || mask[idx - docW] === 0) {
-          ctx.moveTo(px0, py0);
-          ctx.lineTo(px1, py0);
-        }
-        if (y === docH - 1 || mask[idx + docW] === 0) {
-          ctx.moveTo(px0, py1);
-          ctx.lineTo(px1, py1);
+
+        if (hasRight && rightStart === -1) rightStart = y;
+        else if (!hasRight && rightStart !== -1) {
+          ctx.moveTo(px1, Math.round(drawY + rightStart * z) + 0.5);
+          ctx.lineTo(px1, Math.round(drawY + y * z) + 0.5);
+          rightStart = -1;
         }
       }
     }
 
     ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
-    ctx.stroke();
-
     ctx.setLineDash([4, 4]);
     ctx.lineDashOffset = -this.antOffset;
     ctx.strokeStyle = "#ffffff";
@@ -1046,6 +1154,159 @@ export class ViewportModule implements PrymaModule {
     if (this.guidePreview) {
       drawLine(this.guidePreview, true);
     }
+
+    ctx.restore();
+  }
+
+  private renderTransformBox(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    tr: TransformOverlayState
+  ): void {
+    const rad = (tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const shX = Math.tan((tr.skewXDeg * Math.PI) / 180);
+    const shY = Math.tan((tr.skewYDeg * Math.PI) / 180);
+
+    const cxDoc = tr.x + tr.width / 2;
+    const cyDoc = tr.y + tr.height / 2;
+    const oxDoc = (tr.anchorRatioX - 0.5) * tr.width;
+    const oyDoc = (tr.anchorRatioY - 0.5) * tr.height;
+    const axScreen = drawX + (cxDoc + oxDoc * cos - oyDoc * sin) * this.zoom;
+    const ayScreen = drawY + (cyDoc + oxDoc * sin + oyDoc * cos) * this.zoom;
+
+    const toScreen = (lx: number, ly: number): [number, number] => {
+      const lxRel = (lx - tr.anchorRatioX) * tr.width * this.zoom;
+      const lyRel = (ly - tr.anchorRatioY) * tr.height * this.zoom;
+      const sx = lxRel + shX * lyRel;
+      const sy = lyRel + shY * lxRel;
+      return [
+        axScreen + sx * cos - sy * sin,
+        ayScreen + sx * sin + sy * cos,
+      ];
+    };
+
+    const nw = toScreen(0, 0);
+    const ne = toScreen(1, 0);
+    const se = toScreen(1, 1);
+    const sw = toScreen(0, 1);
+    const n = toScreen(0.5, 0);
+    const e = toScreen(1, 0.5);
+    const s = toScreen(0.5, 1);
+    const wPt = toScreen(0, 0.5);
+
+    ctx.save();
+
+    // Isolate transform area by dimming everything outside the quad (keeps pixel edges unobstructed)
+    ctx.beginPath();
+    ctx.rect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
+    ctx.moveTo(nw[0], nw[1]);
+    ctx.lineTo(ne[0], ne[1]);
+    ctx.lineTo(se[0], se[1]);
+    ctx.lineTo(sw[0], sw[1]);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+    ctx.fill("evenodd");
+
+    // 8 resize handles
+    const hs = 7;
+    const pts = [nw, n, ne, e, se, s, sw, wPt];
+    for (const [hx, hy] of pts) {
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#4f8ff7";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+      ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+    }
+
+    // Outward unit directions for rotation & skew handles
+    const outwardHandle = (
+      base: [number, number],
+      lxOut: number,
+      lyOut: number,
+      dist: number
+    ): [number, number] => {
+      const pOut = toScreen(lxOut, lyOut);
+      const dx = pOut[0] - base[0];
+      const dy = pOut[1] - base[1];
+      const len = Math.hypot(dx, dy) || 1;
+      return [base[0] + (dx / len) * dist, base[1] + (dy / len) * dist];
+    };
+
+    // Rotation stem & circular handle above top-center
+    const rotPt = outwardHandle(n, 0.5, -0.2, 22);
+    ctx.strokeStyle = "#4f8ff7";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(n[0], n[1]);
+    ctx.lineTo(rotPt[0], rotPt[1]);
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#4f8ff7";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(rotPt[0], rotPt[1], 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = "#1e1e24";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(rotPt[0], rotPt[1], 3.5, -Math.PI * 0.75, Math.PI * 0.45);
+    ctx.stroke();
+
+    // Skew handles: bottom-center (horizontal shear) & right-center (vertical shear)
+    const drawDiamondHandle = (pt: [number, number]) => {
+      const r = 5;
+      ctx.fillStyle = "#fde047";
+      ctx.strokeStyle = "#1e1e24";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(pt[0], pt[1] - r);
+      ctx.lineTo(pt[0] + r, pt[1]);
+      ctx.lineTo(pt[0], pt[1] + r);
+      ctx.lineTo(pt[0] - r, pt[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    const skewBottomPt = outwardHandle(s, 0.5, 1.2, 18);
+    ctx.strokeStyle = "rgba(253, 224, 71, 0.75)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(s[0], s[1]);
+    ctx.lineTo(skewBottomPt[0], skewBottomPt[1]);
+    ctx.stroke();
+    drawDiamondHandle(skewBottomPt);
+
+    const skewRightPt = outwardHandle(e, 1.2, 0.5, 18);
+    ctx.beginPath();
+    ctx.moveTo(e[0], e[1]);
+    ctx.lineTo(skewRightPt[0], skewRightPt[1]);
+    ctx.stroke();
+    drawDiamondHandle(skewRightPt);
+
+    // Draggable anchor / pivot point
+    ctx.fillStyle = "rgba(30, 30, 35, 0.85)";
+    ctx.strokeStyle = "#4f8ff7";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(axScreen, ayScreen, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(axScreen - 7, ayScreen);
+    ctx.lineTo(axScreen + 7, ayScreen);
+    ctx.moveTo(axScreen, ayScreen - 7);
+    ctx.lineTo(axScreen, ayScreen + 7);
+    ctx.stroke();
 
     ctx.restore();
   }

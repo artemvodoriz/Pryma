@@ -5,6 +5,7 @@
     "mod-rulers": true,
     "mod-layers": true,
     "mod-tools": true,
+    "mod-transform": true,
     "mod-color": true,
     "mod-history": true,
     "mod-file": true

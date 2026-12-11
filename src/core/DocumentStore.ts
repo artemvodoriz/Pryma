@@ -21,6 +21,7 @@ interface OpenTab {
   state: DocumentState;
   filePath: string | null;
   history: HistorySnapshot;
+  dirty: boolean;
 }
 
 /**
@@ -33,12 +34,16 @@ export class DocumentStore {
   private activeTabId: string | null = null;
   private layerCounter = 1;
   private folderCounter = 1;
+  private isActivatingDocument = false;
 
   constructor(
     private readonly events: EventBus,
     private readonly history: CommandManager
   ) {
     this.state = this.buildNewDocument(32, 32, "Untitled");
+    this.events.on("document:dirty", () => {
+      this.markActiveDirty();
+    });
   }
 
   hasActiveDocument(): boolean {
@@ -55,7 +60,24 @@ export class DocumentStore {
       name: t.state.name,
       filePath: t.filePath,
       tabColor: t.state.tabColor ?? null,
+      dirty: t.dirty,
     }));
+  }
+
+  markActiveDirty(): void {
+    if (this.isActivatingDocument || !this.activeTabId) return;
+    const tab = this.tabs.find((t) => t.id === this.activeTabId);
+    if (!tab || tab.dirty) return;
+    tab.dirty = true;
+    this.emitTabsChanged();
+  }
+
+  markActiveSaved(): void {
+    if (!this.activeTabId) return;
+    const tab = this.tabs.find((t) => t.id === this.activeTabId);
+    if (!tab || !tab.dirty) return;
+    tab.dirty = false;
+    this.emitTabsChanged();
   }
 
   getActiveFilePath(): string | null {
@@ -82,6 +104,7 @@ export class DocumentStore {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab) return;
     tab.state.tabColor = color;
+    tab.dirty = true;
     this.emitTabsChanged();
   }
 
@@ -106,6 +129,7 @@ export class DocumentStore {
       state: nextState,
       filePath: null,
       history: this.history.snapshot(),
+      dirty: false,
     };
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -137,6 +161,7 @@ export class DocumentStore {
       state: nextState,
       filePath,
       history: this.history.snapshot(),
+      dirty: false,
     };
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -216,21 +241,26 @@ export class DocumentStore {
   }
 
   private emitDocumentActivated(): void {
-    this.events.emit("document:created", {
-      documentId: this.state.id,
-      width: this.state.width,
-      height: this.state.height,
-    });
-    this.events.emit("layer:selected", { nodeId: this.state.activeNodeId });
-    this.events.emit("selection:changed", {
-      hasSelection: this.state.hasSelection,
-      bounds: this.state.selectionBounds,
-    });
-    this.events.emit("color:changed", {
-      primary: this.state.primaryColor,
-      secondary: this.state.secondaryColor,
-    });
-    this.events.emit("document:dirty", {});
+    this.isActivatingDocument = true;
+    try {
+      this.events.emit("document:created", {
+        documentId: this.state.id,
+        width: this.state.width,
+        height: this.state.height,
+      });
+      this.events.emit("layer:selected", { nodeId: this.state.activeNodeId });
+      this.events.emit("selection:changed", {
+        hasSelection: this.state.hasSelection,
+        bounds: this.state.selectionBounds,
+      });
+      this.events.emit("color:changed", {
+        primary: this.state.primaryColor,
+        secondary: this.state.secondaryColor,
+      });
+      this.events.emit("document:dirty", {});
+    } finally {
+      this.isActivatingDocument = false;
+    }
   }
 
   findNode(nodeId: string): DocumentNode | null {
@@ -666,6 +696,76 @@ export class DocumentStore {
       }
     }
     return false;
+  }
+
+  extractNodeSelectionPixels(node: DocumentNode): Uint32Array {
+    const { width, height, selectionMask } = this.state;
+    const total = width * height;
+    const out = new Uint32Array(total);
+    for (let idx = 0; idx < total; idx++) {
+      if (selectionMask[idx] === 0) continue;
+      out[idx] =
+        node.kind === "layer"
+          ? node.pixels[idx]
+          : this.sampleSubtreeAt(node.children, idx, node.opacity / 100);
+    }
+    return out;
+  }
+
+  private sampleSubtreeAt(
+    nodes: DocumentNode[],
+    idx: number,
+    parentOpacity: number
+  ): PackedColor {
+    let out = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n.visible || n.opacity <= 0) continue;
+      const effOpacity = parentOpacity * (n.opacity / 100);
+
+      let src: PackedColor;
+      if (n.kind === "layer") {
+        const raw = n.pixels[idx];
+        if (effOpacity >= 1) {
+          src = raw;
+        } else {
+          const a = Math.round(((raw >>> 24) & 0xff) * effOpacity);
+          src = (((a & 0xff) << 24) | (raw & 0x00ffffff)) >>> 0;
+        }
+      } else {
+        src = this.sampleSubtreeAt(n.children, idx, effOpacity);
+      }
+
+      const sa = ((src >>> 24) & 0xff) / 255;
+      if (sa === 0) continue;
+      if (sa === 1 || out === 0) {
+        out = src;
+        continue;
+      }
+
+      const da = ((out >>> 24) & 0xff) / 255;
+      const invSa = 1 - sa;
+      const outA = sa + da * invSa;
+      if (outA <= 0) {
+        out = 0;
+        continue;
+      }
+
+      const sr = src & 0xff;
+      const sg = (src >>> 8) & 0xff;
+      const sb = (src >>> 16) & 0xff;
+      const dr = out & 0xff;
+      const dg = (out >>> 8) & 0xff;
+      const db = (out >>> 16) & 0xff;
+
+      out = packRgba(
+        Math.round((sr * sa + dr * da * invSa) / outA),
+        Math.round((sg * sa + dg * da * invSa) / outA),
+        Math.round((sb * sa + db * da * invSa) / outA),
+        Math.round(outA * 255)
+      );
+    }
+    return out;
   }
 
   private extractFileName(filePath: string): string | null {

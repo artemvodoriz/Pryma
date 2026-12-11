@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import type { PrymaHub, PrymaModule } from "../../core";
 
 /**
@@ -12,6 +13,8 @@ export class HistoryModule implements PrymaModule {
   private undoBtn!: HTMLButtonElement;
   private redoBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
+  private isTransforming = false;
+  private lastUndoRedoAt = 0;
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -75,12 +78,14 @@ export class HistoryModule implements PrymaModule {
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (this.isTransforming) return;
       if (!this.hub.doc.hasActiveDocument()) return;
       if (this.isInputFocused(e.target)) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       if (e.code === "KeyZ") {
         e.preventDefault();
+        this.lastUndoRedoAt = performance.now();
         if (e.shiftKey) {
           this.hub.history.redo();
         } else {
@@ -88,14 +93,41 @@ export class HistoryModule implements PrymaModule {
         }
       } else if (e.code === "KeyY" && !e.shiftKey) {
         e.preventDefault();
+        this.lastUndoRedoAt = performance.now();
         this.hub.history.redo();
       }
     };
 
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      let unlisten: (() => void) | null = null;
+      void listen<string>("menu-action", (event) => {
+        if (this.isTransforming) return;
+        if (!this.hub.doc.hasActiveDocument()) return;
+        if (this.isInputFocused(document.activeElement)) return;
+        if (performance.now() - this.lastUndoRedoAt < 80) return;
+
+        if (event.payload === "edit-undo") {
+          this.lastUndoRedoAt = performance.now();
+          this.hub.history.undo();
+        } else if (event.payload === "edit-redo") {
+          this.lastUndoRedoAt = performance.now();
+          this.hub.history.redo();
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+      this.unsubscribers.push(() => {
+        if (unlisten) unlisten();
+      });
+    }
 
     this.unsubscribers.push(
-      () => window.removeEventListener("keydown", onKeyDown),
+      () => window.removeEventListener("keydown", onKeyDown, true),
+      this.hub.events.on("transform:state", ({ active }) => {
+        this.isTransforming = active;
+      }),
       this.hub.events.on("history:changed", () => this.renderList()),
       this.hub.events.on("tabs:changed", () => this.renderList())
     );

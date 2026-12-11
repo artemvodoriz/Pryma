@@ -8,6 +8,7 @@ import { HistoryModule } from "./modules/history";
 import { LayersModule } from "./modules/layers";
 import { RulersModule } from "./modules/rulers";
 import { ToolsModule } from "./modules/tools";
+import { TransformModule } from "./modules/transform";
 import { ViewportModule } from "./modules/viewport";
 
 async function bootstrap(): Promise<void> {
@@ -22,6 +23,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new ViewportModule());
   hub.registry.register(new RulersModule());
   hub.registry.register(new ToolsModule());
+  hub.registry.register(new TransformModule());
   hub.registry.register(new ColorModule());
   hub.registry.register(new LayersModule());
   hub.registry.register(new HistoryModule());

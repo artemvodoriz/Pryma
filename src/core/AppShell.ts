@@ -262,10 +262,11 @@ export class AppShell {
       const labelBtn = document.createElement("button");
       labelBtn.type = "button";
       labelBtn.className = "pryma-tab-label";
-      if (tab.tabColor) {
+      if (tab.dirty) {
         const dot = document.createElement("span");
         dot.className = "pryma-tab-dot";
-        dot.style.backgroundColor = tab.tabColor;
+        dot.title = "Unsaved changes";
+        dot.style.backgroundColor = tab.tabColor ?? "var(--accent)";
         labelBtn.appendChild(dot);
       }
       labelBtn.appendChild(document.createTextNode(tab.name));

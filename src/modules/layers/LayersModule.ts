@@ -1,12 +1,64 @@
-import type { DocumentNode, PrymaHub, PrymaModule } from "../../core";
+import type { DocumentNode, FolderNode, PrymaHub, PrymaModule } from "../../core";
 import {
   createAddNodeCommand,
+  createGroupNodesCommand,
   createMoveNodeCommand,
   createRemoveNodeCommand,
+  createUngroupFolderCommand,
   createUpdateNodePropCommand,
+  type GroupEntrySource,
 } from "./layerCommands";
 
 type DropPosition = "above" | "below" | "inside";
+
+interface RowMeta {
+  node: DocumentNode;
+  parentId: string | null;
+  index: number;
+}
+
+interface PointerDragState {
+  sourceId: string;
+  sourceRow: HTMLElement;
+  label: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  ghostEl: HTMLElement | null;
+  targetRow: HTMLElement | null;
+  dropPos: DropPosition | null;
+  dropRootBottom: boolean;
+}
+
+type LayerClipboardItem =
+  | {
+      kind: "node";
+      node: DocumentNode;
+      sourceWidth: number;
+      sourceHeight: number;
+    }
+  | {
+      kind: "pixels";
+      name: string;
+      pixels: Uint32Array;
+      width: number;
+      height: number;
+    };
+
+const EYE_OPEN_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>';
+
+const EYE_CLOSED_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg>';
+
+const OPACITY_CIRCLE_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
+
+const FOLDER_CLOSED_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>';
+
+const FOLDER_OPEN_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/><path d="M9.5 12l2.5 2.5l2.5 -2.5"/></svg>';
 
 /**
  * Layers module: manages the hierarchical Layer & Folder tree UI,
@@ -17,13 +69,19 @@ export class LayersModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private panelEl!: HTMLElement;
-  private opacityRange!: HTMLInputElement;
-  private opacityValue!: HTMLElement;
   private treeEl!: HTMLElement;
   private deleteBtn!: HTMLButtonElement;
 
-  private opacityDragStart: { nodeId: string; opacity: number } | null = null;
-  private draggedNodeId: string | null = null;
+  private pointerDrag: PointerDragState | null = null;
+  private suppressNextClick = false;
+  private readonly rowMeta = new Map<HTMLElement, RowMeta>();
+  private readonly selectedIds = new Set<string>();
+  private lastClickedId: string | null = null;
+  private visibleNodeOrder: string[] = [];
+  private contextMenuEl: HTMLElement | null = null;
+  private clipboard: LayerClipboardItem | null = null;
+  private lastCopyAt = 0;
+  private lastPasteAt = 0;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -31,10 +89,11 @@ export class LayersModule implements PrymaModule {
     this.mountPanel();
     this.bindEvents();
     this.renderTree();
-    this.syncOpacityBar();
+    this.syncDeleteButton();
   }
 
   dispose(): void {
+    this.closeContextMenu();
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -44,7 +103,7 @@ export class LayersModule implements PrymaModule {
 
   private mountPanel(): void {
     this.panelEl = document.createElement("section");
-    this.panelEl.className = "pryma-panel";
+    this.panelEl.className = "pryma-panel pryma-panel-layers";
 
     const header = document.createElement("div");
     header.className = "pryma-panel-header";
@@ -54,89 +113,46 @@ export class LayersModule implements PrymaModule {
 
     const actions = document.createElement("div");
     actions.className = "pryma-panel-actions";
+    header.append(title, actions);
+
+    this.treeEl = document.createElement("div");
+    this.treeEl.className = "pryma-layers-tree";
+
+    const footer = document.createElement("div");
+    footer.className = "pryma-layers-footer";
 
     const addLayerBtn = document.createElement("button");
     addLayerBtn.type = "button";
     addLayerBtn.className = "pryma-icon-btn";
-    addLayerBtn.textContent = "+L";
-    addLayerBtn.title = "New Layer";
+    addLayerBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12h6"/><path d="M12 9v6"/><path d="M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/></svg>';
+    addLayerBtn.title = "New Layer (Cmd/Ctrl+N)";
     addLayerBtn.addEventListener("click", () => this.handleAddNode("layer"));
 
     const addFolderBtn = document.createElement("button");
     addFolderBtn.type = "button";
     addFolderBtn.className = "pryma-icon-btn";
-    addFolderBtn.textContent = "+F";
-    addFolderBtn.title = "New Folder";
+    addFolderBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5"/><path d="M16 19h6"/><path d="M19 16v6"/></svg>';
+    addFolderBtn.title = "New Group (Cmd/Ctrl+G)";
     addFolderBtn.addEventListener("click", () => this.handleAddNode("folder"));
 
     this.deleteBtn = document.createElement("button");
     this.deleteBtn.type = "button";
     this.deleteBtn.className = "pryma-icon-btn";
-    this.deleteBtn.textContent = "×";
+    this.deleteBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l16 0"/><path d="M10 11l0 6"/><path d="M14 11l0 6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/></svg>';
     this.deleteBtn.title = "Delete Active Layer/Folder";
     this.deleteBtn.addEventListener("click", () => this.handleDeleteActive());
 
-    actions.append(addLayerBtn, addFolderBtn, this.deleteBtn);
-    header.append(title, actions);
+    footer.append(addLayerBtn, addFolderBtn, this.deleteBtn);
 
-    const opacityRow = document.createElement("div");
-    opacityRow.className = "pryma-opacity-row";
-
-    const opLabel = document.createElement("span");
-    opLabel.textContent = "Opacity";
-
-    this.opacityRange = document.createElement("input");
-    this.opacityRange.type = "range";
-    this.opacityRange.min = "0";
-    this.opacityRange.max = "100";
-    this.opacityRange.value = "100";
-    this.opacityRange.className = "pryma-opacity-slider";
-
-    this.opacityValue = document.createElement("span");
-    this.opacityValue.className = "pryma-opacity-value";
-    this.opacityValue.textContent = "100%";
-
-    this.opacityRange.addEventListener("pointerdown", () => {
-      const active = this.hub.doc.getActiveNode();
-      if (active) {
-        this.opacityDragStart = { nodeId: active.id, opacity: active.opacity };
-      }
+    this.panelEl.append(header, this.treeEl, footer);
+    this.panelEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.openContextMenu(e.clientX, e.clientY);
     });
-
-    this.opacityRange.addEventListener("input", () => {
-      const active = this.hub.doc.getActiveNode();
-      if (!active) return;
-      const val = Number.parseInt(this.opacityRange.value, 10);
-      this.opacityValue.textContent = `${val}%`;
-      this.hub.doc.updateNodeProps(active.id, { opacity: val });
-    });
-
-    this.opacityRange.addEventListener("change", () => {
-      const active = this.hub.doc.getActiveNode();
-      if (!active || !this.opacityDragStart) return;
-      const nextVal = Number.parseInt(this.opacityRange.value, 10);
-      const prevVal = this.opacityDragStart.opacity;
-      const nodeId = this.opacityDragStart.nodeId;
-      this.opacityDragStart = null;
-      if (nextVal !== prevVal) {
-        this.hub.history.pushExecuted(
-          createUpdateNodePropCommand(
-            this.hub.doc,
-            nodeId,
-            "Layer Opacity",
-            { opacity: prevVal },
-            { opacity: nextVal }
-          )
-        );
-      }
-    });
-
-    opacityRow.append(opLabel, this.opacityRange, this.opacityValue);
-
-    this.treeEl = document.createElement("div");
-    this.treeEl.className = "pryma-layers-tree";
-
-    this.panelEl.append(header, opacityRow, this.treeEl);
     this.hub.ui.registerRightPanel({
       id: "layers",
       title: "Layers",
@@ -148,8 +164,9 @@ export class LayersModule implements PrymaModule {
 
   private bindEvents(): void {
     const refresh = () => {
+      this.syncSelectionWithDocument();
       this.renderTree();
-      this.syncOpacityBar();
+      this.syncDeleteButton();
     };
 
     this.unsubscribers.push(
@@ -158,11 +175,71 @@ export class LayersModule implements PrymaModule {
       this.hub.events.on("layer:removed", refresh),
       this.hub.events.on("layer:updated", refresh),
       this.hub.events.on("layer:reordered", refresh),
-      this.hub.events.on("layer:selected", () => {
-        this.renderTree();
-        this.syncOpacityBar();
+      this.hub.events.on("layer:selected", ({ nodeId }) => {
+        if (nodeId && !this.selectedIds.has(nodeId)) {
+          this.selectedIds.clear();
+          this.selectedIds.add(nodeId);
+          this.lastClickedId = nodeId;
+        }
+        this.updateSelectionClasses();
+        this.syncDeleteButton();
       })
     );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!this.hub.doc.hasActiveDocument()) return;
+      if (this.isInputFocused(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+
+      if (e.code === "KeyN") {
+        e.preventDefault();
+        this.handleAddNode("layer");
+      } else if (e.code === "KeyG") {
+        e.preventDefault();
+        if (this.selectedIds.size > 1) {
+          this.handleGroupSelected();
+        } else {
+          this.handleAddNode("folder");
+        }
+      } else if (e.code === "KeyC") {
+        e.preventDefault();
+        this.lastCopyAt = performance.now();
+        this.handleCopy();
+      } else if (e.code === "KeyV") {
+        e.preventDefault();
+        this.lastPasteAt = performance.now();
+        this.handlePaste();
+      }
+    };
+
+    const onCopy = (e: ClipboardEvent) => {
+      if (!this.hub.doc.hasActiveDocument()) return;
+      if (this.isInputFocused(e.target)) return;
+      e.preventDefault();
+      if (performance.now() - this.lastCopyAt < 80) return;
+      this.handleCopy();
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (!this.hub.doc.hasActiveDocument()) return;
+      if (this.isInputFocused(e.target)) return;
+      e.preventDefault();
+      if (performance.now() - this.lastPasteAt < 80) return;
+      this.handlePaste();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("paste", onPaste);
+    window.addEventListener("pointermove", this.onWindowPointerMove);
+    window.addEventListener("pointerup", this.onWindowPointerUp);
+    this.unsubscribers.push(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("paste", onPaste);
+      window.removeEventListener("pointermove", this.onWindowPointerMove);
+      window.removeEventListener("pointerup", this.onWindowPointerUp);
+    });
   }
 
   private handleAddNode(kind: "layer" | "folder"): void {
@@ -204,45 +281,113 @@ export class LayersModule implements PrymaModule {
     this.hub.history.execute(createRemoveNodeCommand(this.hub.doc, active.id));
   }
 
-  private syncOpacityBar(): void {
+  private syncDeleteButton(): void {
     const state = this.hub.doc.getState();
     const active = this.hub.doc.getActiveNode();
     const canDelete =
       active !== null && !(state.nodes.length <= 1 && active.parentId === null);
     this.deleteBtn.disabled = !canDelete;
+  }
 
-    if (!active) {
-      this.opacityRange.disabled = true;
-      this.opacityRange.value = "100";
-      this.opacityValue.textContent = "—";
-      return;
-    }
+  private startRowOpacityEdit(opBtn: HTMLButtonElement, node: DocumentNode): void {
+    const prevOpacity = node.opacity;
+    const nodeId = node.id;
 
-    this.opacityRange.disabled = false;
-    this.opacityRange.value = String(active.opacity);
-    this.opacityValue.textContent = `${active.opacity}%`;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "pryma-layer-opacity-input";
+    input.value = String(prevOpacity);
+    input.maxLength = 3;
+
+    let finished = false;
+    const finish = (apply: boolean) => {
+      if (finished) return;
+      finished = true;
+
+      const parsed = Number.parseInt(input.value.trim(), 10);
+      const nextOpacity =
+        apply && !Number.isNaN(parsed)
+          ? Math.max(0, Math.min(100, parsed))
+          : prevOpacity;
+
+      if (nextOpacity < 100) {
+        opBtn.classList.add("has-value");
+        opBtn.textContent = `${nextOpacity}%`;
+      } else {
+        opBtn.classList.remove("has-value");
+        opBtn.innerHTML = OPACITY_CIRCLE_SVG;
+      }
+      input.replaceWith(opBtn);
+
+      if (apply && nextOpacity !== prevOpacity) {
+        this.hub.history.execute(
+          createUpdateNodePropCommand(
+            this.hub.doc,
+            nodeId,
+            "Layer Opacity",
+            { opacity: prevOpacity },
+            { opacity: nextOpacity }
+          )
+        );
+      }
+    };
+
+    input.addEventListener("pointerdown", (e) => e.stopPropagation());
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("dblclick", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", () => finish(true));
+
+    opBtn.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   private renderTree(): void {
     const state = this.hub.doc.getState();
+    this.syncSelectionWithDocument();
+    this.visibleNodeOrder = [];
+    this.rowMeta.clear();
     this.treeEl.innerHTML = "";
-    this.renderNodeList(state.nodes, null, 0, state.activeNodeId);
+    this.renderNodeList(state.nodes, null, [], state.activeNodeId);
   }
 
   private renderNodeList(
     nodes: DocumentNode[],
     parentId: string | null,
-    depth: number,
+    ancestorHasMore: boolean[],
     activeId: string | null
   ): void {
     // Top-most layers in render order appear first in the UI list
     for (let i = nodes.length - 1; i >= 0; i--) {
       const node = nodes[i];
-      const row = this.createNodeRow(node, parentId, i, depth, node.id === activeId);
+      const hasMoreSiblings = i > 0;
+      this.visibleNodeOrder.push(node.id);
+      const row = this.createNodeRow(
+        node,
+        parentId,
+        i,
+        ancestorHasMore,
+        hasMoreSiblings,
+        node.id === activeId
+      );
       this.treeEl.appendChild(row);
 
       if (node.kind === "folder" && node.expanded) {
-        this.renderNodeList(node.children, node.id, depth + 1, activeId);
+        this.renderNodeList(
+          node.children,
+          node.id,
+          [...ancestorHasMore, hasMoreSiblings],
+          activeId
+        );
       }
     }
   }
@@ -251,20 +396,22 @@ export class LayersModule implements PrymaModule {
     node: DocumentNode,
     parentId: string | null,
     index: number,
-    depth: number,
+    ancestorHasMore: boolean[],
+    hasMoreSiblings: boolean,
     isActive: boolean
   ): HTMLElement {
     const row = document.createElement("div");
     row.className = "pryma-layer-row";
+    row.dataset.nodeId = node.id;
     if (isActive) row.classList.add("is-active");
+    if (this.selectedIds.has(node.id)) row.classList.add("is-selected");
     if (!node.visible) row.classList.add("is-hidden");
-    row.style.paddingLeft = `${8 + depth * 14}px`;
-    row.draggable = true;
+    row.style.paddingLeft = "8px";
 
     const visBtn = document.createElement("button");
     visBtn.type = "button";
     visBtn.className = "pryma-layer-vis";
-    visBtn.textContent = node.visible ? "👁" : "·";
+    visBtn.innerHTML = node.visible ? EYE_OPEN_SVG : EYE_CLOSED_SVG;
     visBtn.title = node.visible ? "Hide" : "Show";
     visBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -281,13 +428,35 @@ export class LayersModule implements PrymaModule {
 
     row.appendChild(visBtn);
 
+    const depth = ancestorHasMore.length;
+    for (let d = 0; d < depth; d++) {
+      const guide = document.createElement("span");
+      guide.className = "pryma-tree-guide";
+      if (d < depth - 1) {
+        if (ancestorHasMore[d]) {
+          guide.classList.add("is-pipe");
+        }
+      } else {
+        guide.classList.add(hasMoreSiblings ? "is-branch" : "is-elbow");
+      }
+      row.appendChild(guide);
+    }
+
     if (node.kind === "folder") {
+      const hasChildren = node.children.length > 0;
+      const isExpandedWithChildren = hasChildren && node.expanded;
       const expBtn = document.createElement("button");
       expBtn.type = "button";
       expBtn.className = "pryma-folder-toggle";
-      expBtn.textContent = node.expanded ? "▾" : "▸";
+      expBtn.innerHTML = isExpandedWithChildren ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG;
+      expBtn.title = !hasChildren
+        ? "Empty group"
+        : node.expanded
+          ? "Collapse group"
+          : "Expand group";
       expBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (!hasChildren) return;
         this.hub.doc.updateNodeProps(node.id, { expanded: !node.expanded });
       });
       row.appendChild(expBtn);
@@ -295,15 +464,50 @@ export class LayersModule implements PrymaModule {
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "pryma-layer-name";
-    nameSpan.textContent = node.kind === "folder" ? `📁 ${node.name}` : node.name;
-    nameSpan.addEventListener("dblclick", (e) => {
+    nameSpan.textContent = node.name;
+    row.appendChild(nameSpan);
+
+    const opBtn = document.createElement("button");
+    opBtn.type = "button";
+    opBtn.className = "pryma-layer-opacity-btn";
+    opBtn.title = "Layer Opacity (Click to edit, Enter to confirm)";
+    if (node.opacity < 100) {
+      opBtn.classList.add("has-value");
+      opBtn.textContent = `${node.opacity}%`;
+    } else {
+      opBtn.innerHTML = OPACITY_CIRCLE_SVG;
+    }
+    opBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.startRowOpacityEdit(opBtn, node);
+    });
+    row.appendChild(opBtn);
+
+    row.addEventListener("dblclick", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest("button, input")) return;
       e.stopPropagation();
       this.startInlineRename(nameSpan, node);
     });
-    row.appendChild(nameSpan);
 
-    row.addEventListener("click", () => {
-      this.hub.doc.setActiveNode(node.id);
+    row.addEventListener("click", (e) => {
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
+      }
+      this.handleRowClick(e, node.id);
+    });
+
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!this.selectedIds.has(node.id)) {
+        this.selectedIds.clear();
+        this.selectedIds.add(node.id);
+        this.lastClickedId = node.id;
+        this.hub.doc.setActiveNode(node.id);
+      }
+      this.openContextMenu(e.clientX, e.clientY, node, nameSpan);
     });
 
     this.attachDragEvents(row, node, parentId, index);
@@ -358,83 +562,168 @@ export class LayersModule implements PrymaModule {
     targetParentId: string | null,
     targetIndex: number
   ): void {
-    row.addEventListener("dragstart", (e) => {
-      this.draggedNodeId = targetNode.id;
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", targetNode.id);
-      }
-      row.classList.add("is-dragging");
+    this.rowMeta.set(row, {
+      node: targetNode,
+      parentId: targetParentId,
+      index: targetIndex,
     });
 
-    row.addEventListener("dragend", () => {
-      this.draggedNodeId = null;
-      this.clearDropIndicators();
-      row.classList.remove("is-dragging");
-    });
+    row.addEventListener("pointerdown", (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      if (target.closest("button, input")) return;
 
-    row.addEventListener("dragover", (e) => {
-      if (!this.draggedNodeId || this.draggedNodeId === targetNode.id) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-
-      const pos = this.computeDropPosition(e, row, targetNode.kind === "folder");
-      this.clearDropIndicators();
-      row.classList.add(`drop-${pos}`);
-    });
-
-    row.addEventListener("dragleave", () => {
-      row.classList.remove("drop-above", "drop-below", "drop-inside");
-    });
-
-    row.addEventListener("drop", (e) => {
-      e.preventDefault();
-      const pos = this.computeDropPosition(e, row, targetNode.kind === "folder");
-      this.clearDropIndicators();
-
-      const sourceId = this.draggedNodeId;
-      this.draggedNodeId = null;
-      if (!sourceId || sourceId === targetNode.id) return;
-
-      const state = this.hub.doc.getState();
-      const fromLoc = this.findLocation(state.nodes, sourceId, null);
-      if (!fromLoc) return;
-
-      let destParentId = targetParentId;
-      let destIndex = targetIndex;
-
-      if (pos === "inside" && targetNode.kind === "folder") {
-        destParentId = targetNode.id;
-        destIndex = targetNode.children.length;
-      } else if (pos === "above") {
-        // UI shows higher array indices at the top
-        destIndex = targetIndex + 1;
-      }
-
-      if (destParentId === fromLoc.parentId && destIndex === fromLoc.index) {
-        return;
-      }
-
-      this.hub.history.execute(
-        createMoveNodeCommand(
-          this.hub.doc,
-          sourceId,
-          fromLoc.parentId,
-          fromLoc.index,
-          destParentId,
-          destIndex
-        )
-      );
+      this.pointerDrag = {
+        sourceId: targetNode.id,
+        sourceRow: row,
+        label: targetNode.kind === "folder" ? `📁 ${targetNode.name}` : targetNode.name,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        ghostEl: null,
+        targetRow: null,
+        dropPos: null,
+        dropRootBottom: false,
+      };
     });
   }
 
+  private readonly onWindowPointerMove = (e: PointerEvent): void => {
+    const drag = this.pointerDrag;
+    if (!drag) return;
+
+    if (!drag.active) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 5) {
+        return;
+      }
+      drag.active = true;
+      drag.sourceRow.classList.add("is-dragging");
+
+      const ghost = document.createElement("div");
+      ghost.className = "pryma-right-drag-ghost";
+      ghost.textContent = drag.label;
+      document.body.appendChild(ghost);
+      drag.ghostEl = ghost;
+    }
+
+    if (drag.ghostEl) {
+      drag.ghostEl.style.left = `${e.clientX + 12}px`;
+      drag.ghostEl.style.top = `${e.clientY + 12}px`;
+    }
+
+    this.updatePointerDropTarget(e.clientX, e.clientY);
+  };
+
+  private readonly onWindowPointerUp = (): void => {
+    const drag = this.pointerDrag;
+    if (!drag) return;
+    this.pointerDrag = null;
+
+    if (!drag.active) return;
+
+    this.suppressNextClick = true;
+    queueMicrotask(() => {
+      this.suppressNextClick = false;
+    });
+
+    drag.ghostEl?.remove();
+    drag.sourceRow.classList.remove("is-dragging");
+    this.clearDropIndicators();
+
+    const state = this.hub.doc.getState();
+    const fromLoc = this.findLocation(state.nodes, drag.sourceId, null);
+    if (!fromLoc) return;
+
+    if (drag.dropRootBottom) {
+      if (fromLoc.parentId === null && fromLoc.index === 0) return;
+      this.hub.history.execute(
+        createMoveNodeCommand(
+          this.hub.doc,
+          drag.sourceId,
+          fromLoc.parentId,
+          fromLoc.index,
+          null,
+          0
+        )
+      );
+      return;
+    }
+
+    if (!drag.targetRow || !drag.dropPos) return;
+    const meta = this.rowMeta.get(drag.targetRow);
+    if (!meta || meta.node.id === drag.sourceId) return;
+
+    let destParentId = meta.parentId;
+    let destIndex = meta.index;
+
+    if (drag.dropPos === "inside" && meta.node.kind === "folder") {
+      destParentId = meta.node.id;
+      destIndex = meta.node.children.length;
+      if (!meta.node.expanded) {
+        this.hub.doc.updateNodeProps(meta.node.id, { expanded: true });
+      }
+    } else if (drag.dropPos === "above") {
+      // UI renders higher array indices at the top
+      destIndex = meta.index + 1;
+    }
+
+    if (destParentId === fromLoc.parentId && destIndex === fromLoc.index) {
+      return;
+    }
+
+    this.hub.history.execute(
+      createMoveNodeCommand(
+        this.hub.doc,
+        drag.sourceId,
+        fromLoc.parentId,
+        fromLoc.index,
+        destParentId,
+        destIndex
+      )
+    );
+  };
+
+  private updatePointerDropTarget(clientX: number, clientY: number): void {
+    const drag = this.pointerDrag;
+    if (!drag) return;
+
+    this.clearDropIndicators();
+    drag.targetRow = null;
+    drag.dropPos = null;
+    drag.dropRootBottom = false;
+
+    const treeRect = this.treeEl.getBoundingClientRect();
+    if (clientX < treeRect.left - 24 || clientX > treeRect.right + 24) {
+      return;
+    }
+
+    const rows = Array.from(this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row"));
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        const meta = this.rowMeta.get(row);
+        if (!meta || meta.node.id === drag.sourceId) return;
+        const pos = this.computeDropPosition(clientY, rect, meta.node.kind === "folder");
+        drag.targetRow = row;
+        drag.dropPos = pos;
+        row.classList.add(`drop-${pos}`);
+        return;
+      }
+    }
+
+    // Dropping below the last row pulls the node out to root level (bottom)
+    if (rows.length > 0 && clientY > rows[rows.length - 1].getBoundingClientRect().bottom && clientY <= treeRect.bottom + 24) {
+      drag.dropRootBottom = true;
+      rows[rows.length - 1].classList.add("drop-below");
+    }
+  }
+
   private computeDropPosition(
-    e: DragEvent,
-    row: HTMLElement,
+    clientY: number,
+    rect: DOMRect,
     isFolder: boolean
   ): DropPosition {
-    const rect = row.getBoundingClientRect();
-    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+    const relY = (clientY - rect.top) / Math.max(1, rect.height);
     if (isFolder && relY > 0.28 && relY < 0.72) {
       return "inside";
     }
@@ -464,5 +753,393 @@ export class LayersModule implements PrymaModule {
       }
     }
     return null;
+  }
+
+  private handleRowClick(e: MouseEvent, nodeId: string): void {
+    if (e.shiftKey && this.lastClickedId && this.visibleNodeOrder.length > 0) {
+      const startIdx = this.visibleNodeOrder.indexOf(this.lastClickedId);
+      const endIdx = this.visibleNodeOrder.indexOf(nodeId);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        if (!(e.metaKey || e.ctrlKey)) {
+          this.selectedIds.clear();
+        }
+        for (let i = lo; i <= hi; i++) {
+          this.selectedIds.add(this.visibleNodeOrder[i]);
+        }
+        this.hub.doc.setActiveNode(nodeId);
+        this.updateSelectionClasses();
+        return;
+      }
+    }
+
+    if (e.metaKey || e.ctrlKey) {
+      if (this.selectedIds.has(nodeId)) {
+        if (this.selectedIds.size > 1) {
+          this.selectedIds.delete(nodeId);
+          const next = Array.from(this.selectedIds)[0];
+          if (this.hub.doc.getState().activeNodeId === nodeId && next) {
+            this.hub.doc.setActiveNode(next);
+          }
+        }
+      } else {
+        this.selectedIds.add(nodeId);
+        this.hub.doc.setActiveNode(nodeId);
+      }
+      this.lastClickedId = nodeId;
+      this.updateSelectionClasses();
+      return;
+    }
+
+    this.selectedIds.clear();
+    this.selectedIds.add(nodeId);
+    this.lastClickedId = nodeId;
+    this.hub.doc.setActiveNode(nodeId);
+    this.updateSelectionClasses();
+  }
+
+  private updateSelectionClasses(): void {
+    const activeId = this.hub.doc.getState().activeNodeId;
+    const rows = this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row");
+    for (const row of rows) {
+      const id = row.dataset.nodeId ?? "";
+      row.classList.toggle("is-active", id === activeId);
+      row.classList.toggle("is-selected", this.selectedIds.has(id));
+    }
+  }
+
+  private syncSelectionWithDocument(): void {
+    const state = this.hub.doc.getState();
+    const valid = new Set<string>();
+    const collect = (nodes: DocumentNode[]) => {
+      for (const n of nodes) {
+        valid.add(n.id);
+        if (n.kind === "folder") collect(n.children);
+      }
+    };
+    collect(state.nodes);
+
+    for (const id of Array.from(this.selectedIds)) {
+      if (!valid.has(id)) {
+        this.selectedIds.delete(id);
+      }
+    }
+    if (this.selectedIds.size === 0 && state.activeNodeId && valid.has(state.activeNodeId)) {
+      this.selectedIds.add(state.activeNodeId);
+    }
+  }
+
+  private handleGroupSelected(): void {
+    const state = this.hub.doc.getState();
+    if (this.selectedIds.size === 0) return;
+
+    // Collect top-level selected entries in bottom-to-top render order
+    const entries: GroupEntrySource[] = [];
+    const collectSelected = (nodes: DocumentNode[], parentId: string | null) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (this.selectedIds.has(n.id)) {
+          entries.push({ id: n.id, parentId, index: i });
+          // Skip children if parent folder itself is already selected
+          continue;
+        }
+        if (n.kind === "folder") {
+          collectSelected(n.children, n.id);
+        }
+      }
+    };
+    collectSelected(state.nodes, null);
+
+    if (entries.length === 0) return;
+
+    const topmost = entries[entries.length - 1];
+    const targetParentId = topmost.parentId;
+    const targetIndex = topmost.index + 1;
+    const folder = this.hub.doc.createFolderNode(undefined, targetParentId);
+
+    this.hub.history.execute(
+      createGroupNodesCommand(
+        this.hub.doc,
+        entries,
+        folder,
+        targetParentId,
+        targetIndex,
+        state.activeNodeId
+      )
+    );
+
+    this.selectedIds.clear();
+    this.selectedIds.add(folder.id);
+    this.lastClickedId = folder.id;
+    this.renderTree();
+  }
+
+  private handleUngroupFolder(folder: FolderNode): void {
+    const state = this.hub.doc.getState();
+    const loc = this.findLocation(state.nodes, folder.id, null);
+    if (!loc) return;
+
+    this.hub.history.execute(
+      createUngroupFolderCommand(
+        this.hub.doc,
+        folder,
+        loc.parentId,
+        loc.index,
+        state.activeNodeId
+      )
+    );
+  }
+
+  private openContextMenu(
+    x: number,
+    y: number,
+    node?: DocumentNode,
+    nameSpan?: HTMLElement
+  ): void {
+    this.closeContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-context-menu";
+
+    const addItem = (label: string, onClick: () => void, disabled = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-context-item";
+      btn.textContent = label;
+      btn.disabled = disabled;
+      btn.addEventListener("click", () => {
+        this.closeContextMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    const addDivider = () => {
+      const div = document.createElement("div");
+      div.className = "pryma-context-divider";
+      menu.appendChild(div);
+    };
+
+    addItem("New Layer", () => this.handleAddNode("layer"));
+    addItem("New Group", () => this.handleAddNode("folder"));
+
+    if (node && nameSpan) {
+      addDivider();
+      addItem("Copy", () => this.handleCopy());
+      addItem("Paste", () => this.handlePaste(), !this.clipboard);
+      addDivider();
+      addItem(
+        this.selectedIds.size > 1
+          ? `Group Selected (${this.selectedIds.size})`
+          : "Group Layer",
+        () => this.handleGroupSelected()
+      );
+      if (node.kind === "folder") {
+        addItem("Ungroup", () => this.handleUngroupFolder(node));
+      }
+      addDivider();
+      addItem("Rename", () => this.startInlineRename(nameSpan, node));
+
+      const state = this.hub.doc.getState();
+      const canDelete = !(state.nodes.length <= 1 && node.parentId === null);
+      addItem(
+        "Delete",
+        () => {
+          this.hub.doc.setActiveNode(node.id);
+          this.handleDeleteActive();
+        },
+        !canDelete
+      );
+    }
+
+    document.body.appendChild(menu);
+
+    const rect = menu.getBoundingClientRect();
+    const clampedX = Math.min(x, window.innerWidth - rect.width - 8);
+    const clampedY = Math.min(y, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, clampedX)}px`;
+    menu.style.top = `${Math.max(8, clampedY)}px`;
+
+    const onOutside = (ev: PointerEvent) => {
+      if (ev.target instanceof Node && !menu.contains(ev.target)) {
+        this.closeContextMenu();
+        window.removeEventListener("pointerdown", onOutside, true);
+        window.removeEventListener("keydown", onEsc);
+      }
+    };
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        this.closeContextMenu();
+        window.removeEventListener("pointerdown", onOutside, true);
+        window.removeEventListener("keydown", onEsc);
+      }
+    };
+
+    window.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("keydown", onEsc);
+    this.contextMenuEl = menu;
+  }
+
+  private closeContextMenu(): void {
+    if (this.contextMenuEl) {
+      this.contextMenuEl.remove();
+      this.contextMenuEl = null;
+    }
+  }
+
+  private isInputFocused(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+  }
+
+  private handleCopy(): void {
+    const state = this.hub.doc.getState();
+    const active = this.hub.doc.getActiveNode();
+    if (!active) return;
+
+    if (state.hasSelection) {
+      const pixels = this.hub.doc.extractNodeSelectionPixels(active);
+      this.clipboard = {
+        kind: "pixels",
+        name: active.name,
+        pixels,
+        width: state.width,
+        height: state.height,
+      };
+      this.hub.doc.clearSelection();
+      return;
+    }
+
+    this.clipboard = {
+      kind: "node",
+      node: this.cloneNode(active, active.parentId, false),
+      sourceWidth: state.width,
+      sourceHeight: state.height,
+    };
+  }
+
+  private handlePaste(): void {
+    if (!this.clipboard) return;
+    const state = this.hub.doc.getState();
+    const active = this.hub.doc.getActiveNode();
+    const prevActiveId = state.activeNodeId;
+
+    let parentId: string | null = null;
+    let insertIndex: number;
+
+    if (active && active.kind === "folder") {
+      parentId = active.id;
+      insertIndex = active.children.length;
+      if (!active.expanded) {
+        this.hub.doc.updateNodeProps(active.id, { expanded: true });
+      }
+    } else if (active) {
+      const loc = this.findLocation(state.nodes, active.id, null);
+      parentId = loc ? loc.parentId : null;
+      insertIndex = loc ? loc.index + 1 : state.nodes.length;
+    } else {
+      insertIndex = state.nodes.length;
+    }
+
+    if (this.clipboard.kind === "pixels") {
+      const layer = this.hub.doc.createLayerNode(this.clipboard.name, parentId);
+      this.copyPixelRect(
+        this.clipboard.pixels,
+        this.clipboard.width,
+        this.clipboard.height,
+        layer.pixels,
+        state.width,
+        state.height
+      );
+      this.hub.history.execute(
+        createAddNodeCommand(this.hub.doc, layer, parentId, insertIndex, prevActiveId)
+      );
+      this.hub.events.emit("transform:start", { layerId: layer.id });
+      return;
+    }
+
+    const pastedNode = this.cloneNode(
+      this.clipboard.node,
+      parentId,
+      true,
+      this.clipboard.node.name,
+      this.clipboard.sourceWidth,
+      this.clipboard.sourceHeight,
+      state.width,
+      state.height
+    );
+    this.hub.history.execute(
+      createAddNodeCommand(this.hub.doc, pastedNode, parentId, insertIndex, prevActiveId)
+    );
+    if (pastedNode.kind === "layer") {
+      this.hub.events.emit("transform:start", { layerId: pastedNode.id });
+    }
+  }
+
+  private cloneNode(
+    node: DocumentNode,
+    parentId: string | null,
+    freshIds: boolean,
+    overrideName?: string,
+    srcW?: number,
+    srcH?: number,
+    dstW?: number,
+    dstH?: number
+  ): DocumentNode {
+    const id = freshIds ? crypto.randomUUID() : node.id;
+    const name = overrideName ?? node.name;
+
+    if (node.kind === "layer") {
+      let pixels: Uint32Array;
+      if (srcW !== undefined && srcH !== undefined && dstW !== undefined && dstH !== undefined && (srcW !== dstW || srcH !== dstH)) {
+        pixels = new Uint32Array(dstW * dstH);
+        this.copyPixelRect(node.pixels, srcW, srcH, pixels, dstW, dstH);
+      } else {
+        pixels = new Uint32Array(node.pixels);
+      }
+      return {
+        kind: "layer",
+        id,
+        name,
+        visible: node.visible,
+        opacity: node.opacity,
+        parentId,
+        pixels,
+      };
+    }
+
+    const children = node.children.map((child) =>
+      this.cloneNode(child, id, freshIds, undefined, srcW, srcH, dstW, dstH)
+    );
+    return {
+      kind: "folder",
+      id,
+      name,
+      visible: node.visible,
+      opacity: node.opacity,
+      parentId,
+      expanded: node.expanded,
+      children,
+    };
+  }
+
+  private copyPixelRect(
+    src: Uint32Array,
+    srcW: number,
+    srcH: number,
+    dst: Uint32Array,
+    dstW: number,
+    dstH: number
+  ): void {
+    const copyW = Math.min(srcW, dstW);
+    const copyH = Math.min(srcH, dstH);
+    for (let y = 0; y < copyH; y++) {
+      const srcRow = y * srcW;
+      const dstRow = y * dstW;
+      for (let x = 0; x < copyW; x++) {
+        dst[dstRow + x] = src[srcRow + x];
+      }
+    }
   }
 }

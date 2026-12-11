@@ -1,0 +1,1403 @@
+import { listen } from "@tauri-apps/api/event";
+import {
+  createPixelEditCommand,
+  packRgba,
+  type GuideLine,
+  type LayerNode,
+  type PackedColor,
+  type PrymaHub,
+  type PrymaModule,
+  type ToolId,
+  type TransformOverlayState,
+  type ViewportPointerPayload,
+  type ViewportTransform,
+} from "../../core";
+
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)}") 10 10, crosshair`;
+
+type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+type DragMode =
+  | { kind: "move"; startX: number; startY: number; origX: number; origY: number }
+  | {
+      kind: "resize";
+      handle: HandleId;
+      origX: number;
+      origY: number;
+      origW: number;
+      origH: number;
+      anchorLocalX: number;
+      anchorLocalY: number;
+    }
+  | { kind: "rotate"; startAngleRad: number; origAngleDeg: number }
+  | { kind: "skewX"; startLocalX: number; origSkewXDeg: number; leverY: number }
+  | { kind: "skewY"; startLocalY: number; origSkewYDeg: number; leverX: number }
+  | { kind: "anchor"; startClientX: number; startClientY: number; moved: boolean };
+
+interface ActiveTransform {
+  layerId: string;
+  docW: number;
+  docH: number;
+  beforePixels: Uint32Array;
+  basePixels: Uint32Array;
+  srcPixels: Uint32Array;
+  srcW: number;
+  srcH: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  anchorRatioX: number;
+  anchorRatioY: number;
+}
+
+interface TransformSnapshot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  anchorRatioX: number;
+  anchorRatioY: number;
+}
+
+/**
+ * Free Transform module (Cmd/Ctrl+T and auto-activate on paste):
+ * supports pixel-accurate nearest-neighbor move, resize, rotate, snapping, and Undo/Redo.
+ */
+export class TransformModule implements PrymaModule {
+  readonly id = "mod-transform";
+
+  private hub!: PrymaHub;
+  private active: ActiveTransform | null = null;
+  private drag: DragMode | null = null;
+  private localHistory: TransformSnapshot[] = [];
+  private localHistoryIndex = -1;
+  private lastUndoRedoAt = 0;
+  private snapEnabled = true;
+  private isShiftDown = false;
+  private isAltDown = false;
+  private activeTool: ToolId = "pencil";
+  private transform: ViewportTransform = {
+    panX: 0,
+    panY: 0,
+    zoom: 16,
+    viewWidth: 0,
+    viewHeight: 0,
+  };
+  private guides: GuideLine[] = [];
+  private guidesVisible = true;
+  private currentCursor = "move";
+
+  private hudEl!: HTMLElement;
+  private anchorTriggerBtn!: HTMLButtonElement;
+  private readonly anchorTriggerDots: HTMLElement[] = [];
+  private anchorPopoverEl: HTMLElement | null = null;
+  private snapCheckbox!: HTMLInputElement;
+  private widthInput!: HTMLInputElement;
+  private heightInput!: HTMLInputElement;
+  private angleInput!: HTMLInputElement;
+  private skewXInput!: HTMLInputElement;
+  private skewYInput!: HTMLInputElement;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+    this.mountHud();
+    this.bindEvents();
+  }
+
+  dispose(): void {
+    this.closeAnchorPopover();
+    if (this.active) {
+      this.cancelTransform();
+    }
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.hudEl.remove();
+  }
+
+  private mountHud(): void {
+    this.hudEl = document.createElement("div");
+    this.hudEl.className = "pryma-transform-hud";
+    this.hudEl.style.display = "none";
+    this.hudEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.hudEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    this.anchorTriggerBtn = document.createElement("button");
+    this.anchorTriggerBtn.type = "button";
+    this.anchorTriggerBtn.className = "pryma-anchor-trigger";
+    this.anchorTriggerBtn.title = "Transform anchor preset";
+    for (let i = 0; i < 9; i++) {
+      const dot = document.createElement("span");
+      dot.className = "pryma-anchor-trigger-dot";
+      this.anchorTriggerDots.push(dot);
+      this.anchorTriggerBtn.appendChild(dot);
+    }
+    this.anchorTriggerBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const rect = this.anchorTriggerBtn.getBoundingClientRect();
+      this.openAnchorPopover(rect.left, rect.top - 10);
+    });
+
+    const snapLabel = document.createElement("label");
+    snapLabel.className = "pryma-option-check";
+    snapLabel.title = "Snap to pixel grid, guides, and canvas edges";
+    this.snapCheckbox = document.createElement("input");
+    this.snapCheckbox.type = "checkbox";
+    this.snapCheckbox.checked = this.snapEnabled;
+    this.snapCheckbox.addEventListener("change", () => {
+      this.snapEnabled = this.snapCheckbox.checked;
+    });
+    snapLabel.append(this.snapCheckbox, document.createTextNode("Snap"));
+
+    const wGroup = document.createElement("label");
+    wGroup.className = "pryma-option-group";
+    wGroup.textContent = "W:";
+    this.widthInput = document.createElement("input");
+    this.widthInput.type = "number";
+    this.widthInput.min = "1";
+    this.widthInput.className = "pryma-transform-num";
+    this.widthInput.title = "Width in pixels";
+    this.widthInput.addEventListener("change", () => {
+      if (!this.active) return;
+      const val = Math.max(1, Math.round(Number(this.widthInput.value) || 1));
+      this.setSizeAroundAnchor(this.active, val, this.active.height);
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+    wGroup.append(this.widthInput, document.createTextNode("px"));
+
+    const hGroup = document.createElement("label");
+    hGroup.className = "pryma-option-group";
+    hGroup.textContent = "H:";
+    this.heightInput = document.createElement("input");
+    this.heightInput.type = "number";
+    this.heightInput.min = "1";
+    this.heightInput.className = "pryma-transform-num";
+    this.heightInput.title = "Height in pixels";
+    this.heightInput.addEventListener("change", () => {
+      if (!this.active) return;
+      const val = Math.max(1, Math.round(Number(this.heightInput.value) || 1));
+      this.setSizeAroundAnchor(this.active, this.active.width, val);
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+    hGroup.append(this.heightInput, document.createTextNode("px"));
+
+    const aGroup = document.createElement("label");
+    aGroup.className = "pryma-option-group";
+    aGroup.textContent = "Angle:";
+    this.angleInput = document.createElement("input");
+    this.angleInput.type = "number";
+    this.angleInput.min = "-360";
+    this.angleInput.max = "360";
+    this.angleInput.step = "1";
+    this.angleInput.className = "pryma-transform-num";
+    this.angleInput.title = "Rotation angle in degrees";
+    this.angleInput.addEventListener("change", () => {
+      if (!this.active) return;
+      const val = Number(this.angleInput.value) || 0;
+      this.setAngleAroundAnchor(this.active, this.normalizeAngle(val));
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+    aGroup.append(this.angleInput);
+
+    const sxGroup = document.createElement("label");
+    sxGroup.className = "pryma-option-group";
+    sxGroup.textContent = "SX:";
+    this.skewXInput = document.createElement("input");
+    this.skewXInput.type = "number";
+    this.skewXInput.min = "-75";
+    this.skewXInput.max = "75";
+    this.skewXInput.step = "1";
+    this.skewXInput.className = "pryma-transform-num";
+    this.skewXInput.title = "Horizontal skew in degrees";
+    this.skewXInput.addEventListener("change", () => {
+      if (!this.active) return;
+      const val = Number(this.skewXInput.value) || 0;
+      this.active.skewXDeg = Math.max(-75, Math.min(75, val));
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+    sxGroup.append(this.skewXInput);
+
+    const syGroup = document.createElement("label");
+    syGroup.className = "pryma-option-group";
+    syGroup.textContent = "SY:";
+    this.skewYInput = document.createElement("input");
+    this.skewYInput.type = "number";
+    this.skewYInput.min = "-75";
+    this.skewYInput.max = "75";
+    this.skewYInput.step = "1";
+    this.skewYInput.className = "pryma-transform-num";
+    this.skewYInput.title = "Vertical skew in degrees";
+    this.skewYInput.addEventListener("change", () => {
+      if (!this.active) return;
+      const val = Number(this.skewYInput.value) || 0;
+      this.active.skewYDeg = Math.max(-75, Math.min(75, val));
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+    syGroup.append(this.skewYInput);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "pryma-option-btn is-active";
+    applyBtn.textContent = "✓";
+    applyBtn.title = "Apply Transform (Enter)";
+    applyBtn.addEventListener("click", () => this.commitTransform());
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "pryma-option-btn";
+    cancelBtn.textContent = "✕";
+    cancelBtn.title = "Cancel Transform (Esc)";
+    cancelBtn.addEventListener("click", () => this.cancelTransform());
+
+    this.hudEl.append(
+      this.anchorTriggerBtn,
+      snapLabel,
+      wGroup,
+      hGroup,
+      aGroup,
+      sxGroup,
+      syGroup,
+      applyBtn,
+      cancelBtn
+    );
+    this.hub.ui.viewport.appendChild(this.hudEl);
+  }
+
+  private bindEvents(): void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+        this.isShiftDown = true;
+      }
+      if (e.code === "AltLeft" || e.code === "AltRight") {
+        this.isAltDown = true;
+      }
+
+      if (!this.hub.doc.hasActiveDocument()) return;
+
+      if (this.active) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyZ") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.lastUndoRedoAt = performance.now();
+          if (e.shiftKey) {
+            this.redoLocal();
+          } else {
+            this.undoLocal();
+          }
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (document.activeElement instanceof HTMLInputElement) {
+            document.activeElement.dispatchEvent(new Event("change"));
+          }
+          this.commitTransform();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.cancelTransform();
+          return;
+        }
+      }
+
+      if (this.isInputFocused(e.target)) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyT") {
+        e.preventDefault();
+        if (this.active) {
+          this.commitTransform();
+        }
+        this.startTransform();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+        this.isShiftDown = false;
+      }
+      if (e.code === "AltLeft" || e.code === "AltRight") {
+        this.isAltDown = false;
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp);
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      let unlisten: (() => void) | null = null;
+      void listen<string>("menu-action", (event) => {
+        if (!this.active) return;
+        if (performance.now() - this.lastUndoRedoAt < 80) return;
+        if (event.payload === "edit-undo") {
+          this.lastUndoRedoAt = performance.now();
+          this.undoLocal();
+        } else if (event.payload === "edit-redo") {
+          this.lastUndoRedoAt = performance.now();
+          this.redoLocal();
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+      this.unsubscribers.push(() => {
+        if (unlisten) unlisten();
+      });
+    }
+
+    this.unsubscribers.push(
+      () => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("keyup", onKeyUp);
+      },
+      this.hub.events.on("transform:start", ({ layerId }) => {
+        if (this.active) {
+          this.commitTransform();
+        }
+        this.startTransform(layerId);
+      }),
+      this.hub.events.on("tool:changed", ({ toolId }) => {
+        this.activeTool = toolId;
+      }),
+      this.hub.events.on("viewport:transform", (t) => {
+        this.transform = t;
+      }),
+      this.hub.events.on("guides:changed", ({ guides, visible }) => {
+        this.guides = guides;
+        this.guidesVisible = visible;
+      }),
+      this.hub.events.on("document:created", () => {
+        if (this.active) {
+          this.clearTransformState();
+        }
+      }),
+      this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
+      this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
+      this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e))
+    );
+  }
+
+  private startTransform(layerId?: string): void {
+    const state = this.hub.doc.getState();
+    const targetNode = layerId
+      ? this.hub.doc.findNode(layerId)
+      : this.hub.doc.getActiveNode();
+    if (!targetNode || targetNode.kind !== "layer") return;
+
+    const layer: LayerNode = targetNode;
+    const docW = state.width;
+    const docH = state.height;
+    const beforePixels = new Uint32Array(layer.pixels);
+    const basePixels = new Uint32Array(layer.pixels);
+
+    let minX = docW;
+    let minY = docH;
+    let maxX = -1;
+    let maxY = -1;
+
+    if (state.hasSelection && state.selectionBounds) {
+      for (let y = 0; y < docH; y++) {
+        for (let x = 0; x < docW; x++) {
+          const idx = y * docW + x;
+          if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+          if (state.selectionMask[idx] !== 0) {
+            basePixels[idx] = 0;
+          }
+        }
+      }
+      if (maxX < minX) {
+        minX = state.selectionBounds.x;
+        minY = state.selectionBounds.y;
+        maxX = state.selectionBounds.x + state.selectionBounds.w - 1;
+        maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
+      }
+    } else {
+      for (let y = 0; y < docH; y++) {
+        for (let x = 0; x < docW; x++) {
+          if (layer.pixels[y * docW + x] !== 0) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      basePixels.fill(0);
+    }
+
+    if (maxX < minX || maxY < minY) return;
+
+    const srcW = maxX - minX + 1;
+    const srcH = maxY - minY + 1;
+    const srcPixels = new Uint32Array(srcW * srcH);
+    for (let sy = 0; sy < srcH; sy++) {
+      for (let sx = 0; sx < srcW; sx++) {
+        const idx = (minY + sy) * docW + (minX + sx);
+        if (!state.hasSelection || state.selectionMask[idx] !== 0) {
+          srcPixels[sy * srcW + sx] = beforePixels[idx];
+        }
+      }
+    }
+
+    if (state.hasSelection) {
+      this.hub.doc.clearSelection();
+    }
+
+    this.active = {
+      layerId: layer.id,
+      docW,
+      docH,
+      beforePixels,
+      basePixels,
+      srcPixels,
+      srcW,
+      srcH,
+      x: minX,
+      y: minY,
+      width: srcW,
+      height: srcH,
+      angleDeg: 0,
+      skewXDeg: 0,
+      skewYDeg: 0,
+      anchorRatioX: 0.5,
+      anchorRatioY: 0.5,
+    };
+
+    this.localHistory = [];
+    this.localHistoryIndex = -1;
+    this.hudEl.style.display = "flex";
+    this.syncInputs();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private commitTransform(): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const node = this.hub.doc.findNode(tr.layerId);
+    if (node && node.kind === "layer") {
+      const afterPixels = new Uint32Array(node.pixels);
+      this.hub.history.pushExecuted(
+        createPixelEditCommand(this.hub.doc, "Free Transform", {
+          layerId: tr.layerId,
+          rect: { x: 0, y: 0, w: tr.docW, h: tr.docH },
+          before: tr.beforePixels,
+          after: afterPixels,
+        })
+      );
+    }
+    this.clearTransformState();
+  }
+
+  private cancelTransform(): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const node = this.hub.doc.findNode(tr.layerId);
+    if (node && node.kind === "layer") {
+      node.pixels.set(tr.beforePixels);
+      this.hub.events.emit("document:dirty", {});
+    }
+    this.clearTransformState();
+  }
+
+  private clearTransformState(): void {
+    this.closeAnchorPopover();
+    this.active = null;
+    this.drag = null;
+    this.localHistory = [];
+    this.localHistoryIndex = -1;
+    this.hudEl.style.display = "none";
+    this.hub.events.emit("transform:state", { active: false, overlay: null });
+  }
+
+  private onPointerDown(e: ViewportPointerPayload): void {
+    if (!this.active) return;
+    if (this.activeTool === "hand" || this.activeTool === "zoom") return;
+    this.closeAnchorPopover();
+
+    const hit = this.hitTest(e.x, e.y);
+    if (e.button === 2 && hit.isAnchor) {
+      this.openAnchorPopover(e.clientX, e.clientY);
+      return;
+    }
+    if (e.button !== 0) return;
+
+    if (hit.isAnchor) {
+      this.drag = {
+        kind: "anchor",
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        moved: false,
+      };
+      return;
+    }
+
+    if (hit.isRotateHandle) {
+      const anchorWorld = this.getAnchorWorld(this.active);
+      this.drag = {
+        kind: "rotate",
+        startAngleRad: Math.atan2(e.y - anchorWorld.y, e.x - anchorWorld.x),
+        origAngleDeg: this.active.angleDeg,
+      };
+      return;
+    }
+
+    if (hit.skewAxis === "x") {
+      const unskewed = this.worldToUnskewedLocal(this.active, e.x, e.y);
+      const leverY = Math.max(
+        1,
+        Math.abs((1 - this.active.anchorRatioY) * this.active.height)
+      );
+      this.drag = {
+        kind: "skewX",
+        startLocalX: unskewed.x,
+        origSkewXDeg: this.active.skewXDeg,
+        leverY,
+      };
+      return;
+    }
+
+    if (hit.skewAxis === "y") {
+      const unskewed = this.worldToUnskewedLocal(this.active, e.x, e.y);
+      const leverX = Math.max(
+        1,
+        Math.abs((1 - this.active.anchorRatioX) * this.active.width)
+      );
+      this.drag = {
+        kind: "skewY",
+        startLocalY: unskewed.y,
+        origSkewYDeg: this.active.skewYDeg,
+        leverX,
+      };
+      return;
+    }
+
+    if (hit.handle) {
+      const tr = this.active;
+      const anchor = this.getOppositeAnchor(hit.handle, tr.width, tr.height);
+      this.drag = {
+        kind: "resize",
+        handle: hit.handle,
+        origX: tr.x,
+        origY: tr.y,
+        origW: tr.width,
+        origH: tr.height,
+        anchorLocalX: anchor.x,
+        anchorLocalY: anchor.y,
+      };
+      return;
+    }
+
+    if (hit.inside) {
+      this.drag = {
+        kind: "move",
+        startX: e.x,
+        startY: e.y,
+        origX: this.active.x,
+        origY: this.active.y,
+      };
+      return;
+    }
+
+    const anchorWorld = this.getAnchorWorld(this.active);
+    this.drag = {
+      kind: "rotate",
+      startAngleRad: Math.atan2(e.y - anchorWorld.y, e.x - anchorWorld.x),
+      origAngleDeg: this.active.angleDeg,
+    };
+  }
+
+  private onPointerMove(e: ViewportPointerPayload): void {
+    if (!this.active) return;
+    if ((this.activeTool === "hand" || this.activeTool === "zoom") && !this.drag) {
+      return;
+    }
+
+    if (!this.drag) {
+      const hit = this.hitTest(e.x, e.y);
+      if (hit.cursor !== this.currentCursor) {
+        this.currentCursor = hit.cursor;
+        this.emitOverlayState();
+      }
+      return;
+    }
+
+    const tr = this.active;
+    if (this.drag.kind === "anchor") {
+      if (!this.drag.moved) {
+        if (Math.hypot(e.clientX - this.drag.startClientX, e.clientY - this.drag.startClientY) < 4) {
+          return;
+        }
+        this.drag.moved = true;
+      }
+      const rad = (-tr.angleDeg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const cx = tr.x + tr.width / 2;
+      const cy = tr.y + tr.height / 2;
+      const dx = e.x - cx;
+      const dy = e.y - cy;
+      let lx = dx * cos - dy * sin + tr.width / 2;
+      let ly = dx * sin + dy * cos + tr.height / 2;
+
+      if (this.snapEnabled) {
+        const snapTol = 6 / Math.max(1, this.transform.zoom);
+        const snapAxis = (val: number, len: number): number => {
+          for (const target of [0, len / 2, len]) {
+            if (Math.abs(val - target) <= snapTol) return target;
+          }
+          return Math.round(val);
+        };
+        lx = snapAxis(lx, tr.width);
+        ly = snapAxis(ly, tr.height);
+      }
+
+      tr.anchorRatioX = lx / Math.max(1, tr.width);
+      tr.anchorRatioY = ly / Math.max(1, tr.height);
+      this.emitOverlayState();
+      return;
+    }
+
+    if (this.drag.kind === "move") {
+      let nx = this.drag.origX + (e.x - this.drag.startX);
+      let ny = this.drag.origY + (e.y - this.drag.startY);
+      if (this.snapEnabled) {
+        nx = Math.round(nx);
+        ny = Math.round(ny);
+        const snapped = this.snapBoxPosition(nx, ny, tr.width, tr.height);
+        nx = snapped.x;
+        ny = snapped.y;
+      }
+      tr.x = nx;
+      tr.y = ny;
+      this.applyPreview();
+      return;
+    }
+
+    if (this.drag.kind === "rotate") {
+      const aw = this.getAnchorWorld(tr);
+      const curAngle = Math.atan2(e.y - aw.y, e.x - aw.x);
+      let deg = this.drag.origAngleDeg + ((curAngle - this.drag.startAngleRad) * 180) / Math.PI;
+      if (this.isShiftDown) {
+        deg = Math.round(deg / 5) * 5;
+      } else if (this.snapEnabled) {
+        deg = Math.round(deg);
+      }
+      this.setAngleAroundAnchor(tr, this.normalizeAngle(deg));
+      this.applyPreview();
+      return;
+    }
+
+    if (this.drag.kind === "skewX") {
+      const unskewed = this.worldToUnskewedLocal(tr, e.x, e.y);
+      const deltaX = unskewed.x - this.drag.startLocalX;
+      const baseTan = Math.tan((this.drag.origSkewXDeg * Math.PI) / 180);
+      let deg = (Math.atan(baseTan + deltaX / this.drag.leverY) * 180) / Math.PI;
+      if (this.isShiftDown) {
+        deg = Math.round(deg / 5) * 5;
+      } else if (this.snapEnabled) {
+        deg = Math.round(deg);
+      }
+      tr.skewXDeg = Math.max(-75, Math.min(75, deg));
+      this.applyPreview();
+      return;
+    }
+
+    if (this.drag.kind === "skewY") {
+      const unskewed = this.worldToUnskewedLocal(tr, e.x, e.y);
+      const deltaY = unskewed.y - this.drag.startLocalY;
+      const baseTan = Math.tan((this.drag.origSkewYDeg * Math.PI) / 180);
+      let deg = (Math.atan(baseTan + deltaY / this.drag.leverX) * 180) / Math.PI;
+      if (this.isShiftDown) {
+        deg = Math.round(deg / 5) * 5;
+      } else if (this.snapEnabled) {
+        deg = Math.round(deg);
+      }
+      tr.skewYDeg = Math.max(-75, Math.min(75, deg));
+      this.applyPreview();
+      return;
+    }
+
+    // Resize in local rotated space
+    const rad = (tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(-rad);
+    const sin = Math.sin(-rad);
+    const cx = this.drag.origX + this.drag.origW / 2;
+    const cy = this.drag.origY + this.drag.origH / 2;
+    const dx = e.x - cx;
+    const dy = e.y - cy;
+    const localX = dx * cos - dy * sin + this.drag.origW / 2;
+    const localY = dx * sin + dy * cos + this.drag.origH / 2;
+    const h = this.drag.handle;
+
+    if (!this.isAltDown) {
+      // Default: resize symmetrically around the active anchor
+      const axLocal = tr.anchorRatioX * this.drag.origW;
+      const ayLocal = tr.anchorRatioY * this.drag.origH;
+      let newW = this.drag.origW;
+      let newH = this.drag.origH;
+
+      if (h.includes("e") || h.includes("w")) {
+        const origDistX = (h.includes("e") ? this.drag.origW : 0) - axLocal;
+        if (Math.abs(origDistX) > 0.001) {
+          const scaleX = (localX - axLocal) / origDistX;
+          newW = Math.max(1, this.drag.origW * scaleX);
+        }
+      }
+      if (h.includes("s") || h.includes("n")) {
+        const origDistY = (h.includes("s") ? this.drag.origH : 0) - ayLocal;
+        if (Math.abs(origDistY) > 0.001) {
+          const scaleY = (localY - ayLocal) / origDistY;
+          newH = Math.max(1, this.drag.origH * scaleY);
+        }
+      }
+
+      if (this.isShiftDown) {
+        const aspect = this.drag.origW / Math.max(1, this.drag.origH);
+        if (h === "n" || h === "s") {
+          newW = newH * aspect;
+        } else if (h === "e" || h === "w") {
+          newH = newW / aspect;
+        } else if (newW / newH > aspect) {
+          newH = newW / aspect;
+        } else {
+          newW = newH * aspect;
+        }
+      }
+
+      if (this.snapEnabled) {
+        newW = Math.max(1, Math.round(newW));
+        newH = Math.max(1, Math.round(newH));
+      }
+
+      this.setSizeAroundAnchor(tr, newW, newH);
+      this.applyPreview();
+      return;
+    }
+
+    // Option/Alt held: resize only the dragged edge/corner (anchor opposite side)
+    let minLX = 0;
+    let maxLX = this.drag.origW;
+    let minLY = 0;
+    let maxLY = this.drag.origH;
+
+    if (h.includes("w")) minLX = Math.min(this.drag.origW - 1, localX);
+    if (h.includes("e")) maxLX = Math.max(1, localX);
+    if (h.includes("n")) minLY = Math.min(this.drag.origH - 1, localY);
+    if (h.includes("s")) maxLY = Math.max(1, localY);
+
+    let newW = Math.max(1, maxLX - minLX);
+    let newH = Math.max(1, maxLY - minLY);
+
+    if (this.isShiftDown) {
+      const aspect = this.drag.origW / Math.max(1, this.drag.origH);
+      if (h === "n" || h === "s") {
+        newW = newH * aspect;
+      } else if (h === "e" || h === "w") {
+        newH = newW / aspect;
+      } else if (newW / newH > aspect) {
+        newH = newW / aspect;
+      } else {
+        newW = newH * aspect;
+      }
+      if (h.includes("w")) minLX = maxLX - newW;
+      if (h.includes("n")) minLY = maxLY - newH;
+    }
+
+    if (this.snapEnabled) {
+      newW = Math.max(1, Math.round(newW));
+      newH = Math.max(1, Math.round(newH));
+      minLX = Math.round(minLX);
+      minLY = Math.round(minLY);
+    }
+
+    const offsetCenterX = minLX + newW / 2 - this.drag.origW / 2;
+    const offsetCenterY = minLY + newH / 2 - this.drag.origH / 2;
+    const wCos = Math.cos(rad);
+    const wSin = Math.sin(rad);
+    const newCX = cx + offsetCenterX * wCos - offsetCenterY * wSin;
+    const newCY = cy + offsetCenterX * wSin + offsetCenterY * wCos;
+
+    tr.width = newW;
+    tr.height = newH;
+    tr.x = this.snapEnabled ? Math.round(newCX - newW / 2) : newCX - newW / 2;
+    tr.y = this.snapEnabled ? Math.round(newCY - newH / 2) : newCY - newH / 2;
+    this.applyPreview();
+  }
+
+  private onPointerUp(e: ViewportPointerPayload): void {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag) return;
+    if (drag.kind === "anchor" && !drag.moved) {
+      this.openAnchorPopover(e.clientX, e.clientY);
+      return;
+    }
+    this.pushLocalSnapshot();
+  }
+
+  private applyPreview(): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const node = this.hub.doc.findNode(tr.layerId);
+    if (!node || node.kind !== "layer") return;
+
+    node.pixels.set(tr.basePixels);
+
+    const corners = [
+      this.localToWorld(tr, 0, 0),
+      this.localToWorld(tr, tr.width, 0),
+      this.localToWorld(tr, tr.width, tr.height),
+      this.localToWorld(tr, 0, tr.height),
+    ];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const c of corners) {
+      if (c.x < minX) minX = c.x;
+      if (c.x > maxX) maxX = c.x;
+      if (c.y < minY) minY = c.y;
+      if (c.y > maxY) maxY = c.y;
+    }
+
+    const minPX = Math.max(0, Math.floor(minX) - 1);
+    const maxPX = Math.min(tr.docW - 1, Math.ceil(maxX) + 1);
+    const minPY = Math.max(0, Math.floor(minY) - 1);
+    const maxPY = Math.min(tr.docH - 1, Math.ceil(maxY) + 1);
+
+    for (let py = minPY; py <= maxPY; py++) {
+      for (let px = minPX; px <= maxPX; px++) {
+        const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
+        if (!local) continue;
+        const sx = Math.floor((local.x / tr.width) * tr.srcW);
+        const sy = Math.floor((local.y / tr.height) * tr.srcH);
+        if (sx < 0 || sy < 0 || sx >= tr.srcW || sy >= tr.srcH) continue;
+
+        const src = tr.srcPixels[sy * tr.srcW + sx];
+        if (src === 0) continue;
+
+        const idx = py * tr.docW + px;
+        node.pixels[idx] = this.blendPixel(tr.basePixels[idx], src);
+      }
+    }
+
+    this.syncInputs();
+    this.hub.events.emit("document:dirty", {});
+    this.emitOverlayState();
+  }
+
+  private blendPixel(dst: PackedColor, src: PackedColor): PackedColor {
+    if (dst === 0) return src;
+    const sa = ((src >>> 24) & 0xff) / 255;
+    if (sa >= 1) return src;
+    if (sa <= 0) return dst;
+    const da = ((dst >>> 24) & 0xff) / 255;
+    const invSa = 1 - sa;
+    const outA = sa + da * invSa;
+    if (outA <= 0) return 0;
+
+    const r = Math.round(((src & 0xff) * sa + (dst & 0xff) * da * invSa) / outA);
+    const g = Math.round((((src >>> 8) & 0xff) * sa + ((dst >>> 8) & 0xff) * da * invSa) / outA);
+    const b = Math.round((((src >>> 16) & 0xff) * sa + ((dst >>> 16) & 0xff) * da * invSa) / outA);
+    return packRgba(r, g, b, Math.round(outA * 255));
+  }
+
+  private snapBoxPosition(
+    x: number,
+    y: number,
+    w: number,
+    h: number
+  ): { x: number; y: number } {
+    const threshold = Math.max(0.5, 6 / Math.max(1, this.transform.zoom));
+    const docW = this.active?.docW ?? 0;
+    const docH = this.active?.docH ?? 0;
+
+    const snapXTargets = [0, docW];
+    const snapYTargets = [0, docH];
+    if (this.guidesVisible) {
+      for (const g of this.guides) {
+        if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) continue;
+        if (g.axis === "x") snapXTargets.push(g.pos);
+        else snapYTargets.push(g.pos);
+      }
+    }
+
+    let bestX = x;
+    let bestDX = threshold;
+    for (const target of snapXTargets) {
+      if (Math.abs(x - target) < bestDX) {
+        bestDX = Math.abs(x - target);
+        bestX = target;
+      }
+      if (Math.abs(x + w - target) < bestDX) {
+        bestDX = Math.abs(x + w - target);
+        bestX = target - w;
+      }
+    }
+
+    let bestY = y;
+    let bestDY = threshold;
+    for (const target of snapYTargets) {
+      if (Math.abs(y - target) < bestDY) {
+        bestDY = Math.abs(y - target);
+        bestY = target;
+      }
+      if (Math.abs(y + h - target) < bestDY) {
+        bestDY = Math.abs(y + h - target);
+        bestY = target - h;
+      }
+    }
+
+    return { x: bestX, y: bestY };
+  }
+
+  private hitTest(
+    rawX: number,
+    rawY: number
+  ): {
+    handle: HandleId | null;
+    skewAxis: "x" | "y" | null;
+    isRotateHandle: boolean;
+    isAnchor: boolean;
+    inside: boolean;
+    cursor: string;
+  } {
+    if (!this.active) {
+      return {
+        handle: null,
+        skewAxis: null,
+        isRotateHandle: false,
+        isAnchor: false,
+        inside: false,
+        cursor: "default",
+      };
+    }
+    const tr = this.active;
+    const zoom = Math.max(1, this.transform.zoom);
+    const tol = 7 / zoom;
+
+    const anchorW = this.getAnchorWorld(tr);
+    if (Math.hypot(rawX - anchorW.x, rawY - anchorW.y) <= tol + 1 / zoom) {
+      return {
+        handle: null,
+        skewAxis: null,
+        isRotateHandle: false,
+        isAnchor: true,
+        inside: true,
+        cursor: "crosshair",
+      };
+    }
+
+    // Skew handles: bottom-center (horizontal shear) & right-center (vertical shear)
+    const bottomCenter = this.localToWorld(tr, tr.width / 2, tr.height);
+    const bottomOuter = this.localToWorld(tr, tr.width / 2, tr.height + 1);
+    const bLen = Math.hypot(bottomOuter.x - bottomCenter.x, bottomOuter.y - bottomCenter.y) || 1;
+    const skewBottomX = bottomCenter.x + ((bottomOuter.x - bottomCenter.x) / bLen) * (18 / zoom);
+    const skewBottomY = bottomCenter.y + ((bottomOuter.y - bottomCenter.y) / bLen) * (18 / zoom);
+    if (Math.hypot(rawX - skewBottomX, rawY - skewBottomY) <= tol + 1 / zoom) {
+      return {
+        handle: null,
+        skewAxis: "x",
+        isRotateHandle: false,
+        isAnchor: false,
+        inside: false,
+        cursor: "ew-resize",
+      };
+    }
+
+    const rightCenter = this.localToWorld(tr, tr.width, tr.height / 2);
+    const rightOuter = this.localToWorld(tr, tr.width + 1, tr.height / 2);
+    const rLen = Math.hypot(rightOuter.x - rightCenter.x, rightOuter.y - rightCenter.y) || 1;
+    const skewRightX = rightCenter.x + ((rightOuter.x - rightCenter.x) / rLen) * (18 / zoom);
+    const skewRightY = rightCenter.y + ((rightOuter.y - rightCenter.y) / rLen) * (18 / zoom);
+    if (Math.hypot(rawX - skewRightX, rawY - skewRightY) <= tol + 1 / zoom) {
+      return {
+        handle: null,
+        skewAxis: "y",
+        isRotateHandle: false,
+        isAnchor: false,
+        inside: false,
+        cursor: "ns-resize",
+      };
+    }
+
+    const topCenter = this.localToWorld(tr, tr.width / 2, 0);
+    const topOuter = this.localToWorld(tr, tr.width / 2, -1);
+    const tLen = Math.hypot(topOuter.x - topCenter.x, topOuter.y - topCenter.y) || 1;
+    const rotHandleX = topCenter.x + ((topOuter.x - topCenter.x) / tLen) * (22 / zoom);
+    const rotHandleY = topCenter.y + ((topOuter.y - topCenter.y) / tLen) * (22 / zoom);
+    if (Math.hypot(rawX - rotHandleX, rawY - rotHandleY) <= tol + 2 / zoom) {
+      return {
+        handle: null,
+        skewAxis: null,
+        isRotateHandle: true,
+        isAnchor: false,
+        inside: false,
+        cursor: ROTATE_CURSOR,
+      };
+    }
+
+    const handles: Array<{ id: HandleId; x: number; y: number; cursor: string }> = [
+      { id: "nw", x: 0, y: 0, cursor: "nwse-resize" },
+      { id: "n", x: tr.width / 2, y: 0, cursor: "ns-resize" },
+      { id: "ne", x: tr.width, y: 0, cursor: "nesw-resize" },
+      { id: "e", x: tr.width, y: tr.height / 2, cursor: "ew-resize" },
+      { id: "se", x: tr.width, y: tr.height, cursor: "nwse-resize" },
+      { id: "s", x: tr.width / 2, y: tr.height, cursor: "ns-resize" },
+      { id: "sw", x: 0, y: tr.height, cursor: "nesw-resize" },
+      { id: "w", x: 0, y: tr.height / 2, cursor: "ew-resize" },
+    ];
+
+    for (const h of handles) {
+      const hw = this.localToWorld(tr, h.x, h.y);
+      if (Math.abs(rawX - hw.x) <= tol && Math.abs(rawY - hw.y) <= tol) {
+        return {
+          handle: h.id,
+          skewAxis: null,
+          isRotateHandle: false,
+          isAnchor: false,
+          inside: true,
+          cursor: h.cursor,
+        };
+      }
+    }
+
+    const local = this.worldToLocal(tr, rawX, rawY);
+    const inside =
+      local !== null &&
+      local.x >= 0 &&
+      local.x <= tr.width &&
+      local.y >= 0 &&
+      local.y <= tr.height;
+    return {
+      handle: null,
+      skewAxis: null,
+      isRotateHandle: false,
+      isAnchor: false,
+      inside,
+      cursor: inside ? "move" : ROTATE_CURSOR,
+    };
+  }
+
+  private localToWorld(
+    tr: ActiveTransform,
+    lx: number,
+    ly: number
+  ): { x: number; y: number } {
+    const aw = this.getAnchorWorld(tr);
+    const lxRel = lx - tr.anchorRatioX * tr.width;
+    const lyRel = ly - tr.anchorRatioY * tr.height;
+    const shX = Math.tan((tr.skewXDeg * Math.PI) / 180);
+    const shY = Math.tan((tr.skewYDeg * Math.PI) / 180);
+    const sx = lxRel + shX * lyRel;
+    const sy = lyRel + shY * lxRel;
+    const rad = (tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      x: aw.x + sx * cos - sy * sin,
+      y: aw.y + sx * sin + sy * cos,
+    };
+  }
+
+  private worldToLocal(
+    tr: ActiveTransform,
+    wx: number,
+    wy: number
+  ): { x: number; y: number } | null {
+    const aw = this.getAnchorWorld(tr);
+    const dx = wx - aw.x;
+    const dy = wy - aw.y;
+    const rad = (-tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const sx = dx * cos - dy * sin;
+    const sy = dx * sin + dy * cos;
+
+    const shX = Math.tan((tr.skewXDeg * Math.PI) / 180);
+    const shY = Math.tan((tr.skewYDeg * Math.PI) / 180);
+    const det = 1 - shX * shY;
+    if (Math.abs(det) < 1e-4) return null;
+
+    const lxRel = (sx - shX * sy) / det;
+    const lyRel = (sy - shY * sx) / det;
+    return {
+      x: lxRel + tr.anchorRatioX * tr.width,
+      y: lyRel + tr.anchorRatioY * tr.height,
+    };
+  }
+
+  private worldToUnskewedLocal(
+    tr: ActiveTransform,
+    wx: number,
+    wy: number
+  ): { x: number; y: number } {
+    const aw = this.getAnchorWorld(tr);
+    const dx = wx - aw.x;
+    const dy = wy - aw.y;
+    const rad = (-tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      x: dx * cos - dy * sin + tr.anchorRatioX * tr.width,
+      y: dx * sin + dy * cos + tr.anchorRatioY * tr.height,
+    };
+  }
+
+  private getOppositeAnchor(
+    handle: HandleId,
+    w: number,
+    h: number
+  ): { x: number; y: number } {
+    return {
+      x: handle.includes("w") ? w : handle.includes("e") ? 0 : w / 2,
+      y: handle.includes("n") ? h : handle.includes("s") ? 0 : h / 2,
+    };
+  }
+
+  private syncInputs(): void {
+    if (!this.active) return;
+    this.widthInput.value = String(Math.round(this.active.width));
+    this.heightInput.value = String(Math.round(this.active.height));
+    this.angleInput.value = String(Math.round(this.active.angleDeg));
+    this.skewXInput.value = String(Math.round(this.active.skewXDeg));
+    this.skewYInput.value = String(Math.round(this.active.skewYDeg));
+  }
+
+  private getAnchorWorld(tr: ActiveTransform): { x: number; y: number } {
+    const cx = tr.x + tr.width / 2;
+    const cy = tr.y + tr.height / 2;
+    const ox = (tr.anchorRatioX - 0.5) * tr.width;
+    const oy = (tr.anchorRatioY - 0.5) * tr.height;
+    const rad = (tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return {
+      x: cx + ox * cos - oy * sin,
+      y: cy + ox * sin + oy * cos,
+    };
+  }
+
+  private setAngleAroundAnchor(tr: ActiveTransform, nextAngleDeg: number): void {
+    const anchor = this.getAnchorWorld(tr);
+    const ox = (tr.anchorRatioX - 0.5) * tr.width;
+    const oy = (tr.anchorRatioY - 0.5) * tr.height;
+    const rad = (nextAngleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const newCX = anchor.x - (ox * cos - oy * sin);
+    const newCY = anchor.y - (ox * sin + oy * cos);
+    tr.angleDeg = nextAngleDeg;
+    tr.x = newCX - tr.width / 2;
+    tr.y = newCY - tr.height / 2;
+  }
+
+  private setSizeAroundAnchor(
+    tr: ActiveTransform,
+    nextW: number,
+    nextH: number
+  ): void {
+    const anchor = this.getAnchorWorld(tr);
+    const ox = (tr.anchorRatioX - 0.5) * nextW;
+    const oy = (tr.anchorRatioY - 0.5) * nextH;
+    const rad = (tr.angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const newCX = anchor.x - (ox * cos - oy * sin);
+    const newCY = anchor.y - (ox * sin + oy * cos);
+    tr.width = nextW;
+    tr.height = nextH;
+    tr.x = newCX - nextW / 2;
+    tr.y = newCY - nextH / 2;
+  }
+
+  private openAnchorPopover(clientX: number, clientY: number): void {
+    this.closeAnchorPopover();
+    if (!this.active) return;
+
+    const pop = document.createElement("div");
+    pop.className = "pryma-anchor-popover";
+    pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+    pop.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    const grid = document.createElement("div");
+    grid.className = "pryma-anchor-grid";
+    const ratios = [0, 0.5, 1];
+    for (const ry of ratios) {
+      for (const rx of ratios) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pryma-anchor-dot";
+        const match =
+          Math.abs(rx - this.active.anchorRatioX) < 0.01 &&
+          Math.abs(ry - this.active.anchorRatioY) < 0.01;
+        if (match) btn.classList.add("is-active");
+        btn.addEventListener("click", () => {
+          if (!this.active) return;
+          this.active.anchorRatioX = rx;
+          this.active.anchorRatioY = ry;
+          this.closeAnchorPopover();
+          this.emitOverlayState();
+          this.pushLocalSnapshot();
+        });
+        grid.appendChild(btn);
+      }
+    }
+
+    pop.appendChild(grid);
+    document.body.appendChild(pop);
+
+    const rect = pop.getBoundingClientRect();
+    const x = Math.min(clientX + 14, window.innerWidth - rect.width - 8);
+    const y = Math.max(8, Math.min(clientY - rect.height / 2, window.innerHeight - rect.height - 8));
+    pop.style.left = `${x}px`;
+    pop.style.top = `${y}px`;
+
+    const onOutside = (ev: PointerEvent) => {
+      if (ev.target instanceof Node && !pop.contains(ev.target)) {
+        this.closeAnchorPopover();
+        window.removeEventListener("pointerdown", onOutside, true);
+      }
+    };
+    window.addEventListener("pointerdown", onOutside, true);
+    this.anchorPopoverEl = pop;
+  }
+
+  private closeAnchorPopover(): void {
+    if (this.anchorPopoverEl) {
+      this.anchorPopoverEl.remove();
+      this.anchorPopoverEl = null;
+    }
+  }
+
+  private syncAnchorTrigger(): void {
+    if (!this.active) return;
+    const ratios = [0, 0.5, 1];
+    let idx = 0;
+    for (const ry of ratios) {
+      for (const rx of ratios) {
+        const match =
+          Math.abs(rx - this.active.anchorRatioX) < 0.01 &&
+          Math.abs(ry - this.active.anchorRatioY) < 0.01;
+        this.anchorTriggerDots[idx]?.classList.toggle("is-active", match);
+        idx++;
+      }
+    }
+  }
+
+  private emitOverlayState(): void {
+    if (!this.active) return;
+    this.syncAnchorTrigger();
+    const overlay: TransformOverlayState = {
+      x: this.active.x,
+      y: this.active.y,
+      width: this.active.width,
+      height: this.active.height,
+      angleDeg: this.active.angleDeg,
+      skewXDeg: this.active.skewXDeg,
+      skewYDeg: this.active.skewYDeg,
+      anchorRatioX: this.active.anchorRatioX,
+      anchorRatioY: this.active.anchorRatioY,
+      cursor: this.currentCursor,
+    };
+    this.hub.events.emit("transform:state", { active: true, overlay });
+  }
+
+  private pushLocalSnapshot(): void {
+    if (!this.active) return;
+    const snap: TransformSnapshot = {
+      x: this.active.x,
+      y: this.active.y,
+      width: this.active.width,
+      height: this.active.height,
+      angleDeg: this.active.angleDeg,
+      skewXDeg: this.active.skewXDeg,
+      skewYDeg: this.active.skewYDeg,
+      anchorRatioX: this.active.anchorRatioX,
+      anchorRatioY: this.active.anchorRatioY,
+    };
+
+    const current = this.localHistory[this.localHistoryIndex];
+    if (
+      current &&
+      current.x === snap.x &&
+      current.y === snap.y &&
+      current.width === snap.width &&
+      current.height === snap.height &&
+      current.angleDeg === snap.angleDeg &&
+      current.skewXDeg === snap.skewXDeg &&
+      current.skewYDeg === snap.skewYDeg &&
+      current.anchorRatioX === snap.anchorRatioX &&
+      current.anchorRatioY === snap.anchorRatioY
+    ) {
+      return;
+    }
+
+    this.localHistory.length = this.localHistoryIndex + 1;
+    this.localHistory.push(snap);
+    this.localHistoryIndex = this.localHistory.length - 1;
+  }
+
+  private undoLocal(): void {
+    if (!this.active || this.localHistoryIndex <= 0) return;
+    this.localHistoryIndex -= 1;
+    this.restoreSnapshot(this.localHistory[this.localHistoryIndex]);
+  }
+
+  private redoLocal(): void {
+    if (!this.active || this.localHistoryIndex >= this.localHistory.length - 1) return;
+    this.localHistoryIndex += 1;
+    this.restoreSnapshot(this.localHistory[this.localHistoryIndex]);
+  }
+
+  private restoreSnapshot(snap: TransformSnapshot): void {
+    if (!this.active) return;
+    this.active.x = snap.x;
+    this.active.y = snap.y;
+    this.active.width = snap.width;
+    this.active.height = snap.height;
+    this.active.angleDeg = snap.angleDeg;
+    this.active.skewXDeg = snap.skewXDeg;
+    this.active.skewYDeg = snap.skewYDeg;
+    this.active.anchorRatioX = snap.anchorRatioX;
+    this.active.anchorRatioY = snap.anchorRatioY;
+    this.applyPreview();
+  }
+
+  private normalizeAngle(deg: number): number {
+    let a = ((deg + 180) % 360 + 360) % 360 - 180;
+    if (a === -180) a = 180;
+    return a;
+  }
+
+  private isInputFocused(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+  }
+}

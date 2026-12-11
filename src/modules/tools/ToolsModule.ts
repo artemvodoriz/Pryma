@@ -101,6 +101,9 @@ export class ToolsModule implements PrymaModule {
   private zoomStartClientX = 0;
   private zoomLastClientX = 0;
   private zoomHasDragged = false;
+  private opacityDigitBuffer = "";
+  private opacityDigitTimer: number | null = null;
+  private isTransforming = false;
 
   // Active stroke state
   private isDrawing = false;
@@ -315,6 +318,29 @@ export class ToolsModule implements PrymaModule {
     this.updateShiftLinePreview();
   }
 
+  private handleToolOpacityDigit(digit: string): void {
+    if (this.opacityDigitBuffer.length === 0) {
+      this.opacityDigitBuffer = digit;
+      this.setBrushOpacity(digit === "0" ? 100 : Number(digit) * 10);
+      if (this.opacityDigitTimer !== null) {
+        window.clearTimeout(this.opacityDigitTimer);
+      }
+      this.opacityDigitTimer = window.setTimeout(() => {
+        this.opacityDigitBuffer = "";
+        this.opacityDigitTimer = null;
+      }, 550);
+      return;
+    }
+
+    const val = Number.parseInt(`${this.opacityDigitBuffer}${digit}`, 10);
+    this.opacityDigitBuffer = "";
+    if (this.opacityDigitTimer !== null) {
+      window.clearTimeout(this.opacityDigitTimer);
+      this.opacityDigitTimer = null;
+    }
+    this.setBrushOpacity(val);
+  }
+
   private syncBrushShapeButtons(): void {
     for (const [shape, btn] of this.shapeButtons) {
       btn.classList.toggle("is-active", shape === this.brushShape);
@@ -375,6 +401,25 @@ export class ToolsModule implements PrymaModule {
         }
         e.preventDefault();
         this.deselect();
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const digitMatch = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
+        if (digitMatch) {
+          const target = e.target;
+          if (
+            target instanceof HTMLElement &&
+            (target.tagName === "INPUT" ||
+              target.tagName === "TEXTAREA" ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
+          if (!this.hub.doc.hasActiveDocument()) return;
+          if (this.activeTool !== "pencil" && this.activeTool !== "eraser") return;
+          this.handleToolOpacityDigit(digitMatch[1]);
+        }
       }
     };
 
@@ -410,6 +455,10 @@ export class ToolsModule implements PrymaModule {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
         window.removeEventListener("blur", onBlur);
+        if (this.opacityDigitTimer !== null) {
+          window.clearTimeout(this.opacityDigitTimer);
+          this.opacityDigitTimer = null;
+        }
       },
       this.hub.events.on("viewport:cursor", (cursor) => {
         this.lastCursor = cursor;
@@ -417,6 +466,13 @@ export class ToolsModule implements PrymaModule {
       }),
       this.hub.events.on("color:changed", () => this.updateShiftLinePreview()),
       this.hub.events.on("layer:selected", () => this.updateShiftLinePreview()),
+      this.hub.events.on("transform:state", ({ active }) => {
+        this.isTransforming = active;
+        this.hotkeys.setTransforming(active);
+        if (active) {
+          this.clearShiftLinePreview();
+        }
+      }),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e)),
@@ -469,6 +525,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   private onPointerDown(e: ViewportPointerPayload): void {
+    if (this.isTransforming && this.activeTool !== "zoom") return;
     this.hotkeys.markActionUsed();
 
     if (this.activeTool === "zoom") {
@@ -537,6 +594,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   private onPointerMove(e: ViewportPointerPayload): void {
+    if (this.isTransforming && !this.isZoomDragging) return;
     if (this.isZoomDragging) {
       if (Math.abs(e.clientX - this.zoomStartClientX) >= 3) {
         this.zoomHasDragged = true;
@@ -586,6 +644,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   private onPointerUp(e: ViewportPointerPayload): void {
+    if (this.isTransforming && !this.isZoomDragging) return;
     if (this.isZoomDragging) {
       this.isZoomDragging = false;
       if (!this.zoomHasDragged) {

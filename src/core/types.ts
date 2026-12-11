@@ -98,6 +98,7 @@ export interface DocumentTabInfo {
   name: string;
   filePath: string | null;
   tabColor: string | null;
+  dirty: boolean;
 }
 
 export interface RightPanelConfig {
@@ -192,6 +193,19 @@ export interface ViewportTransform {
   viewHeight: number;
 }
 
+export interface TransformOverlayState {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  anchorRatioX: number;
+  anchorRatioY: number;
+  cursor: string;
+}
+
 /**
  * Typed event map for communication between core and modules via EventBus.
  */
@@ -245,6 +259,11 @@ export interface CoreEventMap {
     documentId: string;
     name: string;
     filePath: string | null;
+  };
+  "transform:start": { layerId?: string };
+  "transform:state": {
+    active: boolean;
+    overlay: TransformOverlayState | null;
   };
 }
 

@@ -2,6 +2,7 @@ import type {
   Command,
   DocumentNode,
   DocumentStore,
+  FolderNode,
 } from "../../core";
 
 export function createAddNodeCommand(
@@ -99,6 +100,81 @@ export function createUpdateNodePropCommand(
     },
     undo(): void {
       doc.updateNodeProps(nodeId, before);
+    },
+  };
+}
+
+export interface GroupEntrySource {
+  id: string;
+  parentId: string | null;
+  index: number;
+}
+
+export function createGroupNodesCommand(
+  doc: DocumentStore,
+  entries: GroupEntrySource[],
+  folder: FolderNode,
+  targetParentId: string | null,
+  targetIndex: number,
+  prevActiveId: string | null
+): Command {
+  return {
+    id: crypto.randomUUID(),
+    label: "Group Layers",
+    execute(): void {
+      folder.expanded = true;
+      doc.insertNode(folder, targetParentId, targetIndex);
+      for (let i = 0; i < entries.length; i++) {
+        doc.moveNode(entries[i].id, folder.id, i);
+      }
+      doc.setActiveNode(folder.id);
+    },
+    undo(): void {
+      const sorted = [...entries].sort((a, b) => a.index - b.index);
+      for (const entry of sorted) {
+        doc.moveNode(entry.id, entry.parentId, entry.index);
+      }
+      doc.removeNode(folder.id);
+      doc.setActiveNode(prevActiveId);
+    },
+  };
+}
+
+export function createUngroupFolderCommand(
+  doc: DocumentStore,
+  folder: FolderNode,
+  folderParentId: string | null,
+  folderIndex: number,
+  prevActiveId: string | null
+): Command {
+  const childIds = folder.children.map((c) => c.id);
+  const emptyFolderSnapshot: FolderNode = {
+    ...folder,
+    children: [],
+  };
+
+  return {
+    id: crypto.randomUUID(),
+    label: "Ungroup",
+    execute(): void {
+      for (let i = 0; i < childIds.length; i++) {
+        doc.moveNode(childIds[i], folderParentId, folderIndex + i);
+      }
+      doc.removeNode(folder.id);
+      if (childIds.length > 0) {
+        doc.setActiveNode(childIds[childIds.length - 1]);
+      }
+    },
+    undo(): void {
+      doc.insertNode(
+        { ...emptyFolderSnapshot, children: [] },
+        folderParentId,
+        folderIndex
+      );
+      for (let i = 0; i < childIds.length; i++) {
+        doc.moveNode(childIds[i], folder.id, i);
+      }
+      doc.setActiveNode(prevActiveId);
     },
   };
 }

@@ -5,6 +5,7 @@ type DockZone = "icon" | "pinned";
 interface SavedDockLayout {
   iconOrder: string[];
   pinnedOrder: string[];
+  dockWidth?: number;
 }
 
 interface RegisteredPanel {
@@ -15,6 +16,8 @@ interface RegisteredPanel {
 }
 
 const STORAGE_KEY = "pryma.rightDockLayout.v1";
+const MIN_DOCK_WIDTH = 240;
+const MAX_DOCK_WIDTH = 520;
 
 const PIN_TO_RIGHT_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M9 10l2 2l-2 2"/></svg>';
@@ -34,16 +37,23 @@ export class RightDockManager {
   private pinnedOrder: string[] = [];
   private openFlyoutId: string | null = null;
   private savedLayout: SavedDockLayout;
+  private dockWidth = MIN_DOCK_WIDTH;
 
   private readonly iconDockWrap: HTMLElement;
   private readonly iconDockEl: HTMLElement;
   private readonly iconInsertLineEl: HTMLElement;
   private readonly flyoutEl: HTMLElement;
+  private readonly flyoutResizeEl: HTMLElement;
   private readonly pinnedDockEl: HTMLElement;
+  private readonly pinnedResizeEl: HTMLElement;
   private readonly pinnedInsertLineEl: HTMLElement;
   private readonly rightEdgeDropEl: HTMLElement;
 
   private suppressNextClick = false;
+  private resizeState: {
+    startX: number;
+    startWidth: number;
+  } | null = null;
   private dragState: {
     panelId: string;
     sourceZone: DockZone;
@@ -57,6 +67,7 @@ export class RightDockManager {
 
   constructor(private readonly hostEl: HTMLElement) {
     this.savedLayout = this.loadLayout();
+    this.dockWidth = this.clampDockWidth(this.savedLayout.dockWidth ?? MIN_DOCK_WIDTH);
 
     this.iconDockWrap = document.createElement("div");
     this.iconDockWrap.className = "pryma-right-icon-wrap";
@@ -72,10 +83,14 @@ export class RightDockManager {
     this.flyoutEl.className = "pryma-right-flyout";
     this.flyoutEl.hidden = true;
 
+    this.flyoutResizeEl = this.createResizeHandle();
+
     this.iconDockWrap.append(this.flyoutEl, this.iconDockEl);
 
     this.pinnedDockEl = document.createElement("div");
     this.pinnedDockEl.className = "pryma-right-pinned-dock";
+
+    this.pinnedResizeEl = this.createResizeHandle();
 
     this.pinnedInsertLineEl = document.createElement("div");
     this.pinnedInsertLineEl.className = "pryma-dock-insert-line";
@@ -86,7 +101,9 @@ export class RightDockManager {
     this.rightEdgeDropEl.hidden = true;
 
     this.hostEl.append(this.iconDockWrap, this.pinnedDockEl, this.rightEdgeDropEl);
+    this.hostEl.addEventListener("contextmenu", (e) => e.preventDefault());
 
+    this.applyDockWidth();
     this.bindGlobalEvents();
     this.render();
   }
@@ -254,6 +271,13 @@ export class RightDockManager {
   };
 
   private readonly onGlobalPointerMove = (e: PointerEvent): void => {
+    if (this.resizeState) {
+      const dx = this.resizeState.startX - e.clientX;
+      this.dockWidth = this.clampDockWidth(this.resizeState.startWidth + dx);
+      this.applyDockWidth();
+      return;
+    }
+
     if (!this.dragState) return;
 
     const dx = e.clientX - this.dragState.startX;
@@ -273,6 +297,13 @@ export class RightDockManager {
   };
 
   private readonly onGlobalPointerUp = (): void => {
+    if (this.resizeState) {
+      this.resizeState = null;
+      document.body.style.cursor = "";
+      this.saveLayout();
+      return;
+    }
+
     if (!this.dragState) return;
     const state = this.dragState;
     this.dragState = null;
@@ -440,7 +471,7 @@ export class RightDockManager {
     if (this.openFlyoutId && this.iconOrder.includes(this.openFlyoutId)) {
       const entry = this.panels.get(this.openFlyoutId);
       if (entry) {
-        this.flyoutEl.appendChild(entry.config.element);
+        this.flyoutEl.append(this.flyoutResizeEl, entry.config.element);
         this.flyoutEl.hidden = false;
       } else {
         this.flyoutEl.hidden = true;
@@ -451,6 +482,7 @@ export class RightDockManager {
 
     // 3. Render pinned far-right dock
     this.pinnedDockEl.innerHTML = "";
+    this.pinnedDockEl.appendChild(this.pinnedResizeEl);
     for (const id of this.pinnedOrder) {
       const entry = this.panels.get(id);
       if (!entry) continue;
@@ -460,6 +492,33 @@ export class RightDockManager {
     }
     this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
     this.pinnedDockEl.hidden = this.pinnedOrder.length === 0;
+  }
+
+  private createResizeHandle(): HTMLElement {
+    const handle = document.createElement("div");
+    handle.className = "pryma-right-resize-handle";
+    handle.title = "Drag to resize panel width";
+    handle.addEventListener("pointerdown", (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.resizeState = {
+        startX: e.clientX,
+        startWidth: this.dockWidth,
+      };
+      document.body.style.cursor = "ew-resize";
+    });
+    return handle;
+  }
+
+  private clampDockWidth(width: number): number {
+    return Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, Math.round(width)));
+  }
+
+  private applyDockWidth(): void {
+    const px = `${this.dockWidth}px`;
+    this.pinnedDockEl.style.width = px;
+    this.flyoutEl.style.width = px;
   }
 
   private sortOrderBySaved(list: string[], saved: string[]): void {
@@ -474,9 +533,10 @@ export class RightDockManager {
       return {
         iconOrder: Array.isArray(parsed.iconOrder) ? parsed.iconOrder : [],
         pinnedOrder: Array.isArray(parsed.pinnedOrder) ? parsed.pinnedOrder : [],
+        dockWidth: typeof parsed.dockWidth === "number" ? parsed.dockWidth : MIN_DOCK_WIDTH,
       };
     } catch {
-      return { iconOrder: [], pinnedOrder: [] };
+      return { iconOrder: [], pinnedOrder: [], dockWidth: MIN_DOCK_WIDTH };
     }
   }
 
@@ -485,6 +545,7 @@ export class RightDockManager {
       const data: SavedDockLayout = {
         iconOrder: [...this.iconOrder],
         pinnedOrder: [...this.pinnedOrder],
+        dockWidth: this.dockWidth,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch {

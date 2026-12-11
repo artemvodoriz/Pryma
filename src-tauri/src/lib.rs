@@ -34,7 +34,7 @@ pub fn run() {
           ],
         )?;
 
-        let file_new = MenuItem::with_id(handle, "file-new", "New Canvas...", true, Some("CmdOrCtrl+N"))?;
+        let file_new = MenuItem::with_id(handle, "file-new", "New Canvas...", true, Some("CmdOrCtrl+Shift+N"))?;
         let file_open = MenuItem::with_id(handle, "file-open", "Open...", true, Some("CmdOrCtrl+O"))?;
         let file_save = MenuItem::with_id(handle, "file-save", "Save", true, Some("CmdOrCtrl+S"))?;
         let file_save_as = MenuItem::with_id(handle, "file-save-as", "Save As...", true, Some("CmdOrCtrl+Shift+S"))?;
@@ -51,11 +51,16 @@ pub fn run() {
           ],
         )?;
 
+        let edit_undo = MenuItem::with_id(handle, "edit-undo", "Undo", true, Some("CmdOrCtrl+Z"))?;
+        let edit_redo = MenuItem::with_id(handle, "edit-redo", "Redo", true, Some("CmdOrCtrl+Shift+Z"))?;
         let edit_menu = Submenu::with_items(
           handle,
           "Edit",
           true,
           &[
+            &edit_undo,
+            &edit_redo,
+            &PredefinedMenuItem::separator(handle)?,
             &PredefinedMenuItem::cut(handle, None)?,
             &PredefinedMenuItem::copy(handle, None)?,
             &PredefinedMenuItem::paste(handle, None)?,

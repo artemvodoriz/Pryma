@@ -146,14 +146,30 @@ export class FileModule implements PrymaModule {
         return;
       }
 
-      // On macOS Tauri, native menu accelerators handle Cmd+N/O/S via "menu-action"
-      if (this.isTauriRuntime() && this.isMacPlatform()) return;
+      // On macOS Tauri, native menu accelerators handle Cmd+Shift+N / Cmd+O / Cmd+S via "menu-action"
+      if (this.isTauriRuntime() && this.isMacPlatform()) {
+        // Allow Cmd+N to open New Canvas only when in Gallery (no active document)
+        if (
+          e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.code === "KeyN" &&
+          !this.hub.doc.hasActiveDocument()
+        ) {
+          e.preventDefault();
+          this.openNewDialog();
+        }
+        return;
+      }
 
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       if (e.code === "KeyN") {
-        e.preventDefault();
-        this.openNewDialog();
+        if (e.shiftKey || !this.hub.doc.hasActiveDocument()) {
+          e.preventDefault();
+          this.openNewDialog();
+        }
       } else if (e.code === "KeyO") {
         e.preventDefault();
         void this.handleOpen();
@@ -355,6 +371,7 @@ export class FileModule implements PrymaModule {
         path: targetPath,
         data: Array.from(bytes),
       });
+      this.hub.doc.markActiveSaved();
       this.hub.events.emit("file:saved", {
         documentId: state.id,
         name: this.hub.doc.getState().name,
@@ -374,6 +391,7 @@ export class FileModule implements PrymaModule {
     link.download = `${state.name}.pryma`;
     link.click();
     URL.revokeObjectURL(url);
+    this.hub.doc.markActiveSaved();
     this.hub.events.emit("file:saved", {
       documentId: state.id,
       name: state.name,
