@@ -1,0 +1,321 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import type { PrymaHub, PrymaModule } from "../../core";
+import {
+  deserializePrymaDocument,
+  serializePrymaDocument,
+} from "./prymaFormat";
+
+const CANVAS_PRESETS = [16, 32, 64, 128];
+
+/**
+ * File module: New Canvas dialog, Open / Save .pryma projects via Tauri FS
+ * (with web download/upload fallback), and Ctrl/Cmd+N/O/S shortcuts.
+ */
+export class FileModule implements PrymaModule {
+  readonly id = "mod-file";
+
+  private hub!: PrymaHub;
+  private menuWrap!: HTMLElement;
+  private saveBtn!: HTMLButtonElement;
+  private modalOverlay: HTMLElement | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+    this.mountMenu();
+    this.bindEvents();
+  }
+
+  dispose(): void {
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.closeNewDialog();
+    this.menuWrap.remove();
+  }
+
+  private mountMenu(): void {
+    this.menuWrap = document.createElement("div");
+    this.menuWrap.className = "pryma-file-menu";
+
+    const newBtn = this.createMenuBtn("New", "New Canvas (Ctrl/Cmd+N)", () =>
+      this.openNewDialog()
+    );
+    const openBtn = this.createMenuBtn("Open", "Open .pryma (Ctrl/Cmd+O)", () =>
+      void this.handleOpen()
+    );
+    this.saveBtn = this.createMenuBtn("Save", "Save .pryma (Ctrl/Cmd+S)", () =>
+      void this.handleSave()
+    );
+    this.saveBtn.disabled = !this.hub.doc.hasActiveDocument();
+
+    this.menuWrap.append(newBtn, openBtn, this.saveBtn);
+    this.hub.ui.topMenu.appendChild(this.menuWrap);
+  }
+
+  private createMenuBtn(
+    label: string,
+    title: string,
+    onClick: () => void
+  ): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pryma-btn-compact";
+    btn.textContent = label;
+    btn.title = title;
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  private bindEvents(): void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      if (e.code === "KeyN") {
+        e.preventDefault();
+        this.openNewDialog();
+      } else if (e.code === "KeyO") {
+        e.preventDefault();
+        void this.handleOpen();
+      } else if (e.code === "KeyS") {
+        e.preventDefault();
+        void this.handleSave(e.shiftKey);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    this.unsubscribers.push(
+      () => window.removeEventListener("keydown", onKeyDown),
+      this.hub.events.on("tabs:changed", () => {
+        this.saveBtn.disabled = !this.hub.doc.hasActiveDocument();
+      }),
+      this.hub.events.on("file:new-request", () => this.openNewDialog()),
+      this.hub.events.on("file:open-request", () => void this.handleOpen()),
+      this.hub.events.on("file:open-path-request", ({ path }) => {
+        void this.openFileByPath(path);
+      })
+    );
+  }
+
+  private openNewDialog(): void {
+    if (this.modalOverlay) return;
+
+    const overlay = document.createElement("div");
+    overlay.className = "pryma-modal-overlay";
+
+    const dialog = document.createElement("div");
+    dialog.className = "pryma-modal";
+
+    const title = document.createElement("div");
+    title.className = "pryma-modal-title";
+    title.textContent = "New Canvas";
+
+    const presetsRow = document.createElement("div");
+    presetsRow.className = "pryma-modal-presets";
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "pryma-modal-input";
+    nameInput.value = "Untitled";
+
+    const widthInput = document.createElement("input");
+    widthInput.type = "number";
+    widthInput.className = "pryma-modal-input";
+    widthInput.min = "1";
+    widthInput.max = "2048";
+    widthInput.value = String(this.hub.doc.getState().width);
+
+    const heightInput = document.createElement("input");
+    heightInput.type = "number";
+    heightInput.className = "pryma-modal-input";
+    heightInput.min = "1";
+    heightInput.max = "2048";
+    heightInput.value = String(this.hub.doc.getState().height);
+
+    for (const size of CANVAS_PRESETS) {
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.className = "pryma-btn-compact";
+      pBtn.textContent = `${size}×${size}`;
+      pBtn.addEventListener("click", () => {
+        widthInput.value = String(size);
+        heightInput.value = String(size);
+      });
+      presetsRow.appendChild(pBtn);
+    }
+
+    const form = document.createElement("div");
+    form.className = "pryma-modal-form";
+    form.append(
+      this.createField("Name", nameInput),
+      this.createField("Width (px)", widthInput),
+      this.createField("Height (px)", heightInput),
+      presetsRow
+    );
+
+    const footer = document.createElement("div");
+    footer.className = "pryma-modal-footer";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "pryma-btn-compact";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this.closeNewDialog());
+
+    const createBtn = document.createElement("button");
+    createBtn.type = "button";
+    createBtn.className = "pryma-btn-compact is-active";
+    createBtn.textContent = "Create";
+
+    const submit = () => {
+      const w = Math.max(
+        1,
+        Math.min(2048, Number.parseInt(widthInput.value, 10) || 32)
+      );
+      const h = Math.max(
+        1,
+        Math.min(2048, Number.parseInt(heightInput.value, 10) || 32)
+      );
+      const name = nameInput.value.trim() || "Untitled";
+      this.hub.doc.createDocument(w, h, name);
+      this.closeNewDialog();
+    };
+
+    createBtn.addEventListener("click", submit);
+    footer.append(cancelBtn, createBtn);
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) this.closeNewDialog();
+    });
+    overlay.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.closeNewDialog();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    dialog.append(title, form, footer);
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    this.modalOverlay = overlay;
+    widthInput.focus();
+    widthInput.select();
+  }
+
+  private closeNewDialog(): void {
+    if (this.modalOverlay) {
+      this.modalOverlay.remove();
+      this.modalOverlay = null;
+    }
+  }
+
+  private createField(labelText: string, input: HTMLInputElement): HTMLLabelElement {
+    const label = document.createElement("label");
+    label.className = "pryma-modal-field";
+    const span = document.createElement("span");
+    span.textContent = labelText;
+    label.append(span, input);
+    return label;
+  }
+
+  private isTauriRuntime(): boolean {
+    return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  }
+
+  private async handleSave(forceSaveAs = false): Promise<void> {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    this.hub.events.emit("viewport:sync-camera", {});
+    const state = this.hub.doc.getState();
+
+    if (this.isTauriRuntime()) {
+      let targetPath = forceSaveAs ? null : this.hub.doc.getActiveFilePath();
+      if (!targetPath) {
+        const selected = await saveDialog({
+          title: "Save Pryma Project",
+          defaultPath: `${state.name}.pryma`,
+          filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
+        });
+        if (!selected) return;
+        targetPath = selected;
+      }
+
+      this.hub.doc.setActiveFilePath(targetPath);
+      const bytes = await serializePrymaDocument(this.hub.doc.getState());
+      await invoke("write_pryma_file", {
+        path: targetPath,
+        data: Array.from(bytes),
+      });
+      this.hub.events.emit("file:saved", {
+        documentId: state.id,
+        name: this.hub.doc.getState().name,
+        filePath: targetPath,
+      });
+      return;
+    }
+
+    // Web fallback
+    const bytes = await serializePrymaDocument(state);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${state.name}.pryma`;
+    link.click();
+    URL.revokeObjectURL(url);
+    this.hub.events.emit("file:saved", {
+      documentId: state.id,
+      name: state.name,
+      filePath: null,
+    });
+  }
+
+  private async handleOpen(): Promise<void> {
+    if (this.isTauriRuntime()) {
+      const selected = await openDialog({
+        title: "Open Pryma Project",
+        multiple: false,
+        filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+
+      await this.openFileByPath(selected);
+      return;
+    }
+
+    // Web fallback
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".pryma";
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      const docState = await deserializePrymaDocument(new Uint8Array(buf));
+      const baseName = file.name.replace(/\.pryma$/i, "");
+      if (baseName) {
+        docState.name = baseName;
+      }
+      this.hub.doc.loadDocument(docState, null);
+    });
+    input.click();
+  }
+
+  private async openFileByPath(path: string): Promise<void> {
+    if (!this.isTauriRuntime()) return;
+    const existingTabId = this.hub.doc.findTabByFilePath(path);
+    if (existingTabId) {
+      this.hub.doc.switchTab(existingTabId);
+      return;
+    }
+    const raw = await invoke<number[]>("read_pryma_file", { path });
+    const docState = await deserializePrymaDocument(new Uint8Array(raw));
+    this.hub.doc.loadDocument(docState, path);
+  }
+}

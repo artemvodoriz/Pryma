@@ -1,0 +1,343 @@
+import type { DocumentStore } from "./DocumentStore";
+import type { EventBus } from "./EventBus";
+import type { DocumentTabInfo, LayoutSlots, ToolId } from "./types";
+
+const PASTEL_TAB_COLORS = [
+  "#fca5a5",
+  "#fdba74",
+  "#fde047",
+  "#bef264",
+  "#86efac",
+  "#5eead4",
+  "#7dd3fc",
+  "#93c5fd",
+  "#a5b4fc",
+  "#c4b5fd",
+  "#f0abfc",
+  "#f9a8d4",
+];
+
+const TOOL_LABELS: Record<ToolId, string> = {
+  pencil: "Pencil (B)",
+  eraser: "Eraser (E)",
+  bucket: "Bucket (G)",
+  eyedropper: "Eyedropper (I)",
+  move: "Move (V)",
+  marquee: "Marquee (M)",
+  lasso: "Lasso (L)",
+  zoom: "Zoom (Z)",
+  hand: "Hand (Space)",
+};
+
+/**
+ * Builds the minimal dark workspace shell with document tabs, Gallery host,
+ * and decoupled mount slots for modules.
+ */
+export class AppShell {
+  readonly slots: LayoutSlots;
+
+  private readonly tabsBar: HTMLElement;
+  private readonly toolOptions: HTMLElement;
+  private readonly workspace: HTMLElement;
+  private readonly galleryHost: HTMLElement;
+  private readonly statusBar: HTMLElement;
+
+  private readonly statusSize: HTMLElement;
+  private readonly statusCoords: HTMLElement;
+  private readonly statusZoom: HTMLElement;
+  private readonly statusTool: HTMLElement;
+  private tabContextMenu: HTMLElement | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  constructor(
+    root: HTMLElement,
+    private readonly events: EventBus,
+    private readonly doc: DocumentStore
+  ) {
+    root.innerHTML = "";
+    root.className = "pryma-shell";
+
+    const header = document.createElement("header");
+    header.className = "pryma-topbar";
+
+    const topMenu = document.createElement("div");
+    topMenu.className = "pryma-top-menu";
+    const brand = document.createElement("span");
+    brand.className = "pryma-brand";
+    brand.textContent = "Pryma";
+    topMenu.appendChild(brand);
+
+    this.toolOptions = document.createElement("div");
+    this.toolOptions.className = "pryma-tool-options";
+
+    header.append(topMenu, this.toolOptions);
+
+    this.tabsBar = document.createElement("nav");
+    this.tabsBar.className = "pryma-tabs-bar";
+
+    this.workspace = document.createElement("div");
+    this.workspace.className = "pryma-workspace";
+
+    const leftToolbar = document.createElement("aside");
+    leftToolbar.className = "pryma-left-toolbar";
+
+    const viewport = document.createElement("main");
+    viewport.className = "pryma-viewport-host";
+
+    const rightPanels = document.createElement("aside");
+    rightPanels.className = "pryma-right-panels";
+
+    this.workspace.append(leftToolbar, viewport, rightPanels);
+
+    this.galleryHost = document.createElement("section");
+    this.galleryHost.className = "pryma-gallery-host";
+
+    this.statusBar = document.createElement("footer");
+    this.statusBar.className = "pryma-statusbar";
+
+    this.statusSize = this.createStatusItem("—");
+    this.statusCoords = this.createStatusItem("X: —  Y: —");
+    this.statusZoom = this.createStatusItem("100%");
+    this.statusTool = this.createStatusItem(TOOL_LABELS.pencil);
+
+    this.statusBar.append(
+      this.statusSize,
+      this.statusCoords,
+      this.statusZoom,
+      this.statusTool
+    );
+
+    root.append(
+      header,
+      this.tabsBar,
+      this.galleryHost,
+      this.workspace,
+      this.statusBar
+    );
+
+    this.slots = {
+      topMenu,
+      toolOptions: this.toolOptions,
+      leftToolbar,
+      viewport,
+      rightPanels,
+      gallery: this.galleryHost,
+    };
+
+    this.bindEvents();
+    this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
+    this.syncMode();
+  }
+
+  dispose(): void {
+    this.closeTabColorMenu();
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+  }
+
+  private createStatusItem(initialText: string): HTMLElement {
+    const el = document.createElement("span");
+    el.className = "pryma-status-item";
+    el.textContent = initialText;
+    return el;
+  }
+
+  private bindEvents(): void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === "KeyW") {
+        e.preventDefault();
+        const activeId = this.doc.getActiveTabId();
+        if (activeId !== null) {
+          this.doc.closeTab(activeId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    this.unsubscribers.push(
+      () => window.removeEventListener("keydown", onKeyDown),
+      this.events.on("tabs:changed", ({ tabs, activeTabId }) => {
+        this.renderTabs(tabs, activeTabId);
+        this.syncMode();
+      }),
+      this.events.on("document:created", ({ width, height }) => {
+        this.statusSize.textContent = `${width} × ${height}`;
+      }),
+      this.events.on("viewport:cursor", ({ x, y, inside }) => {
+        this.statusCoords.textContent = inside ? `X: ${x}  Y: ${y}` : "X: —  Y: —";
+      }),
+      this.events.on("viewport:zoom", ({ zoom }) => {
+        this.statusZoom.textContent = `${Math.round(zoom * 100)}%`;
+      }),
+      this.events.on("tool:changed", ({ toolId }) => {
+        this.statusTool.textContent = TOOL_LABELS[toolId] ?? toolId;
+      })
+    );
+  }
+
+  private syncMode(): void {
+    const hasDoc = this.doc.hasActiveDocument();
+    this.galleryHost.style.display = hasDoc ? "none" : "flex";
+    this.workspace.style.display = hasDoc ? "flex" : "none";
+    this.toolOptions.style.visibility = hasDoc ? "visible" : "hidden";
+    this.statusBar.style.display = hasDoc ? "flex" : "none";
+  }
+
+  private renderTabs(tabs: DocumentTabInfo[], activeTabId: string | null): void {
+    this.tabsBar.innerHTML = "";
+
+    const galleryTab = document.createElement("button");
+    galleryTab.type = "button";
+    galleryTab.className = "pryma-tab pryma-tab-pinned";
+    if (activeTabId === null) galleryTab.classList.add("is-active");
+    galleryTab.textContent = "Gallery";
+    galleryTab.title = "Project Gallery";
+    galleryTab.addEventListener("click", () => {
+      this.doc.switchTab(null);
+    });
+    this.tabsBar.appendChild(galleryTab);
+
+    for (const tab of tabs) {
+      const tabEl = document.createElement("div");
+      tabEl.className = "pryma-tab";
+      if (tab.id === activeTabId) tabEl.classList.add("is-active");
+      tabEl.title = tab.filePath ?? tab.name;
+
+      if (tab.tabColor) {
+        tabEl.style.boxShadow = `inset 0 2px 0 0 ${tab.tabColor}`;
+        tabEl.style.backgroundColor =
+          tab.id === activeTabId
+            ? this.hexToRgba(tab.tabColor, 0.2)
+            : this.hexToRgba(tab.tabColor, 0.1);
+      }
+
+      tabEl.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.openTabColorMenu(tab, e.clientX, e.clientY);
+      });
+
+      const labelBtn = document.createElement("button");
+      labelBtn.type = "button";
+      labelBtn.className = "pryma-tab-label";
+      if (tab.tabColor) {
+        const dot = document.createElement("span");
+        dot.className = "pryma-tab-dot";
+        dot.style.backgroundColor = tab.tabColor;
+        labelBtn.appendChild(dot);
+      }
+      labelBtn.appendChild(document.createTextNode(tab.name));
+      labelBtn.addEventListener("click", () => {
+        this.doc.switchTab(tab.id);
+      });
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "pryma-tab-close";
+      closeBtn.textContent = "×";
+      closeBtn.title = "Close tab";
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.doc.closeTab(tab.id);
+      });
+
+      tabEl.append(labelBtn, closeBtn);
+      this.tabsBar.appendChild(tabEl);
+    }
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "pryma-tab-add";
+    addBtn.textContent = "+";
+    addBtn.title = "New Canvas (Ctrl/Cmd+N)";
+    addBtn.addEventListener("click", () => {
+      this.events.emit("file:new-request", {});
+    });
+    this.tabsBar.appendChild(addBtn);
+  }
+
+  private openTabColorMenu(
+    tab: DocumentTabInfo,
+    clientX: number,
+    clientY: number
+  ): void {
+    this.closeTabColorMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-tab-color-menu";
+
+    const title = document.createElement("div");
+    title.className = "pryma-tab-color-title";
+    title.textContent = "Tab Color";
+
+    const grid = document.createElement("div");
+    grid.className = "pryma-tab-color-grid";
+
+    for (const color of PASTEL_TAB_COLORS) {
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "pryma-tab-color-swatch";
+      if (tab.tabColor === color) swatch.classList.add("is-selected");
+      swatch.style.backgroundColor = color;
+      swatch.title = color;
+      swatch.addEventListener("click", () => {
+        this.doc.setTabColor(tab.id, color);
+        this.closeTabColorMenu();
+      });
+      grid.appendChild(swatch);
+    }
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "pryma-btn-compact pryma-tab-color-reset";
+    resetBtn.textContent = "Default";
+    resetBtn.addEventListener("click", () => {
+      this.doc.setTabColor(tab.id, null);
+      this.closeTabColorMenu();
+    });
+
+    menu.append(title, grid, resetBtn);
+    document.body.appendChild(menu);
+
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+
+    const onOutside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.contains(e.target)) {
+        this.closeTabColorMenu();
+        window.removeEventListener("pointerdown", onOutside, true);
+        window.removeEventListener("keydown", onEsc);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        this.closeTabColorMenu();
+        window.removeEventListener("pointerdown", onOutside, true);
+        window.removeEventListener("keydown", onEsc);
+      }
+    };
+
+    window.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("keydown", onEsc);
+    this.tabContextMenu = menu;
+  }
+
+  private closeTabColorMenu(): void {
+    if (this.tabContextMenu) {
+      this.tabContextMenu.remove();
+      this.tabContextMenu = null;
+    }
+  }
+
+  private hexToRgba(hex: string, alpha: number): string {
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+}

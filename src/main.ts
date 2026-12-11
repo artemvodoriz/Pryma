@@ -1,0 +1,36 @@
+import "./styles/main.css";
+import moduleConfig from "../pryma.modules.json";
+import { PrymaHub } from "./core";
+import { ColorModule } from "./modules/color";
+import { FileModule } from "./modules/file";
+import { GalleryModule } from "./modules/gallery";
+import { HistoryModule } from "./modules/history";
+import { LayersModule } from "./modules/layers";
+import { RulersModule } from "./modules/rulers";
+import { ToolsModule } from "./modules/tools";
+import { ViewportModule } from "./modules/viewport";
+
+async function bootstrap(): Promise<void> {
+  const appRoot = document.getElementById("app");
+  if (!appRoot) {
+    throw new Error("Root #app element not found");
+  }
+
+  const hub = new PrymaHub(appRoot);
+  hub.registry.register(new FileModule());
+  hub.registry.register(new GalleryModule());
+  hub.registry.register(new ViewportModule());
+  hub.registry.register(new RulersModule());
+  hub.registry.register(new ToolsModule());
+  hub.registry.register(new ColorModule());
+  hub.registry.register(new LayersModule());
+  hub.registry.register(new HistoryModule());
+
+  await hub.start(moduleConfig);
+
+  window.addEventListener("beforeunload", () => {
+    hub.dispose();
+  });
+}
+
+void bootstrap();

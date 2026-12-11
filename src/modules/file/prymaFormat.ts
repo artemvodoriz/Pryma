@@ -1,0 +1,283 @@
+import type {
+  DocumentNode,
+  DocumentState,
+  FolderNode,
+  LayerNode,
+  RulerSettings,
+  ViewportCamera,
+} from "../../core";
+
+interface SerializedLayer {
+  kind: "layer";
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  parentId: string | null;
+  pixelsBase64: string;
+}
+
+interface SerializedFolder {
+  kind: "folder";
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  parentId: string | null;
+  expanded: boolean;
+  children: SerializedNode[];
+}
+
+type SerializedNode = SerializedLayer | SerializedFolder;
+
+interface PrymaManifestV1 {
+  prymaVersion: 1;
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  activeNodeId: string | null;
+  primaryColor: number;
+  secondaryColor: number;
+  nodes: SerializedNode[];
+  tabColor?: string | null;
+  camera?: ViewportCamera | null;
+  rulers?: RulerSettings;
+}
+
+export async function serializePrymaDocument(
+  state: DocumentState
+): Promise<Uint8Array> {
+  const manifest: PrymaManifestV1 = {
+    prymaVersion: 1,
+    id: state.id,
+    name: state.name,
+    width: state.width,
+    height: state.height,
+    activeNodeId: state.activeNodeId,
+    primaryColor: state.primaryColor,
+    secondaryColor: state.secondaryColor,
+    nodes: state.nodes.map(serializeNode),
+    tabColor: state.tabColor ?? null,
+    camera: state.camera ? { ...state.camera } : null,
+    rulers: {
+      rulersVisible: state.rulers.rulersVisible,
+      guidesVisible: state.rulers.guidesVisible,
+      snapStep: state.rulers.snapStep,
+      guideColor: state.rulers.guideColor,
+      guideStyle: state.rulers.guideStyle,
+      guideOpacity: state.rulers.guideOpacity,
+      guides: state.rulers.guides.map((g) => ({ ...g })),
+    },
+  };
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  return compressGzipIfSupported(jsonBytes);
+}
+
+export async function deserializePrymaDocument(
+  bytes: Uint8Array
+): Promise<DocumentState> {
+  const raw = await decompressGzipIfNeeded(bytes);
+  const text = new TextDecoder().decode(raw);
+  const parsed = JSON.parse(text) as PrymaManifestV1;
+
+  if (parsed.prymaVersion !== 1) {
+    throw new Error(`Unsupported .pryma version: ${String(parsed.prymaVersion)}`);
+  }
+
+  const expectedLen = parsed.width * parsed.height;
+  return {
+    id: parsed.id || crypto.randomUUID(),
+    name: parsed.name || "Untitled",
+    width: parsed.width,
+    height: parsed.height,
+    nodes: parsed.nodes.map((n) => deserializeNode(n, expectedLen)),
+    activeNodeId: parsed.activeNodeId ?? null,
+    selectionMask: new Uint8Array(expectedLen),
+    hasSelection: false,
+    selectionBounds: null,
+    primaryColor: parsed.primaryColor >>> 0,
+    secondaryColor: parsed.secondaryColor >>> 0,
+    tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
+    camera: normalizeCamera(parsed.camera),
+    rulers: normalizeRulerSettings(parsed.rulers),
+  };
+}
+
+function normalizeCamera(raw?: Partial<ViewportCamera> | null): ViewportCamera | null {
+  if (
+    !raw ||
+    typeof raw.panX !== "number" ||
+    typeof raw.panY !== "number" ||
+    typeof raw.zoom !== "number" ||
+    raw.zoom <= 0
+  ) {
+    return null;
+  }
+  return {
+    panX: raw.panX,
+    panY: raw.panY,
+    zoom: raw.zoom,
+  };
+}
+
+function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
+  const validStyle =
+    raw?.guideStyle === "solid" ||
+    raw?.guideStyle === "dotted" ||
+    raw?.guideStyle === "dashed"
+      ? raw.guideStyle
+      : "solid";
+
+  return {
+    rulersVisible: raw?.rulersVisible ?? true,
+    guidesVisible: raw?.guidesVisible ?? true,
+    snapStep:
+      typeof raw?.snapStep === "number" && raw.snapStep >= 1
+        ? Math.min(256, Math.round(raw.snapStep))
+        : 5,
+    guideColor:
+      typeof raw?.guideColor === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.guideColor)
+        ? raw.guideColor
+        : "#38bdf8",
+    guideStyle: validStyle,
+    guideOpacity:
+      typeof raw?.guideOpacity === "number"
+        ? Math.max(10, Math.min(100, Math.round(raw.guideOpacity)))
+        : 85,
+    guides: Array.isArray(raw?.guides)
+      ? raw.guides
+          .filter(
+            (g) =>
+              g &&
+              (g.axis === "x" || g.axis === "y") &&
+              typeof g.pos === "number"
+          )
+          .map((g) => {
+            const out: RulerSettings["guides"][number] = {
+              id: typeof g.id === "string" ? g.id : crypto.randomUUID(),
+              axis: g.axis,
+              pos: g.pos,
+            };
+            if (typeof g.anchorY === "number") out.anchorY = g.anchorY;
+            if (typeof g.angleDeg === "number") out.angleDeg = g.angleDeg;
+            if (typeof g.color === "string" && /^#[0-9a-fA-F]{6}$/.test(g.color)) {
+              out.color = g.color;
+            }
+            if (g.style === "solid" || g.style === "dotted" || g.style === "dashed") {
+              out.style = g.style;
+            }
+            if (typeof g.opacity === "number") {
+              out.opacity = Math.max(10, Math.min(100, Math.round(g.opacity)));
+            }
+            return out;
+          })
+      : [],
+  };
+}
+
+function serializeNode(node: DocumentNode): SerializedNode {
+  if (node.kind === "layer") {
+    return {
+      kind: "layer",
+      id: node.id,
+      name: node.name,
+      visible: node.visible,
+      opacity: node.opacity,
+      parentId: node.parentId,
+      pixelsBase64: uint32ToBase64(node.pixels),
+    };
+  }
+  return {
+    kind: "folder",
+    id: node.id,
+    name: node.name,
+    visible: node.visible,
+    opacity: node.opacity,
+    parentId: node.parentId,
+    expanded: node.expanded,
+    children: node.children.map(serializeNode),
+  };
+}
+
+function deserializeNode(
+  node: SerializedNode,
+  expectedPixelLen: number
+): DocumentNode {
+  if (node.kind === "layer") {
+    const pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
+    const layer: LayerNode = {
+      kind: "layer",
+      id: node.id,
+      name: node.name,
+      visible: node.visible,
+      opacity: node.opacity,
+      parentId: node.parentId,
+      pixels,
+    };
+    return layer;
+  }
+
+  const folder: FolderNode = {
+    kind: "folder",
+    id: node.id,
+    name: node.name,
+    visible: node.visible,
+    opacity: node.opacity,
+    parentId: node.parentId,
+    expanded: node.expanded,
+    children: node.children.map((c) => deserializeNode(c, expectedPixelLen)),
+  };
+  return folder;
+}
+
+function uint32ToBase64(arr: Uint32Array): string {
+  const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint32(b64: string, expectedLen: number): Uint32Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const view = new Uint32Array(
+    bytes.buffer,
+    bytes.byteOffset,
+    Math.floor(bytes.byteLength / 4)
+  );
+  const out = new Uint32Array(expectedLen);
+  out.set(view.subarray(0, expectedLen));
+  return out;
+}
+
+async function compressGzipIfSupported(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof CompressionStream === "undefined") {
+    return data;
+  }
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream("gzip"));
+  const buf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+async function decompressGzipIfNeeded(data: Uint8Array): Promise<Uint8Array> {
+  const isGzip = data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b;
+  if (!isGzip || typeof DecompressionStream === "undefined") {
+    return data;
+  }
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const buf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(buf);
+}

@@ -1,0 +1,1075 @@
+import {
+  getBrushMask,
+  unpackRgba,
+  type BrushResizePreview,
+  type BrushShape,
+  type GuideLine,
+  type GuideLineStyle,
+  type PrymaHub,
+  type PrymaModule,
+  type SelectionPreview,
+  type ToolId,
+  type ToolPixelPreview,
+} from "../../core";
+import { DocumentCompositor } from "./compositor";
+
+type GridMode = "auto" | "on" | "off";
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 64;
+const AUTO_GRID_THRESHOLD = 8;
+
+/**
+ * Viewport module: composites the document tree, renders pixelated canvas,
+ * checkerboard transparency, pixel grid, cursor highlight, pan and zoom.
+ */
+export class ViewportModule implements PrymaModule {
+  readonly id = "mod-viewport";
+
+  private hub!: PrymaHub;
+  private readonly compositor = new DocumentCompositor();
+
+  private canvas!: HTMLCanvasElement;
+  private ctx!: CanvasRenderingContext2D;
+  private offscreenCanvas!: HTMLCanvasElement;
+  private offscreenCtx!: CanvasRenderingContext2D;
+  private imageData!: ImageData;
+  private compositeBuffer!: Uint32Array;
+  private checkerPattern: CanvasPattern | null = null;
+
+  private gridButton!: HTMLButtonElement;
+  private fitButton!: HTMLButtonElement;
+  private resizeObserver: ResizeObserver | null = null;
+
+  private viewWidth = 0;
+  private viewHeight = 0;
+  private dpr = 1;
+
+  private panX = 0;
+  private panY = 0;
+  private zoom = 1;
+
+  private gridMode: GridMode = "auto";
+  private activeTool: ToolId = "pencil";
+  private brushSize = 1;
+  private brushShape: BrushShape = "circle";
+  private isPanning = false;
+  private panStartX = 0;
+  private panStartY = 0;
+  private panOriginX = 0;
+  private panOriginY = 0;
+
+  private cursorPx = -1;
+  private cursorPy = -1;
+  private cursorInside = false;
+  private cursorInViewport = false;
+
+  private needsComposite = true;
+  private rafId = 0;
+  private selectionPreview: SelectionPreview = null;
+  private pixelPreview: ToolPixelPreview | null = null;
+  private resizePreview: BrushResizePreview | null = null;
+  private guides: GuideLine[] = [];
+  private guidePreview: GuideLine | null = null;
+  private guidesVisible = true;
+  private guideColor = "#38bdf8";
+  private guideStyle: GuideLineStyle = "solid";
+  private guideOpacity = 85;
+  private lastTransformKey = "";
+  private antOffset = 0;
+  private antTimerId: number | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "pryma-viewport-canvas";
+    this.canvas.style.display = "block";
+    this.canvas.style.width = "100%";
+    this.canvas.style.height = "100%";
+    this.canvas.style.imageRendering = "pixelated";
+
+    const ctx = this.canvas.getContext("2d", { alpha: false });
+    if (!ctx) {
+      throw new Error("Failed to acquire 2D context for viewport");
+    }
+    this.ctx = ctx;
+
+    this.offscreenCanvas = document.createElement("canvas");
+    const offCtx = this.offscreenCanvas.getContext("2d");
+    if (!offCtx) {
+      throw new Error("Failed to acquire 2D context for offscreen compositor");
+    }
+    this.offscreenCtx = offCtx;
+
+    this.checkerPattern = this.buildCheckerPattern();
+
+    hub.ui.viewport.appendChild(this.canvas);
+    this.mountControls(hub);
+    this.allocateOffscreenBuffers();
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(hub.ui.viewport);
+    this.handleResize();
+    this.fitToViewport();
+
+    this.bindEvents();
+    this.scheduleRender();
+  }
+
+  dispose(): void {
+    if (this.rafId !== 0) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.stopAntTimer();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+
+    this.canvas.remove();
+    this.gridButton.remove();
+    this.fitButton.remove();
+  }
+
+  private mountControls(hub: PrymaHub): void {
+    this.gridButton = document.createElement("button");
+    this.gridButton.type = "button";
+    this.gridButton.className = "pryma-btn-compact";
+    this.gridButton.title = "Toggle Pixel Grid (Auto >= 800% / On / Off)";
+    this.updateGridButtonLabel();
+    this.gridButton.addEventListener("click", () => {
+      this.gridMode =
+        this.gridMode === "auto"
+          ? "on"
+          : this.gridMode === "on"
+            ? "off"
+            : "auto";
+      this.updateGridButtonLabel();
+      this.scheduleRender();
+    });
+
+    this.fitButton = document.createElement("button");
+    this.fitButton.type = "button";
+    this.fitButton.className = "pryma-btn-compact";
+    this.fitButton.textContent = "Fit";
+    this.fitButton.title = "Fit canvas to viewport";
+    this.fitButton.addEventListener("click", () => {
+      this.fitToViewport();
+    });
+
+    hub.ui.toolOptions.append(this.gridButton, this.fitButton);
+  }
+
+  private updateGridButtonLabel(): void {
+    const labels: Record<GridMode, string> = {
+      auto: "Grid: Auto",
+      on: "Grid: On",
+      off: "Grid: Off",
+    };
+    this.gridButton.textContent = labels[this.gridMode];
+    this.gridButton.classList.toggle("is-active", this.gridMode === "on");
+  }
+
+  private allocateOffscreenBuffers(): void {
+    const { width, height } = this.hub.doc.getState();
+    this.offscreenCanvas.width = width;
+    this.offscreenCanvas.height = height;
+    this.imageData = this.offscreenCtx.createImageData(width, height);
+    this.compositeBuffer = new Uint32Array(this.imageData.data.buffer);
+    this.needsComposite = true;
+  }
+
+  private handleResize(): void {
+    const rect = this.hub.ui.viewport.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) {
+      return;
+    }
+
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    const dpr = window.devicePixelRatio || 1;
+
+    if (w === this.viewWidth && h === this.viewHeight && dpr === this.dpr) {
+      return;
+    }
+
+    const prevW = this.viewWidth;
+    const prevH = this.viewHeight;
+
+    this.viewWidth = w;
+    this.viewHeight = h;
+    this.dpr = dpr;
+
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+
+    if (prevW > 0 && prevH > 0) {
+      this.panX += (w - prevW) / 2;
+      this.panY += (h - prevH) / 2;
+    } else if (this.hub.doc.hasActiveDocument() && !this.hub.doc.getState().camera) {
+      this.fitToViewport();
+    }
+
+    this.scheduleRender();
+  }
+
+  private fitToViewport(): void {
+    const { width, height } = this.hub.doc.getState();
+    if (this.viewWidth <= 0 || this.viewHeight <= 0) return;
+
+    const padding = 48;
+    const availW = Math.max(32, this.viewWidth - padding * 2);
+    const availH = Math.max(32, this.viewHeight - padding * 2);
+    const rawZoom = Math.min(availW / width, availH / height);
+    const snapped = rawZoom >= 1 ? Math.floor(rawZoom) : Math.max(MIN_ZOOM, rawZoom);
+
+    this.setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, snapped)));
+    this.panX = Math.round((this.viewWidth - width * this.zoom) / 2);
+    this.panY = Math.round((this.viewHeight - height * this.zoom) / 2);
+    this.scheduleRender();
+  }
+
+  private setZoom(nextZoom: number): void {
+    const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom));
+    if (clamped === this.zoom) return;
+    this.zoom = clamped;
+    this.hub.events.emit("viewport:zoom", { zoom: this.zoom });
+  }
+
+  private bindEvents(): void {
+    const onDocumentCreated = () => {
+      this.allocateOffscreenBuffers();
+      const savedCamera = this.hub.doc.getState().camera;
+      if (savedCamera) {
+        this.setZoom(savedCamera.zoom);
+        this.panX = savedCamera.panX;
+        this.panY = savedCamera.panY;
+        this.hub.events.emit("viewport:zoom", { zoom: this.zoom });
+      } else {
+        this.fitToViewport();
+      }
+      this.scheduleRender();
+    };
+
+    const onDocumentDirty = () => {
+      this.needsComposite = true;
+      this.scheduleRender();
+    };
+
+    this.unsubscribers.push(
+      this.hub.events.on("document:created", onDocumentCreated),
+      this.hub.events.on("document:dirty", onDocumentDirty),
+      this.hub.events.on("viewport:sync-camera", () => {
+        if (!this.hub.doc.hasActiveDocument()) return;
+        this.hub.doc.updateCameraState({
+          panX: this.panX,
+          panY: this.panY,
+          zoom: this.zoom,
+        });
+      }),
+      this.hub.events.on("tool:changed", ({ toolId }) => {
+        this.activeTool = toolId;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("tool:brush-size", ({ size }) => {
+        this.brushSize = Math.max(1, size);
+        this.scheduleRender();
+      }),
+      this.hub.events.on("tool:brush-shape", ({ shape }) => {
+        this.brushShape = shape;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("tool:brush-resize-preview", (preview) => {
+        this.resizePreview = preview;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("viewport:zoom-at", ({ factor, px, py }) => {
+        this.zoomAtDocPoint(factor, px + 0.5, py + 0.5);
+      }),
+      this.hub.events.on("selection:changed", ({ hasSelection }) => {
+        if (hasSelection) {
+          this.startAntTimer();
+        } else {
+          this.stopAntTimer();
+        }
+        this.scheduleRender();
+      }),
+      this.hub.events.on("selection:preview", (preview) => {
+        this.selectionPreview = preview;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("tool:preview-pixels", (preview) => {
+        this.pixelPreview = preview;
+        this.scheduleRender();
+      }),
+      this.hub.events.on(
+        "guides:changed",
+        ({ guides, preview, visible, color, style, opacity }) => {
+          this.guides = guides;
+          this.guidePreview = preview;
+          this.guidesVisible = visible;
+          this.guideColor = color;
+          this.guideStyle = style;
+          this.guideOpacity = opacity;
+          this.scheduleRender();
+        }
+      )
+    );
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 1 || (e.button === 0 && this.activeTool === "hand")) {
+        e.preventDefault();
+        this.isPanning = true;
+        this.panStartX = e.clientX;
+        this.panStartY = e.clientY;
+        this.panOriginX = this.panX;
+        this.panOriginY = this.panY;
+        this.canvas.style.cursor = "grabbing";
+        this.canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      this.canvas.setPointerCapture(e.pointerId);
+      const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+      this.hub.events.emit("viewport:pointerdown", {
+        x: px,
+        y: py,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        button: e.button,
+        buttons: e.buttons,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+      });
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (this.isPanning) {
+        this.panX = Math.round(this.panOriginX + (e.clientX - this.panStartX));
+        this.panY = Math.round(this.panOriginY + (e.clientY - this.panStartY));
+        this.scheduleRender();
+        return;
+      }
+
+      this.updateCursorCoords(e.clientX, e.clientY);
+      this.updateGuideHoverCursor(e.clientX, e.clientY);
+      const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+      this.hub.events.emit("viewport:pointermove", {
+        x: px,
+        y: py,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        button: e.button,
+        buttons: e.buttons,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+      });
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (this.canvas.hasPointerCapture(e.pointerId)) {
+        this.canvas.releasePointerCapture(e.pointerId);
+      }
+
+      if (this.isPanning) {
+        this.isPanning = false;
+        this.updateCursorStyle();
+        return;
+      }
+
+      const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+      this.hub.events.emit("viewport:pointerup", {
+        x: px,
+        y: py,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        button: e.button,
+        buttons: e.buttons,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+      });
+    };
+
+    const onPointerLeave = () => {
+      if (this.cursorInViewport || this.cursorInside) {
+        this.cursorInViewport = false;
+        this.cursorInside = false;
+        this.cursorPx = -1;
+        this.cursorPy = -1;
+        this.hub.events.emit("viewport:cursor", {
+          x: -1,
+          y: -1,
+          inside: false,
+          inViewport: false,
+        });
+        this.scheduleRender();
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = this.canvas.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const prevZoom = this.zoom;
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prevZoom * factor));
+      if (nextZoom === prevZoom) return;
+
+      // Keep the canvas point under the cursor fixed during zoom
+      const docX = (mouseX - this.panX) / prevZoom;
+      const docY = (mouseY - this.panY) / prevZoom;
+
+      this.setZoom(nextZoom);
+      this.panX = Math.round(mouseX - docX * this.zoom);
+      this.panY = Math.round(mouseY - docY * this.zoom);
+      this.updateCursorCoords(e.clientX, e.clientY);
+      this.scheduleRender();
+    };
+
+    this.updateCursorStyle();
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    this.canvas.addEventListener("pointerdown", onPointerDown);
+    this.canvas.addEventListener("pointermove", onPointerMove);
+    this.canvas.addEventListener("pointerup", onPointerUp);
+    this.canvas.addEventListener("pointerleave", onPointerLeave);
+    this.canvas.addEventListener("wheel", onWheel, { passive: false });
+    this.canvas.addEventListener("contextmenu", onContextMenu);
+
+    this.unsubscribers.push(() => {
+      this.canvas.removeEventListener("pointerdown", onPointerDown);
+      this.canvas.removeEventListener("pointermove", onPointerMove);
+      this.canvas.removeEventListener("pointerup", onPointerUp);
+      this.canvas.removeEventListener("pointerleave", onPointerLeave);
+      this.canvas.removeEventListener("wheel", onWheel);
+      this.canvas.removeEventListener("contextmenu", onContextMenu);
+    });
+  }
+
+  private zoomAtDocPoint(factor: number, docX: number, docY: number): void {
+    const prevZoom = this.zoom;
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prevZoom * factor));
+    if (nextZoom === prevZoom) return;
+
+    const screenX = this.panX + docX * prevZoom;
+    const screenY = this.panY + docY * prevZoom;
+    this.setZoom(nextZoom);
+    this.panX = screenX - docX * this.zoom;
+    this.panY = screenY - docY * this.zoom;
+    this.scheduleRender();
+  }
+
+  private updateGuideHoverCursor(clientX: number, clientY: number): void {
+    if (!this.guidesVisible || this.activeTool !== "move" || this.guides.length === 0) {
+      return;
+    }
+    const rect = this.canvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const drawX = Math.round(this.panX);
+    const drawY = Math.round(this.panY);
+    const threshold = 5;
+
+    for (const g of this.guides) {
+      if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) {
+        const rad = (g.angleDeg * Math.PI) / 180;
+        const ux = Math.cos(rad);
+        const uy = Math.sin(rad);
+        const sx = drawX + g.pos * this.zoom;
+        const sy = drawY + (g.anchorY ?? 0) * this.zoom;
+        const dist = Math.abs((mx - sx) * uy - (my - sy) * ux);
+        if (dist <= threshold) {
+          this.canvas.style.cursor = "move";
+          return;
+        }
+      } else if (g.axis === "x") {
+        if (Math.abs(mx - (drawX + g.pos * this.zoom)) <= threshold) {
+          this.canvas.style.cursor = "ew-resize";
+          return;
+        }
+      } else {
+        if (Math.abs(my - (drawY + g.pos * this.zoom)) <= threshold) {
+          this.canvas.style.cursor = "ns-resize";
+          return;
+        }
+      }
+    }
+
+    this.updateCursorStyle();
+  }
+
+  private updateCursorStyle(): void {
+    if (this.isPanning) {
+      this.canvas.style.cursor = "grabbing";
+    } else if (this.activeTool === "hand") {
+      this.canvas.style.cursor = "grab";
+    } else if (this.activeTool === "zoom") {
+      this.canvas.style.cursor = "zoom-in";
+    } else {
+      this.canvas.style.cursor = "crosshair";
+    }
+  }
+
+  private clientToDocPixel(
+    clientX: number,
+    clientY: number
+  ): { px: number; py: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      px: Math.floor((clientX - rect.left - this.panX) / this.zoom),
+      py: Math.floor((clientY - rect.top - this.panY) / this.zoom),
+    };
+  }
+
+  private updateCursorCoords(clientX: number, clientY: number): void {
+    const { width, height } = this.hub.doc.getState();
+    const { px, py } = this.clientToDocPixel(clientX, clientY);
+    const inside = px >= 0 && py >= 0 && px < width && py < height;
+
+    if (
+      px !== this.cursorPx ||
+      py !== this.cursorPy ||
+      inside !== this.cursorInside ||
+      !this.cursorInViewport
+    ) {
+      this.cursorPx = px;
+      this.cursorPy = py;
+      this.cursorInside = inside;
+      this.cursorInViewport = true;
+      this.hub.events.emit("viewport:cursor", {
+        x: px,
+        y: py,
+        inside,
+        inViewport: true,
+      });
+      this.scheduleRender();
+    }
+  }
+
+  private scheduleRender(): void {
+    if (this.rafId !== 0) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = 0;
+      this.render();
+    });
+  }
+
+  private render(): void {
+    if (this.viewWidth <= 0 || this.viewHeight <= 0) return;
+
+    const state = this.hub.doc.getState();
+    const { width: docW, height: docH } = state;
+
+    if (this.needsComposite) {
+      this.compositor.composite(state.nodes, docW, docH, this.compositeBuffer);
+      this.offscreenCtx.putImageData(this.imageData, 0, 0);
+      this.needsComposite = false;
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    // 1. Background
+    ctx.fillStyle = "#161619";
+    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
+
+    const drawX = Math.round(this.panX);
+    const drawY = Math.round(this.panY);
+    const drawW = docW * this.zoom;
+    const drawH = docH * this.zoom;
+
+    const txKey = `${drawX},${drawY},${this.zoom},${this.viewWidth},${this.viewHeight}`;
+    if (txKey !== this.lastTransformKey) {
+      this.lastTransformKey = txKey;
+      this.hub.events.emit("viewport:transform", {
+        panX: drawX,
+        panY: drawY,
+        zoom: this.zoom,
+        viewWidth: this.viewWidth,
+        viewHeight: this.viewHeight,
+      });
+    }
+
+    // 2. Transparency checkerboard inside document bounds
+    if (this.checkerPattern) {
+      ctx.save();
+      ctx.translate(drawX, drawY);
+      ctx.fillStyle = this.checkerPattern;
+      ctx.fillRect(0, 0, drawW, drawH);
+      ctx.restore();
+    }
+
+    // 3. Composited pixel document (crisp nearest-neighbor)
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.offscreenCanvas, drawX, drawY, drawW, drawH);
+
+    // 3.5. Shift-line pixel preview (Pencil / Eraser)
+    if (this.pixelPreview && !this.isPanning) {
+      this.renderToolPixelPreview(
+        ctx,
+        drawX,
+        drawY,
+        docW,
+        docH,
+        state.hasSelection,
+        state.selectionMask,
+        this.pixelPreview
+      );
+    }
+
+    // 4. Pixel grid (auto >= 800% or forced on)
+    const showGrid =
+      this.gridMode === "on" ||
+      (this.gridMode === "auto" && this.zoom >= AUTO_GRID_THRESHOLD);
+
+    if (showGrid && this.zoom >= 3) {
+      ctx.beginPath();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
+      ctx.lineWidth = 1;
+
+      for (let x = 1; x < docW; x++) {
+        const gx = Math.round(drawX + x * this.zoom) + 0.5;
+        ctx.moveTo(gx, drawY);
+        ctx.lineTo(gx, drawY + drawH);
+      }
+      for (let y = 1; y < docH; y++) {
+        const gy = Math.round(drawY + y * this.zoom) + 0.5;
+        ctx.moveTo(drawX, gy);
+        ctx.lineTo(drawX + drawW, gy);
+      }
+      ctx.stroke();
+    }
+
+    // 5. Document border
+    ctx.strokeStyle = "#484854";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      Math.round(drawX) - 0.5,
+      Math.round(drawY) - 0.5,
+      Math.round(drawW) + 1,
+      Math.round(drawH) + 1
+    );
+
+    // 6. Active selection marching ants & interactive preview
+    if (state.hasSelection && state.selectionBounds) {
+      this.renderMarchingAnts(ctx, drawX, drawY, docW, docH, state.selectionMask, state.selectionBounds);
+    }
+    if (this.selectionPreview) {
+      this.renderSelectionPreview(ctx, drawX, drawY, this.selectionPreview);
+    }
+
+    // 6.5. Guide lines
+    if (this.guidesVisible && (this.guides.length > 0 || this.guidePreview)) {
+      this.renderGuides(ctx, drawX, drawY);
+    }
+
+    // 7. Live brush resize preview (Ctrl+Opt+Drag) or active pixel cursor
+    if (this.resizePreview) {
+      this.renderBrushOutline(
+        ctx,
+        drawX,
+        drawY,
+        this.resizePreview.x,
+        this.resizePreview.y,
+        this.resizePreview.size,
+        this.resizePreview.shape,
+        `${this.resizePreview.size}px`
+      );
+    } else if (!this.isPanning && this.activeTool !== "hand") {
+      const showBrush =
+        this.activeTool === "pencil" || this.activeTool === "eraser";
+      if ((showBrush && this.cursorInViewport) || this.cursorInside) {
+        const size = showBrush ? this.brushSize : 1;
+        const shape = showBrush ? this.brushShape : "square";
+        this.renderBrushOutline(
+          ctx,
+          drawX,
+          drawY,
+          this.cursorPx,
+          this.cursorPy,
+          size,
+          shape
+        );
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private buildCheckerPattern(): CanvasPattern | null {
+    const tile = document.createElement("canvas");
+    const size = 8;
+    tile.width = size * 2;
+    tile.height = size * 2;
+
+    const tctx = tile.getContext("2d");
+    if (!tctx) return null;
+
+    tctx.fillStyle = "#2a2a30";
+    tctx.fillRect(0, 0, size * 2, size * 2);
+    tctx.fillStyle = "#34343c";
+    tctx.fillRect(size, 0, size, size);
+    tctx.fillRect(0, size, size, size);
+
+    return this.ctx.createPattern(tile, "repeat");
+  }
+
+  private startAntTimer(): void {
+    if (this.antTimerId !== null) return;
+    this.antTimerId = window.setInterval(() => {
+      this.antOffset = (this.antOffset + 1) % 8;
+      this.scheduleRender();
+    }, 100);
+  }
+
+  private stopAntTimer(): void {
+    if (this.antTimerId !== null) {
+      clearInterval(this.antTimerId);
+      this.antTimerId = null;
+    }
+  }
+
+  private renderMarchingAnts(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    docW: number,
+    docH: number,
+    mask: Uint8Array,
+    bounds: { x: number; y: number; w: number; h: number }
+  ): void {
+    ctx.save();
+    ctx.beginPath();
+
+    const xEnd = bounds.x + bounds.w;
+    const yEnd = bounds.y + bounds.h;
+    const z = this.zoom;
+
+    for (let y = bounds.y; y < yEnd; y++) {
+      const rowOffset = y * docW;
+      const py0 = Math.round(drawY + y * z) + 0.5;
+      const py1 = Math.round(drawY + (y + 1) * z) + 0.5;
+
+      for (let x = bounds.x; x < xEnd; x++) {
+        const idx = rowOffset + x;
+        if (mask[idx] === 0) continue;
+
+        const px0 = Math.round(drawX + x * z) + 0.5;
+        const px1 = Math.round(drawX + (x + 1) * z) + 0.5;
+
+        if (x === 0 || mask[idx - 1] === 0) {
+          ctx.moveTo(px0, py0);
+          ctx.lineTo(px0, py1);
+        }
+        if (x === docW - 1 || mask[idx + 1] === 0) {
+          ctx.moveTo(px1, py0);
+          ctx.lineTo(px1, py1);
+        }
+        if (y === 0 || mask[idx - docW] === 0) {
+          ctx.moveTo(px0, py0);
+          ctx.lineTo(px1, py0);
+        }
+        if (y === docH - 1 || mask[idx + docW] === 0) {
+          ctx.moveTo(px0, py1);
+          ctx.lineTo(px1, py1);
+        }
+      }
+    }
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.stroke();
+
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -this.antOffset;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private renderSelectionPreview(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    preview: NonNullable<SelectionPreview>
+  ): void {
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#ffffff";
+
+    if (preview.kind === "rect") {
+      const { x, y, w, h } = preview.rect;
+      const sx = Math.round(drawX + x * this.zoom) + 0.5;
+      const sy = Math.round(drawY + y * this.zoom) + 0.5;
+      const sw = Math.round(w * this.zoom);
+      const sh = Math.round(h * this.zoom);
+      ctx.strokeRect(sx, sy, sw, sh);
+    } else if (preview.points.length > 1) {
+      ctx.beginPath();
+      const first = preview.points[0];
+      ctx.moveTo(drawX + (first.x + 0.5) * this.zoom, drawY + (first.y + 0.5) * this.zoom);
+      for (let i = 1; i < preview.points.length; i++) {
+        const pt = preview.points[i];
+        ctx.lineTo(drawX + (pt.x + 0.5) * this.zoom, drawY + (pt.y + 0.5) * this.zoom);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private renderBrushOutline(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    cx: number,
+    cy: number,
+    size: number,
+    shape: BrushShape,
+    label?: string
+  ): void {
+    const s = Math.max(1, size);
+    const half = Math.floor((s - 1) / 2);
+    const xBase = cx - half;
+    const yBase = cy - half;
+    const z = this.zoom;
+
+    ctx.save();
+    ctx.beginPath();
+
+    if (shape === "square" || s <= 2) {
+      const px = Math.round(drawX + xBase * z) + 0.5;
+      const py = Math.round(drawY + yBase * z) + 0.5;
+      const pw = Math.round(s * z) - 1;
+      ctx.rect(px, py, Math.max(1, pw), Math.max(1, pw));
+    } else {
+      const mask = getBrushMask(s, shape);
+      for (let y = 0; y < s; y++) {
+        const rowOffset = y * s;
+        const py0 = Math.round(drawY + (yBase + y) * z) + 0.5;
+        const py1 = Math.round(drawY + (yBase + y + 1) * z) + 0.5;
+        for (let x = 0; x < s; x++) {
+          const idx = rowOffset + x;
+          if (mask[idx] === 0) continue;
+
+          const px0 = Math.round(drawX + (xBase + x) * z) + 0.5;
+          const px1 = Math.round(drawX + (xBase + x + 1) * z) + 0.5;
+
+          if (x === 0 || mask[idx - 1] === 0) {
+            ctx.moveTo(px0, py0);
+            ctx.lineTo(px0, py1);
+          }
+          if (x === s - 1 || mask[idx + 1] === 0) {
+            ctx.moveTo(px1, py0);
+            ctx.lineTo(px1, py1);
+          }
+          if (y === 0 || mask[idx - s] === 0) {
+            ctx.moveTo(px0, py0);
+            ctx.lineTo(px1, py0);
+          }
+          if (y === s - 1 || mask[idx + s] === 0) {
+            ctx.moveTo(px0, py1);
+            ctx.lineTo(px1, py1);
+          }
+        }
+      }
+    }
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.stroke();
+
+    if (label) {
+      const labelX = Math.round(drawX + (xBase + s) * z) + 8;
+      const labelY = Math.round(drawY + (yBase + s * 0.5) * z);
+      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      const metrics = ctx.measureText(label);
+      const padX = 5;
+      const boxW = metrics.width + padX * 2;
+      const boxH = 18;
+      ctx.fillStyle = "rgba(22, 22, 26, 0.9)";
+      ctx.fillRect(labelX, labelY - boxH / 2, boxW, boxH);
+      ctx.strokeStyle = "#4f8ff7";
+      ctx.strokeRect(labelX + 0.5, labelY - boxH / 2 + 0.5, boxW - 1, boxH - 1);
+      ctx.fillStyle = "#ffffff";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, labelX + padX, labelY);
+    }
+
+    ctx.restore();
+  }
+
+  private renderToolPixelPreview(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    docW: number,
+    docH: number,
+    hasSelection: boolean,
+    selectionMask: Uint8Array,
+    preview: ToolPixelPreview
+  ): void {
+    const s = preview.size;
+    const half = Math.floor((s - 1) / 2);
+    const mask = getBrushMask(s, preview.shape);
+    const uniquePixels = new Set<number>();
+
+    for (let i = 0; i < preview.points.length; i++) {
+      const pt = preview.points[i];
+      const xBase = pt.x - half;
+      const yBase = pt.y - half;
+      const x0 = Math.max(0, xBase);
+      const y0 = Math.max(0, yBase);
+      const x1 = Math.min(docW - 1, xBase + s - 1);
+      const y1 = Math.min(docH - 1, yBase + s - 1);
+
+      for (let y = y0; y <= y1; y++) {
+        const rowOffset = y * docW;
+        const maskRow = (y - yBase) * s;
+        for (let x = x0; x <= x1; x++) {
+          if (mask[maskRow + (x - xBase)] === 0) continue;
+          const idx = rowOffset + x;
+          if (hasSelection && selectionMask[idx] === 0) continue;
+          uniquePixels.add(idx);
+        }
+      }
+    }
+
+    if (uniquePixels.size === 0) return;
+
+    ctx.save();
+    const z = this.zoom;
+
+    if (preview.kind === "draw") {
+      const [r, g, b, a] = unpackRgba(preview.color);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+      for (const idx of uniquePixels) {
+        const x = idx % docW;
+        const y = (idx - x) / docW;
+        ctx.fillRect(drawX + x * z, drawY + y * z, z, z);
+      }
+    } else if (this.checkerPattern) {
+      ctx.translate(drawX, drawY);
+      ctx.fillStyle = this.checkerPattern;
+      for (const idx of uniquePixels) {
+        const x = idx % docW;
+        const y = (idx - x) / docW;
+        ctx.fillRect(x * z, y * z, z, z);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private renderGuides(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number
+  ): void {
+    ctx.save();
+    ctx.lineWidth = 1;
+    const span = this.viewWidth + this.viewHeight + 200;
+
+    const drawLine = (guide: GuideLine, isPreview: boolean) => {
+      const hex = guide.color ?? this.guideColor;
+      const style = guide.style ?? this.guideStyle;
+      const opacity = guide.opacity ?? this.guideOpacity;
+
+      const clean = hex.replace("#", "");
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      const baseAlpha = opacity / 100;
+      const alpha = isPreview ? Math.max(0.8, baseAlpha) : baseAlpha;
+
+      const dashPattern =
+        style === "dotted" ? [2, 3] : style === "dashed" ? [7, 4] : [];
+
+      ctx.strokeStyle = `rgba(${Number.isNaN(r) ? 56 : r}, ${Number.isNaN(g) ? 189 : g}, ${Number.isNaN(b) ? 248 : b}, ${alpha})`;
+      ctx.setLineDash(isPreview && dashPattern.length === 0 ? [4, 3] : dashPattern);
+      ctx.beginPath();
+
+      if (guide.angleDeg !== undefined && guide.angleDeg !== 0 && guide.angleDeg !== 90) {
+        const rad = (guide.angleDeg * Math.PI) / 180;
+        const ux = Math.cos(rad);
+        const uy = Math.sin(rad);
+        const sx = drawX + guide.pos * this.zoom;
+        const sy = drawY + (guide.anchorY ?? 0) * this.zoom;
+        ctx.moveTo(sx - ux * span, sy - uy * span);
+        ctx.lineTo(sx + ux * span, sy + uy * span);
+      } else if (guide.axis === "x") {
+        const gx = Math.round(drawX + guide.pos * this.zoom) + 0.5;
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, this.viewHeight);
+      } else {
+        const gy = Math.round(drawY + guide.pos * this.zoom) + 0.5;
+        ctx.moveTo(0, gy);
+        ctx.lineTo(this.viewWidth, gy);
+      }
+      ctx.stroke();
+
+      if (isPreview) {
+        const label =
+          guide.angleDeg !== undefined && guide.angleDeg !== 0 && guide.angleDeg !== 90
+            ? `${Math.round(guide.angleDeg * 10) / 10}°`
+            : `${guide.axis.toUpperCase()}: ${guide.pos}px`;
+        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+        const w = ctx.measureText(label).width + 10;
+        const bx =
+          guide.axis === "x"
+            ? Math.min(
+                this.viewWidth - w - 6,
+                Math.max(24, Math.round(drawX + guide.pos * this.zoom) + 6)
+              )
+            : 26;
+        const by =
+          guide.axis === "y"
+            ? Math.min(
+                this.viewHeight - 24,
+                Math.max(26, Math.round(drawY + guide.pos * this.zoom) + 6)
+              )
+            : 26;
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(22, 22, 26, 0.92)";
+        ctx.fillRect(bx, by, w, 18);
+        ctx.strokeStyle = hex;
+        ctx.strokeRect(bx + 0.5, by + 0.5, w - 1, 17);
+        ctx.fillStyle = "#e0f2fe";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, bx + 5, by + 9);
+      }
+    };
+
+    for (let i = 0; i < this.guides.length; i++) {
+      drawLine(this.guides[i], false);
+    }
+    if (this.guidePreview) {
+      drawLine(this.guidePreview, true);
+    }
+
+    ctx.restore();
+  }
+}

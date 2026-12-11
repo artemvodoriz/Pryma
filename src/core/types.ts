@@ -1,0 +1,325 @@
+/**
+ * Packed 32-bit color in little-endian ABGR format (0xAABBGGRR),
+ * matching Canvas2D ImageData Uint32Array layout for zero-copy rendering.
+ */
+export type PackedColor = number;
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type ToolId =
+  | "pencil"
+  | "eraser"
+  | "bucket"
+  | "eyedropper"
+  | "move"
+  | "marquee"
+  | "lasso"
+  | "zoom"
+  | "hand";
+
+export interface BaseNode {
+  id: string;
+  name: string;
+  visible: boolean;
+  /** Opacity in range 0..100 */
+  opacity: number;
+  parentId: string | null;
+}
+
+export interface LayerNode extends BaseNode {
+  kind: "layer";
+  /** Pixel buffer of size width * height (packed ABGR uint32) */
+  pixels: Uint32Array;
+}
+
+export interface FolderNode extends BaseNode {
+  kind: "folder";
+  children: DocumentNode[];
+  expanded: boolean;
+}
+
+export type DocumentNode = LayerNode | FolderNode;
+
+export interface ViewportCamera {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+export interface DocumentState {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  nodes: DocumentNode[];
+  activeNodeId: string | null;
+  /** Binary selection mask (0 or 1) of size width * height */
+  selectionMask: Uint8Array;
+  hasSelection: boolean;
+  selectionBounds: Rect | null;
+  primaryColor: PackedColor;
+  secondaryColor: PackedColor;
+  tabColor: string | null;
+  camera: ViewportCamera | null;
+  rulers: RulerSettings;
+}
+
+export type GuideLineStyle = "solid" | "dotted" | "dashed";
+
+export interface RulerSettings {
+  rulersVisible: boolean;
+  guidesVisible: boolean;
+  snapStep: number;
+  guideColor: string;
+  guideStyle: GuideLineStyle;
+  guideOpacity: number;
+  guides: GuideLine[];
+}
+
+export interface PixelPatch {
+  layerId: string;
+  rect: Rect;
+  before: Uint32Array;
+  after: Uint32Array;
+}
+
+export interface HistoryEntry {
+  id: string;
+  label: string;
+}
+
+export interface DocumentTabInfo {
+  id: string;
+  name: string;
+  filePath: string | null;
+  tabColor: string | null;
+}
+
+export interface LayoutSlots {
+  topMenu: HTMLElement;
+  toolOptions: HTMLElement;
+  leftToolbar: HTMLElement;
+  viewport: HTMLElement;
+  rightPanels: HTMLElement;
+  gallery: HTMLElement;
+}
+
+export interface Command {
+  id: string;
+  label: string;
+  execute(): void;
+  undo(): void;
+}
+
+export type BrushShape = "circle" | "square";
+
+export interface ViewportPointerPayload {
+  /** Pixel X in document space */
+  x: number;
+  /** Pixel Y in document space */
+  y: number;
+  /** Screen clientX */
+  clientX: number;
+  /** Screen clientY */
+  clientY: number;
+  button: number;
+  buttons: number;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}
+
+export type SelectionPreview =
+  | { kind: "rect"; rect: Rect }
+  | { kind: "lasso"; points: Array<{ x: number; y: number }> }
+  | null;
+
+export interface ToolPixelPreview {
+  kind: "draw" | "erase";
+  color: PackedColor;
+  size: number;
+  shape: BrushShape;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface BrushResizePreview {
+  x: number;
+  y: number;
+  size: number;
+  shape: BrushShape;
+}
+
+export interface GuideLine {
+  id: string;
+  axis: "x" | "y";
+  /** Position in document pixel coordinates (or anchor X when angled) */
+  pos: number;
+  /** Anchor Y in document pixel coordinates when angled */
+  anchorY?: number;
+  /** Angle in degrees (0 = horizontal, 90 = vertical). Omitted for axis-aligned guides. */
+  angleDeg?: number;
+  /** Per-guide color override (#rrggbb); inherits ruler default if omitted */
+  color?: string;
+  /** Per-guide style override; inherits ruler default if omitted */
+  style?: GuideLineStyle;
+  /** Per-guide opacity override (10..100); inherits ruler default if omitted */
+  opacity?: number;
+}
+
+export interface ViewportTransform {
+  panX: number;
+  panY: number;
+  zoom: number;
+  viewWidth: number;
+  viewHeight: number;
+}
+
+/**
+ * Typed event map for communication between core and modules via EventBus.
+ */
+export interface CoreEventMap {
+  "document:created": { documentId: string; width: number; height: number };
+  "document:dirty": { rect?: Rect };
+  "layer:added": { nodeId: string; parentId: string | null };
+  "layer:removed": { nodeId: string };
+  "layer:updated": { nodeId: string };
+  "layer:reordered": { nodeId: string; parentId: string | null; index: number };
+  "layer:selected": { nodeId: string | null };
+  "selection:changed": { hasSelection: boolean; bounds: Rect | null };
+  "selection:preview": SelectionPreview;
+  "color:changed": { primary: PackedColor; secondary: PackedColor };
+  "tool:changed": { toolId: ToolId; temporary: boolean };
+  "tool:brush-size": { size: number };
+  "tool:brush-shape": { shape: BrushShape };
+  "tool:brush-resize-preview": BrushResizePreview | null;
+  "tool:preview-pixels": ToolPixelPreview | null;
+  "history:changed": {
+    index: number;
+    length: number;
+    canUndo: boolean;
+    canRedo: boolean;
+  };
+  "viewport:cursor": { x: number; y: number; inside: boolean; inViewport: boolean };
+  "viewport:zoom": { zoom: number };
+  "viewport:transform": ViewportTransform;
+  "viewport:sync-camera": Record<string, never>;
+  "viewport:zoom-at": { factor: number; px: number; py: number };
+  "viewport:pointerdown": ViewportPointerPayload;
+  "viewport:pointermove": ViewportPointerPayload;
+  "viewport:pointerup": ViewportPointerPayload;
+  "guides:changed": {
+    guides: GuideLine[];
+    preview: GuideLine | null;
+    visible: boolean;
+    color: string;
+    style: GuideLineStyle;
+    opacity: number;
+  };
+  "tabs:changed": {
+    tabs: DocumentTabInfo[];
+    activeTabId: string | null;
+  };
+  "file:new-request": Record<string, never>;
+  "file:open-request": Record<string, never>;
+  "file:open-path-request": { path: string };
+  "file:saved": {
+    documentId: string;
+    name: string;
+    filePath: string | null;
+  };
+}
+
+/**
+ * Packs RGBA components (0..255) into a little-endian ABGR uint32.
+ */
+export function packRgba(r: number, g: number, b: number, a = 255): PackedColor {
+  return (
+    (((a & 0xff) << 24) |
+      ((b & 0xff) << 16) |
+      ((g & 0xff) << 8) |
+      (r & 0xff)) >>>
+    0
+  );
+}
+
+/**
+ * Unpacks a little-endian ABGR uint32 into [r, g, b, a].
+ */
+export function unpackRgba(color: PackedColor): [number, number, number, number] {
+  return [
+    color & 0xff,
+    (color >>> 8) & 0xff,
+    (color >>> 16) & 0xff,
+    (color >>> 24) & 0xff,
+  ];
+}
+
+/**
+ * Converts a packed ABGR uint32 to a #rrggbb hex string (ignoring alpha).
+ */
+export function packedToHex(color: PackedColor): string {
+  const r = (color & 0xff).toString(16).padStart(2, "0");
+  const g = ((color >>> 8) & 0xff).toString(16).padStart(2, "0");
+  const b = ((color >>> 16) & 0xff).toString(16).padStart(2, "0");
+  return `#${r}${g}${b}`;
+}
+
+/**
+ * Parses a #rrggbb hex string into a packed ABGR uint32 with optional alpha.
+ */
+export function hexToPacked(hex: string, alpha = 255): PackedColor {
+  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
+  if (clean.length !== 6) return packRgba(0, 0, 0, alpha);
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return packRgba(
+    Number.isNaN(r) ? 0 : r,
+    Number.isNaN(g) ? 0 : g,
+    Number.isNaN(b) ? 0 : b,
+    alpha
+  );
+}
+
+const brushMaskCache = new Map<string, Uint8Array>();
+
+/**
+ * Returns a cached binary mask (size * size) for the given brush size and shape.
+ */
+export function getBrushMask(size: number, shape: BrushShape): Uint8Array {
+  const s = Math.max(1, Math.round(size));
+  const key = `${shape}:${s}`;
+  const cached = brushMaskCache.get(key);
+  if (cached) return cached;
+
+  const mask = new Uint8Array(s * s);
+  if (shape === "square" || s <= 2) {
+    mask.fill(1);
+    brushMaskCache.set(key, mask);
+    return mask;
+  }
+
+  const center = (s - 1) / 2;
+  const radius = (s - 0.3) / 2;
+  const radiusSq = radius * radius;
+
+  for (let y = 0; y < s; y++) {
+    const dy = y - center;
+    const rowOffset = y * s;
+    for (let x = 0; x < s; x++) {
+      const dx = x - center;
+      if (dx * dx + dy * dy <= radiusSq) {
+        mask[rowOffset + x] = 1;
+      }
+    }
+  }
+
+  brushMaskCache.set(key, mask);
+  return mask;
+}

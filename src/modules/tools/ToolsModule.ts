@@ -1,0 +1,1191 @@
+import {
+  createPixelEditCommand,
+  getBrushMask,
+  type BrushShape,
+  type LayerNode,
+  type PackedColor,
+  type PrymaHub,
+  type PrymaModule,
+  type Rect,
+  type ToolId,
+  type ViewportPointerPayload,
+} from "../../core";
+import { HotkeyController } from "./HotkeyController";
+import { TOOL_ICONS } from "./toolIcons";
+import {
+  bresenhamLine,
+  filterPixelPerfect,
+  floodFill,
+  pixelStepLine,
+  sampleCompositePixel,
+  snapLine15Deg,
+  type Point,
+} from "./pixelOps";
+import {
+  buildLassoMask,
+  buildRectMask,
+  collectLayersInNode,
+  combineSelectionMasks,
+  createMoveCommand,
+  createSelectionCommand,
+  normalizeRect,
+  shiftMask,
+  shiftPixels,
+  type LayerBufferPatch,
+  type SelectionMode,
+} from "./selectionOps";
+
+interface ToolButtonDef {
+  id: ToolId;
+  badge: string;
+  title: string;
+}
+
+const TOOL_BUTTONS: ToolButtonDef[] = [
+  { id: "pencil", badge: "B", title: "Pencil (B)" },
+  { id: "eraser", badge: "E", title: "Eraser (E)" },
+  { id: "bucket", badge: "G", title: "Bucket Fill (G)" },
+  { id: "eyedropper", badge: "I", title: "Eyedropper (I / Alt)" },
+  { id: "move", badge: "V", title: "Move (V)" },
+  { id: "marquee", badge: "M", title: "Rectangular Marquee (M)" },
+  { id: "lasso", badge: "L", title: "Lasso (L)" },
+  { id: "zoom", badge: "Z", title: "Zoom (Z)" },
+];
+
+const MAX_BRUSH_SIZE = 64;
+
+/**
+ * Tools module: unified Spring-Loaded hotkey controller, left toolbar,
+ * tool options bar, and raster tools (Pencil, Eraser, Bucket, Eyedropper, Zoom).
+ */
+export class ToolsModule implements PrymaModule {
+  readonly id = "mod-tools";
+
+  private hub!: PrymaHub;
+  private hotkeys!: HotkeyController;
+
+  private activeTool: ToolId = "pencil";
+  private brushSize = 1;
+  private brushShape: BrushShape = "circle";
+  private pixelPerfect = true;
+  private selectionMode: SelectionMode = "replace";
+
+  private readonly buttonMap = new Map<ToolId, HTMLButtonElement>();
+  private optionsWrap!: HTMLElement;
+  private sizeGroup!: HTMLElement;
+  private sizeInput!: HTMLInputElement;
+  private shapeGroup!: HTMLElement;
+  private readonly shapeButtons = new Map<BrushShape, HTMLButtonElement>();
+  private ppLabel!: HTMLLabelElement;
+  private ppCheckbox!: HTMLInputElement;
+  private selModeGroup!: HTMLElement;
+  private readonly selModeButtons = new Map<SelectionMode, HTMLButtonElement>();
+
+  // Ctrl+Opt+Drag brush resize state
+  private isResizingBrush = false;
+  private resizeAnchor: Point = { x: 0, y: 0 };
+  private resizeStartClientX = 0;
+  private resizeStartSize = 1;
+
+  // Scrubby zoom drag state (Z)
+  private isZoomDragging = false;
+  private zoomAnchor: Point = { x: 0, y: 0 };
+  private zoomStartClientX = 0;
+  private zoomLastClientX = 0;
+  private zoomHasDragged = false;
+
+  // Active stroke state
+  private isDrawing = false;
+  private strokeLayerId: string | null = null;
+  private strokeStartBuffer: Uint32Array | null = null;
+  private strokeColor: PackedColor = 0;
+  private strokeOrigin: Point = { x: 0, y: 0 };
+  private strokeLastPoint: Point = { x: 0, y: 0 };
+  private strokeRawPath: Point[] = [];
+  private strokeDirty: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  private lastStrokeEnd: { layerId: string; point: Point } | null = null;
+  private isShiftDown = false;
+  private isStepSnapDown = false;
+  private lastCursor: {
+    x: number;
+    y: number;
+    inside: boolean;
+    inViewport: boolean;
+  } = {
+    x: -1,
+    y: -1,
+    inside: false,
+    inViewport: false,
+  };
+  private hasPixelPreview = false;
+
+  // Active selection drag state (M / L)
+  private isSelecting = false;
+  private selectKind: "marquee" | "lasso" = "marquee";
+  private selectModeEffective: SelectionMode = "replace";
+  private selectStart: Point = { x: 0, y: 0 };
+  private selectEnd: Point = { x: 0, y: 0 };
+  private lassoPoints: Point[] = [];
+
+  // Active move state (V)
+  private isMoving = false;
+  private moveStart: Point = { x: 0, y: 0 };
+  private moveDelta: Point = { x: 0, y: 0 };
+  private moveMode: "selection" | "node" = "node";
+  private moveLayers: Array<{ layer: LayerNode; before: Uint32Array }> = [];
+  private moveStaticBase: Uint32Array | null = null;
+  private moveFloating: Uint32Array | null = null;
+  private moveMaskBefore: Uint8Array | null = null;
+
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+    this.mountToolbar();
+    this.mountOptions();
+
+    this.hotkeys = new HotkeyController({
+      getActiveTool: () => this.activeTool,
+      setActiveTool: (toolId, temporary) => this.setTool(toolId, temporary),
+      stepBrushSize: (delta) => this.setBrushSize(this.brushSize + delta),
+    });
+
+    this.bindEvents();
+    this.setTool("pencil", false);
+    this.hub.events.emit("tool:brush-size", { size: this.brushSize });
+  }
+
+  dispose(): void {
+    this.hotkeys.dispose();
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+
+    for (const btn of this.buttonMap.values()) {
+      btn.remove();
+    }
+    this.buttonMap.clear();
+    this.optionsWrap.remove();
+  }
+
+  private mountToolbar(): void {
+    for (const def of TOOL_BUTTONS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-tool-btn";
+      const iconSvg = TOOL_ICONS[def.id];
+      if (iconSvg) {
+        btn.innerHTML = iconSvg;
+      } else {
+        btn.textContent = def.badge;
+      }
+      btn.title = def.title;
+      btn.setAttribute("aria-label", def.title);
+      btn.addEventListener("click", () => {
+        this.setTool(def.id, false);
+      });
+      this.buttonMap.set(def.id, btn);
+      this.hub.ui.leftToolbar.appendChild(btn);
+    }
+  }
+
+  private mountOptions(): void {
+    this.optionsWrap = document.createElement("div");
+    this.optionsWrap.className = "pryma-option-group";
+
+    this.sizeGroup = document.createElement("label");
+    this.sizeGroup.className = "pryma-option-group";
+    this.sizeGroup.textContent = "Size:";
+
+    this.sizeInput = document.createElement("input");
+    this.sizeInput.type = "number";
+    this.sizeInput.min = "1";
+    this.sizeInput.max = String(MAX_BRUSH_SIZE);
+    this.sizeInput.value = String(this.brushSize);
+    this.sizeInput.className = "pryma-option-input";
+    this.sizeInput.title = "Brush size ([ / ])";
+    this.sizeInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.sizeInput.value, 10);
+      this.setBrushSize(Number.isNaN(parsed) ? 1 : parsed);
+    });
+    this.sizeGroup.appendChild(this.sizeInput);
+
+    this.shapeGroup = document.createElement("div");
+    this.shapeGroup.className = "pryma-option-group";
+    const shapes: Array<{ shape: BrushShape; label: string; title: string }> = [
+      { shape: "circle", label: "●", title: "Round brush" },
+      { shape: "square", label: "■", title: "Square brush" },
+    ];
+    for (const def of shapes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => this.setBrushShape(def.shape));
+      this.shapeButtons.set(def.shape, btn);
+      this.shapeGroup.appendChild(btn);
+    }
+    this.syncBrushShapeButtons();
+
+    this.ppLabel = document.createElement("label");
+    this.ppLabel.className = "pryma-option-check";
+    this.ppLabel.title = "Remove redundant L-shaped corners on 1px strokes";
+
+    this.ppCheckbox = document.createElement("input");
+    this.ppCheckbox.type = "checkbox";
+    this.ppCheckbox.checked = this.pixelPerfect;
+    this.ppCheckbox.addEventListener("change", () => {
+      this.pixelPerfect = this.ppCheckbox.checked;
+    });
+    const ppText = document.createElement("span");
+    ppText.textContent = "Pixel-Perfect";
+    this.ppLabel.append(this.ppCheckbox, ppText);
+
+    this.selModeGroup = document.createElement("div");
+    this.selModeGroup.className = "pryma-option-group";
+    const modes: Array<{ mode: SelectionMode; label: string; title: string }> = [
+      { mode: "replace", label: "Replace", title: "Replace selection" },
+      { mode: "add", label: "Add", title: "Add to selection (Shift)" },
+      { mode: "subtract", label: "Sub", title: "Subtract from selection (Alt)" },
+    ];
+    for (const def of modes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => {
+        this.selectionMode = def.mode;
+        this.syncSelectionModeButtons();
+      });
+      this.selModeButtons.set(def.mode, btn);
+      this.selModeGroup.appendChild(btn);
+    }
+    this.syncSelectionModeButtons();
+
+    this.optionsWrap.append(
+      this.sizeGroup,
+      this.shapeGroup,
+      this.ppLabel,
+      this.selModeGroup
+    );
+    this.hub.ui.toolOptions.prepend(this.optionsWrap);
+  }
+
+  private syncBrushShapeButtons(): void {
+    for (const [shape, btn] of this.shapeButtons) {
+      btn.classList.toggle("is-active", shape === this.brushShape);
+    }
+  }
+
+  private setBrushShape(shape: BrushShape): void {
+    if (this.brushShape === shape) return;
+    this.brushShape = shape;
+    this.syncBrushShapeButtons();
+    this.hub.events.emit("tool:brush-shape", { shape });
+    this.updateShiftLinePreview();
+  }
+
+  private syncSelectionModeButtons(): void {
+    for (const [mode, btn] of this.selModeButtons) {
+      btn.classList.toggle("is-active", mode === this.selectionMode);
+    }
+  }
+
+  private bindEvents(): void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+        if (!this.isShiftDown) {
+          this.isShiftDown = true;
+          this.updateShiftLinePreview();
+        }
+        return;
+      }
+
+      if (
+        e.code === "MetaLeft" ||
+        e.code === "MetaRight" ||
+        e.code === "ControlLeft" ||
+        e.code === "ControlRight"
+      ) {
+        if (!this.isStepSnapDown) {
+          this.isStepSnapDown = true;
+          this.updateShiftLinePreview();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyD") {
+        const target = e.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        this.deselect();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+        this.isShiftDown = false;
+        this.updateShiftLinePreview();
+      } else if (
+        e.code === "MetaLeft" ||
+        e.code === "MetaRight" ||
+        e.code === "ControlLeft" ||
+        e.code === "ControlRight"
+      ) {
+        this.isStepSnapDown = false;
+        this.updateShiftLinePreview();
+      }
+    };
+
+    const onBlur = () => {
+      if (this.isShiftDown || this.isStepSnapDown) {
+        this.isShiftDown = false;
+        this.isStepSnapDown = false;
+        this.updateShiftLinePreview();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+
+    this.unsubscribers.push(
+      () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+      },
+      this.hub.events.on("viewport:cursor", (cursor) => {
+        this.lastCursor = cursor;
+        this.updateShiftLinePreview();
+      }),
+      this.hub.events.on("color:changed", () => this.updateShiftLinePreview()),
+      this.hub.events.on("layer:selected", () => this.updateShiftLinePreview()),
+      this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
+      this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
+      this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e)),
+      this.hub.events.on("document:created", () => {
+        this.lastStrokeEnd = null;
+        this.cancelStroke();
+        this.cancelSelectionDrag();
+        this.cancelMove();
+        this.updateShiftLinePreview();
+      })
+    );
+  }
+
+  private setTool(toolId: ToolId, temporary: boolean): void {
+    if (this.isDrawing) {
+      this.finishStroke();
+    }
+    if (this.isSelecting) {
+      this.cancelSelectionDrag();
+    }
+    if (this.isMoving) {
+      this.finishMove();
+    }
+    this.activeTool = toolId;
+
+    for (const [id, btn] of this.buttonMap) {
+      btn.classList.toggle("is-active", id === toolId);
+      btn.classList.toggle("is-temp", id === toolId && temporary);
+    }
+
+    const showBrush = toolId === "pencil" || toolId === "eraser";
+    const showSel = toolId === "marquee" || toolId === "lasso";
+    this.sizeGroup.style.display = showBrush ? "flex" : "none";
+    this.shapeGroup.style.display = showBrush ? "flex" : "none";
+    this.ppLabel.style.display = toolId === "pencil" ? "flex" : "none";
+    this.selModeGroup.style.display = showSel ? "flex" : "none";
+
+    this.hub.events.emit("tool:changed", { toolId, temporary });
+    this.updateShiftLinePreview();
+  }
+
+  private setBrushSize(next: number): void {
+    const clamped = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(next)));
+    if (clamped === this.brushSize) return;
+    this.brushSize = clamped;
+    this.sizeInput.value = String(clamped);
+    this.hub.events.emit("tool:brush-size", { size: clamped });
+    this.updateShiftLinePreview();
+  }
+
+  private onPointerDown(e: ViewportPointerPayload): void {
+    this.hotkeys.markActionUsed();
+
+    if (this.activeTool === "zoom") {
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) {
+        this.hub.events.emit("viewport:zoom-at", {
+          factor: 1 / 1.5,
+          px: e.x,
+          py: e.y,
+        });
+        return;
+      }
+      this.isZoomDragging = true;
+      this.zoomAnchor = { x: e.x, y: e.y };
+      this.zoomStartClientX = e.clientX;
+      this.zoomLastClientX = e.clientX;
+      this.zoomHasDragged = false;
+      return;
+    }
+
+    if (this.activeTool === "eyedropper") {
+      this.pickColorAt(e.x, e.y, e.button === 2);
+      return;
+    }
+
+    if (this.activeTool === "bucket") {
+      if (e.button !== 0 && e.button !== 2) return;
+      this.applyBucketFill(e.x, e.y, e.button === 2);
+      return;
+    }
+
+    if (this.activeTool === "pencil" || this.activeTool === "eraser") {
+      if (e.ctrlKey && e.altKey && (e.button === 0 || e.button === 2)) {
+        this.isResizingBrush = true;
+        this.resizeAnchor = { x: e.x, y: e.y };
+        this.resizeStartClientX = e.clientX;
+        this.resizeStartSize = this.brushSize;
+        this.clearShiftLinePreview();
+        this.hub.events.emit("tool:brush-resize-preview", {
+          x: e.x,
+          y: e.y,
+          size: this.brushSize,
+          shape: this.brushShape,
+        });
+        return;
+      }
+      if (e.button !== 0 && e.button !== 2) return;
+      this.beginStroke(e);
+      return;
+    }
+
+    if (this.activeTool === "marquee" || this.activeTool === "lasso") {
+      if (e.button !== 0) return;
+      this.beginSelection(e, this.activeTool);
+      return;
+    }
+
+    if (this.activeTool === "move") {
+      if (e.button !== 0) return;
+      this.beginMove(e);
+    }
+  }
+
+  private onPointerMove(e: ViewportPointerPayload): void {
+    if (this.isZoomDragging) {
+      if (Math.abs(e.clientX - this.zoomStartClientX) >= 3) {
+        this.zoomHasDragged = true;
+      }
+      const dx = e.clientX - this.zoomLastClientX;
+      this.zoomLastClientX = e.clientX;
+      if (this.zoomHasDragged && dx !== 0) {
+        this.hub.events.emit("viewport:zoom-at", {
+          factor: Math.exp(dx * 0.012),
+          px: this.zoomAnchor.x,
+          py: this.zoomAnchor.y,
+        });
+      }
+      return;
+    }
+
+    if (this.isResizingBrush) {
+      const deltaPx = e.clientX - this.resizeStartClientX;
+      const step = Math.round(deltaPx / 6);
+      this.setBrushSize(this.resizeStartSize + step);
+      this.hub.events.emit("tool:brush-resize-preview", {
+        x: this.resizeAnchor.x,
+        y: this.resizeAnchor.y,
+        size: this.brushSize,
+        shape: this.brushShape,
+      });
+      return;
+    }
+
+    if (this.activeTool === "eyedropper" && (e.buttons & 1 || e.buttons & 2)) {
+      this.pickColorAt(e.x, e.y, (e.buttons & 2) !== 0);
+      return;
+    }
+
+    if (this.isSelecting) {
+      this.continueSelection(e);
+      return;
+    }
+
+    if (this.isMoving) {
+      this.continueMove(e);
+      return;
+    }
+
+    if (!this.isDrawing) return;
+    this.continueStroke(e);
+  }
+
+  private onPointerUp(e: ViewportPointerPayload): void {
+    if (this.isZoomDragging) {
+      this.isZoomDragging = false;
+      if (!this.zoomHasDragged) {
+        this.hub.events.emit("viewport:zoom-at", {
+          factor: e.altKey ? 1 / 1.5 : 1.5,
+          px: this.zoomAnchor.x,
+          py: this.zoomAnchor.y,
+        });
+      }
+      return;
+    }
+
+    if (this.isResizingBrush) {
+      this.isResizingBrush = false;
+      this.hub.events.emit("tool:brush-resize-preview", null);
+      this.updateShiftLinePreview();
+      return;
+    }
+    if (this.isSelecting) {
+      this.finishSelection();
+      return;
+    }
+    if (this.isMoving) {
+      this.finishMove();
+      return;
+    }
+    if (this.isDrawing) {
+      this.finishStroke();
+    }
+  }
+
+  private pickColorAt(x: number, y: number, secondary: boolean): void {
+    const state = this.hub.doc.getState();
+    const sampled = sampleCompositePixel(
+      state.nodes,
+      state.width,
+      state.height,
+      x,
+      y
+    );
+    if (((sampled >>> 24) & 0xff) === 0) return;
+
+    const opaque = (sampled | 0xff000000) >>> 0;
+    if (secondary) {
+      this.hub.doc.setSecondaryColor(opaque);
+    } else {
+      this.hub.doc.setPrimaryColor(opaque);
+    }
+  }
+
+  private applyBucketFill(x: number, y: number, useSecondary: boolean): void {
+    const layer = this.hub.doc.getActiveLayer();
+    if (!layer || !layer.visible) return;
+
+    const state = this.hub.doc.getState();
+    const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
+
+    const beforeSnapshot = new Uint32Array(layer.pixels);
+    const dirtyRect = floodFill(
+      layer.pixels,
+      state.width,
+      state.height,
+      x,
+      y,
+      fillColor,
+      state.hasSelection,
+      state.selectionMask
+    );
+
+    if (!dirtyRect) return;
+
+    const before = this.extractRect(beforeSnapshot, state.width, dirtyRect);
+    const after = this.hub.doc.readPixelRect(layer.id, dirtyRect);
+    this.hub.history.pushExecuted(
+      createPixelEditCommand(this.hub.doc, "Bucket Fill", {
+        layerId: layer.id,
+        rect: dirtyRect,
+        before,
+        after,
+      })
+    );
+    this.hub.doc.markDirty(dirtyRect);
+  }
+
+  private beginStroke(e: ViewportPointerPayload): void {
+    const layer = this.hub.doc.getActiveLayer();
+    if (!layer || !layer.visible) return;
+
+    const state = this.hub.doc.getState();
+    const isEraser = this.activeTool === "eraser";
+    const color = isEraser
+      ? 0
+      : e.button === 2
+        ? state.secondaryColor
+        : state.primaryColor;
+
+    this.isDrawing = true;
+    this.clearShiftLinePreview();
+    this.strokeLayerId = layer.id;
+    this.strokeStartBuffer = new Uint32Array(layer.pixels);
+    this.strokeColor = color;
+    this.strokeOrigin = { x: e.x, y: e.y };
+    this.strokeLastPoint = { x: e.x, y: e.y };
+    this.strokeDirty = null;
+
+    if (
+      e.shiftKey &&
+      this.lastStrokeEnd &&
+      this.lastStrokeEnd.layerId === layer.id
+    ) {
+      const useSteps = e.metaKey || e.ctrlKey;
+      const linePts = useSteps
+        ? pixelStepLine(
+            this.lastStrokeEnd.point.x,
+            this.lastStrokeEnd.point.y,
+            e.x,
+            e.y
+          )
+        : bresenhamLine(
+            this.lastStrokeEnd.point.x,
+            this.lastStrokeEnd.point.y,
+            e.x,
+            e.y
+          );
+      this.strokeRawPath = linePts;
+      this.stampPoints(layer.pixels, linePts);
+      if (linePts.length > 0) {
+        this.strokeLastPoint = { ...linePts[linePts.length - 1] };
+      }
+    } else {
+      this.strokeRawPath = [{ x: e.x, y: e.y }];
+      this.stampBrushAt(layer.pixels, e.x, e.y);
+    }
+
+    this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+  }
+
+  private continueStroke(e: ViewportPointerPayload): void {
+    if (!this.strokeLayerId || !this.strokeStartBuffer) return;
+    const layer = this.hub.doc.findNode(this.strokeLayerId);
+    if (!layer || layer.kind !== "layer") return;
+
+    if (e.shiftKey) {
+      layer.pixels.set(this.strokeStartBuffer);
+      this.strokeDirty = null;
+      const useSteps = e.metaKey || e.ctrlKey;
+      const linePts = useSteps
+        ? pixelStepLine(this.strokeOrigin.x, this.strokeOrigin.y, e.x, e.y)
+        : (() => {
+            const snapped = snapLine15Deg(
+              this.strokeOrigin.x,
+              this.strokeOrigin.y,
+              e.x,
+              e.y
+            );
+            return bresenhamLine(
+              this.strokeOrigin.x,
+              this.strokeOrigin.y,
+              snapped.x,
+              snapped.y
+            );
+          })();
+      this.strokeRawPath = linePts;
+      this.stampPoints(layer.pixels, linePts);
+      this.strokeLastPoint =
+        linePts.length > 0 ? { ...linePts[linePts.length - 1] } : { x: e.x, y: e.y };
+      this.hub.doc.markDirty();
+      return;
+    }
+
+    if (e.x === this.strokeLastPoint.x && e.y === this.strokeLastPoint.y) {
+      return;
+    }
+
+    const segment = bresenhamLine(
+      this.strokeLastPoint.x,
+      this.strokeLastPoint.y,
+      e.x,
+      e.y
+    );
+
+    if (
+      this.activeTool === "pencil" &&
+      this.brushSize === 1 &&
+      this.pixelPerfect
+    ) {
+      for (let i = 1; i < segment.length; i++) {
+        this.strokeRawPath.push(segment[i]);
+      }
+      layer.pixels.set(this.strokeStartBuffer);
+      this.strokeDirty = null;
+      const filtered = filterPixelPerfect(this.strokeRawPath);
+      this.stampPoints(layer.pixels, filtered);
+      this.hub.doc.markDirty();
+    } else {
+      this.stampPoints(layer.pixels, segment);
+      this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+    }
+
+    this.strokeLastPoint = { x: e.x, y: e.y };
+  }
+
+  private finishStroke(): void {
+    if (!this.isDrawing || !this.strokeLayerId || !this.strokeStartBuffer) {
+      this.cancelStroke();
+      return;
+    }
+
+    const dirtyRect = this.getDirtyRect();
+    const layerId = this.strokeLayerId;
+    const state = this.hub.doc.getState();
+
+    if (dirtyRect) {
+      const before = this.extractRect(
+        this.strokeStartBuffer,
+        state.width,
+        dirtyRect
+      );
+      const after = this.hub.doc.readPixelRect(layerId, dirtyRect);
+      const label = this.activeTool === "eraser" ? "Eraser" : "Pencil";
+      this.hub.history.pushExecuted(
+        createPixelEditCommand(this.hub.doc, label, {
+          layerId,
+          rect: dirtyRect,
+          before,
+          after,
+        })
+      );
+    }
+
+    this.lastStrokeEnd = {
+      layerId,
+      point: { ...this.strokeLastPoint },
+    };
+
+    this.cancelStroke();
+    this.updateShiftLinePreview();
+  }
+
+  private clearShiftLinePreview(): void {
+    if (!this.hasPixelPreview) return;
+    this.hasPixelPreview = false;
+    this.hub.events.emit("tool:preview-pixels", null);
+  }
+
+  private updateShiftLinePreview(): void {
+    const isBrushTool =
+      this.activeTool === "pencil" || this.activeTool === "eraser";
+    if (
+      this.isDrawing ||
+      !this.isShiftDown ||
+      !this.lastCursor.inViewport ||
+      !isBrushTool ||
+      !this.lastStrokeEnd
+    ) {
+      this.clearShiftLinePreview();
+      return;
+    }
+
+    const layer = this.hub.doc.getActiveLayer();
+    if (!layer || !layer.visible || layer.id !== this.lastStrokeEnd.layerId) {
+      this.clearShiftLinePreview();
+      return;
+    }
+
+    const points = this.isStepSnapDown
+      ? pixelStepLine(
+          this.lastStrokeEnd.point.x,
+          this.lastStrokeEnd.point.y,
+          this.lastCursor.x,
+          this.lastCursor.y
+        )
+      : bresenhamLine(
+          this.lastStrokeEnd.point.x,
+          this.lastStrokeEnd.point.y,
+          this.lastCursor.x,
+          this.lastCursor.y
+        );
+
+    this.hasPixelPreview = true;
+    this.hub.events.emit("tool:preview-pixels", {
+      kind: this.activeTool === "eraser" ? "erase" : "draw",
+      color: this.hub.doc.getState().primaryColor,
+      size: this.brushSize,
+      shape: this.brushShape,
+      points,
+    });
+  }
+
+  private cancelStroke(): void {
+    this.isDrawing = false;
+    this.strokeLayerId = null;
+    this.strokeStartBuffer = null;
+    this.strokeRawPath = [];
+    this.strokeDirty = null;
+  }
+
+  private stampPoints(pixels: Uint32Array, points: Point[]): void {
+    for (let i = 0; i < points.length; i++) {
+      this.stampBrushAt(pixels, points[i].x, points[i].y);
+    }
+  }
+
+  private stampBrushAt(pixels: Uint32Array, cx: number, cy: number): void {
+    const state = this.hub.doc.getState();
+    const { width, height, hasSelection, selectionMask } = state;
+    const s = this.brushSize;
+    const half = Math.floor((s - 1) / 2);
+    const xBase = cx - half;
+    const yBase = cy - half;
+    const mask = getBrushMask(s, this.brushShape);
+
+    const x0 = Math.max(0, xBase);
+    const y0 = Math.max(0, yBase);
+    const x1 = Math.min(width - 1, xBase + s - 1);
+    const y1 = Math.min(height - 1, yBase + s - 1);
+
+    if (x0 > x1 || y0 > y1) return;
+
+    for (let y = y0; y <= y1; y++) {
+      const rowOffset = y * width;
+      const maskRow = (y - yBase) * s;
+      for (let x = x0; x <= x1; x++) {
+        if (mask[maskRow + (x - xBase)] === 0) continue;
+        const idx = rowOffset + x;
+        if (hasSelection && selectionMask[idx] === 0) continue;
+        pixels[idx] = this.strokeColor;
+        this.expandDirty(x, y);
+      }
+    }
+  }
+
+  private expandDirty(x: number, y: number): void {
+    if (!this.strokeDirty) {
+      this.strokeDirty = { minX: x, minY: y, maxX: x, maxY: y };
+    } else {
+      if (x < this.strokeDirty.minX) this.strokeDirty.minX = x;
+      if (x > this.strokeDirty.maxX) this.strokeDirty.maxX = x;
+      if (y < this.strokeDirty.minY) this.strokeDirty.minY = y;
+      if (y > this.strokeDirty.maxY) this.strokeDirty.maxY = y;
+    }
+  }
+
+  private getDirtyRect(): Rect | null {
+    if (!this.strokeDirty) return null;
+    return {
+      x: this.strokeDirty.minX,
+      y: this.strokeDirty.minY,
+      w: this.strokeDirty.maxX - this.strokeDirty.minX + 1,
+      h: this.strokeDirty.maxY - this.strokeDirty.minY + 1,
+    };
+  }
+
+  private extractRect(
+    source: Uint32Array,
+    docWidth: number,
+    rect: Rect
+  ): Uint32Array {
+    const out = new Uint32Array(rect.w * rect.h);
+    for (let y = 0; y < rect.h; y++) {
+      const srcOffset = (rect.y + y) * docWidth + rect.x;
+      const dstOffset = y * rect.w;
+      out.set(source.subarray(srcOffset, srcOffset + rect.w), dstOffset);
+    }
+    return out;
+  }
+
+  private deselect(): void {
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const afterMask = new Uint8Array(state.width * state.height);
+    this.hub.history.execute(
+      createSelectionCommand(this.hub.doc, "Deselect", beforeMask, afterMask)
+    );
+  }
+
+  private beginSelection(
+    e: ViewportPointerPayload,
+    kind: "marquee" | "lasso"
+  ): void {
+    this.isSelecting = true;
+    this.selectKind = kind;
+    this.selectModeEffective = e.shiftKey
+      ? "add"
+      : e.altKey
+        ? "subtract"
+        : this.selectionMode;
+    this.selectStart = { x: e.x, y: e.y };
+    this.selectEnd = { x: e.x, y: e.y };
+
+    if (kind === "marquee") {
+      this.hub.events.emit("selection:preview", {
+        kind: "rect",
+        rect: normalizeRect(e.x, e.y, e.x, e.y),
+      });
+    } else {
+      this.lassoPoints = [{ x: e.x, y: e.y }];
+      this.hub.events.emit("selection:preview", {
+        kind: "lasso",
+        points: this.lassoPoints,
+      });
+    }
+  }
+
+  private continueSelection(e: ViewportPointerPayload): void {
+    this.selectEnd = { x: e.x, y: e.y };
+    if (this.selectKind === "marquee") {
+      this.hub.events.emit("selection:preview", {
+        kind: "rect",
+        rect: normalizeRect(this.selectStart.x, this.selectStart.y, e.x, e.y),
+      });
+    } else {
+      const last = this.lassoPoints[this.lassoPoints.length - 1];
+      if (!last || last.x !== e.x || last.y !== e.y) {
+        this.lassoPoints.push({ x: e.x, y: e.y });
+        this.hub.events.emit("selection:preview", {
+          kind: "lasso",
+          points: this.lassoPoints,
+        });
+      }
+    }
+  }
+
+  private finishSelection(): void {
+    if (!this.isSelecting) return;
+    const state = this.hub.doc.getState();
+    const beforeMask = new Uint8Array(state.selectionMask);
+
+    let incomingMask: Uint8Array;
+    const isClickWithoutDrag =
+      this.selectStart.x === this.selectEnd.x &&
+      this.selectStart.y === this.selectEnd.y;
+
+    if (this.selectKind === "marquee") {
+      if (isClickWithoutDrag && this.selectModeEffective === "replace") {
+        this.cancelSelectionDrag();
+        this.deselect();
+        return;
+      }
+      const rect = normalizeRect(
+        this.selectStart.x,
+        this.selectStart.y,
+        this.selectEnd.x,
+        this.selectEnd.y
+      );
+      incomingMask = buildRectMask(state.width, state.height, rect);
+    } else {
+      if (this.lassoPoints.length < 3) {
+        this.cancelSelectionDrag();
+        if (this.selectModeEffective === "replace") {
+          this.deselect();
+        }
+        return;
+      }
+      incomingMask = buildLassoMask(state.width, state.height, this.lassoPoints);
+    }
+
+    const afterMask = combineSelectionMasks(
+      beforeMask,
+      incomingMask,
+      this.selectModeEffective
+    );
+    const label = this.selectKind === "marquee" ? "Marquee Select" : "Lasso Select";
+
+    this.cancelSelectionDrag();
+    this.hub.history.execute(
+      createSelectionCommand(this.hub.doc, label, beforeMask, afterMask)
+    );
+  }
+
+  private cancelSelectionDrag(): void {
+    this.isSelecting = false;
+    this.lassoPoints = [];
+    this.hub.events.emit("selection:preview", null);
+  }
+
+  private beginMove(e: ViewportPointerPayload): void {
+    const state = this.hub.doc.getState();
+    this.moveStart = { x: e.x, y: e.y };
+    this.moveDelta = { x: 0, y: 0 };
+
+    if (state.hasSelection) {
+      const layer = this.hub.doc.getActiveLayer();
+      if (!layer || !layer.visible) return;
+
+      const total = state.width * state.height;
+      const staticBase = new Uint32Array(total);
+      const floating = new Uint32Array(total);
+
+      for (let i = 0; i < total; i++) {
+        if (state.selectionMask[i] !== 0) {
+          floating[i] = layer.pixels[i];
+        } else {
+          staticBase[i] = layer.pixels[i];
+        }
+      }
+
+      this.isMoving = true;
+      this.moveMode = "selection";
+      this.moveLayers = [{ layer, before: new Uint32Array(layer.pixels) }];
+      this.moveStaticBase = staticBase;
+      this.moveFloating = floating;
+      this.moveMaskBefore = new Uint8Array(state.selectionMask);
+      return;
+    }
+
+    const activeNode = this.hub.doc.getActiveNode();
+    if (!activeNode) return;
+    const layers = collectLayersInNode(activeNode);
+    if (layers.length === 0) return;
+
+    this.isMoving = true;
+    this.moveMode = "node";
+    this.moveLayers = layers.map((layer) => ({
+      layer,
+      before: new Uint32Array(layer.pixels),
+    }));
+  }
+
+  private continueMove(e: ViewportPointerPayload): void {
+    const dx = e.x - this.moveStart.x;
+    const dy = e.y - this.moveStart.y;
+    if (dx === this.moveDelta.x && dy === this.moveDelta.y) return;
+    this.moveDelta = { x: dx, y: dy };
+
+    const state = this.hub.doc.getState();
+    const { width, height } = state;
+
+    if (
+      this.moveMode === "selection" &&
+      this.moveLayers.length === 1 &&
+      this.moveStaticBase &&
+      this.moveFloating &&
+      this.moveMaskBefore
+    ) {
+      const layer = this.moveLayers[0].layer;
+      layer.pixels.set(this.moveStaticBase);
+
+      for (let y = 0; y < height; y++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) continue;
+        const srcRow = y * width;
+        const dstRow = ny * width;
+        for (let x = 0; x < width; x++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= width) continue;
+          const px = this.moveFloating[srcRow + x];
+          if (px !== 0) {
+            layer.pixels[dstRow + nx] = px;
+          }
+        }
+      }
+
+      const shiftedMask = shiftMask(this.moveMaskBefore, width, height, dx, dy);
+      this.hub.doc.setSelectionMask(shiftedMask);
+      this.hub.doc.markDirty();
+      return;
+    }
+
+    for (const item of this.moveLayers) {
+      shiftPixels(item.before, item.layer.pixels, width, height, dx, dy);
+    }
+    this.hub.doc.markDirty();
+  }
+
+  private finishMove(): void {
+    if (!this.isMoving) return;
+
+    const state = this.hub.doc.getState();
+    const { width, height } = state;
+    const moved = this.moveDelta.x !== 0 || this.moveDelta.y !== 0;
+
+    if (moved && this.moveLayers.length > 0) {
+      const patches: LayerBufferPatch[] = [];
+      for (const item of this.moveLayers) {
+        const diffRect = this.computeDiffRect(
+          item.before,
+          item.layer.pixels,
+          width,
+          height
+        );
+        if (!diffRect) continue;
+        patches.push({
+          layerId: item.layer.id,
+          rect: diffRect,
+          before: this.extractRect(item.before, width, diffRect),
+          after: this.extractRect(item.layer.pixels, width, diffRect),
+        });
+      }
+
+      if (patches.length > 0 || this.moveMode === "selection") {
+        const label =
+          this.moveMode === "selection" ? "Move Selection" : "Move Layer";
+        const afterMask =
+          this.moveMode === "selection"
+            ? new Uint8Array(state.selectionMask)
+            : undefined;
+        this.hub.history.pushExecuted(
+          createMoveCommand(
+            this.hub.doc,
+            label,
+            patches,
+            this.moveMaskBefore ?? undefined,
+            afterMask
+          )
+        );
+      }
+    }
+
+    this.cancelMove();
+  }
+
+  private cancelMove(): void {
+    this.isMoving = false;
+    this.moveLayers = [];
+    this.moveStaticBase = null;
+    this.moveFloating = null;
+    this.moveMaskBefore = null;
+  }
+
+  private computeDiffRect(
+    before: Uint32Array,
+    after: Uint32Array,
+    width: number,
+    height: number
+  ): Rect | null {
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < height; y++) {
+      const rowOffset = y * width;
+      for (let x = 0; x < width; x++) {
+        const idx = rowOffset + x;
+        if (before[idx] !== after[idx]) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX === -1) return null;
+    return {
+      x: minX,
+      y: minY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1,
+    };
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "modules": {
+    "mod-gallery": true,
+    "mod-viewport": true,
+    "mod-rulers": true,
+    "mod-layers": true,
+    "mod-tools": true,
+    "mod-color": true,
+    "mod-history": true,
+    "mod-file": true
+  }
+}
