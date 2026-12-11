@@ -1,8 +1,10 @@
 import type {
+  BlendMode,
   DocumentNode,
   DocumentState,
   FolderNode,
   LayerNode,
+  MaskMode,
   RulerSettings,
   ViewportCamera,
 } from "../../core";
@@ -13,6 +15,8 @@ interface SerializedLayer {
   name: string;
   visible: boolean;
   opacity: number;
+  blendMode?: BlendMode;
+  maskMode?: MaskMode;
   parentId: string | null;
   pixelsBase64: string;
 }
@@ -23,6 +27,8 @@ interface SerializedFolder {
   name: string;
   visible: boolean;
   opacity: number;
+  blendMode?: BlendMode;
+  maskMode?: MaskMode;
   parentId: string | null;
   expanded: boolean;
   children: SerializedNode[];
@@ -185,6 +191,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
       name: node.name,
       visible: node.visible,
       opacity: node.opacity,
+      blendMode: node.blendMode,
+      maskMode: node.maskMode,
       parentId: node.parentId,
       pixelsBase64: uint32ToBase64(node.pixels),
     };
@@ -195,6 +203,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
     name: node.name,
     visible: node.visible,
     opacity: node.opacity,
+    blendMode: node.blendMode,
+    maskMode: node.maskMode,
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map(serializeNode),
@@ -213,6 +223,8 @@ function deserializeNode(
       name: node.name,
       visible: node.visible,
       opacity: node.opacity,
+      blendMode: node.blendMode ?? "normal",
+      maskMode: node.maskMode ?? "normal",
       parentId: node.parentId,
       pixels,
     };
@@ -225,6 +237,8 @@ function deserializeNode(
     name: node.name,
     visible: node.visible,
     opacity: node.opacity,
+    blendMode: node.blendMode ?? "pass-through",
+    maskMode: node.maskMode ?? "normal",
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map((c) => deserializeNode(c, expectedPixelLen)),

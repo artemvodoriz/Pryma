@@ -1,8 +1,10 @@
 import type {
+  BlendMode,
   Command,
   DocumentNode,
   DocumentStore,
   FolderNode,
+  MaskMode,
 } from "../../core";
 
 export function createAddNodeCommand(
@@ -83,6 +85,8 @@ export interface NodePropPatch {
   name?: string;
   visible?: boolean;
   opacity?: number;
+  blendMode?: BlendMode;
+  maskMode?: MaskMode;
 }
 
 export function createUpdateNodePropCommand(

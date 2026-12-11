@@ -1,12 +1,15 @@
+import { compositeNodeTree } from "./blendOps";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
   packRgba,
+  type BlendMode,
   type DocumentNode,
   type DocumentState,
   type DocumentTabInfo,
   type FolderNode,
   type LayerNode,
+  type MaskMode,
   type PackedColor,
   type Rect,
   type RulerSettings,
@@ -292,6 +295,8 @@ export class DocumentStore {
       name: label,
       visible: true,
       opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
       parentId,
       pixels: new Uint32Array(this.state.width * this.state.height),
     };
@@ -305,6 +310,8 @@ export class DocumentStore {
       name: label,
       visible: true,
       opacity: 100,
+      blendMode: "pass-through",
+      maskMode: "normal",
       parentId,
       children: [],
       expanded: true,
@@ -405,6 +412,8 @@ export class DocumentStore {
       name?: string;
       visible?: boolean;
       opacity?: number;
+      blendMode?: BlendMode;
+      maskMode?: MaskMode;
       expanded?: boolean;
     }
   ): void {
@@ -416,12 +425,23 @@ export class DocumentStore {
     if (patch.opacity !== undefined) {
       node.opacity = Math.max(0, Math.min(100, Math.round(patch.opacity)));
     }
+    if (patch.blendMode !== undefined) {
+      node.blendMode = patch.blendMode;
+    }
+    if (patch.maskMode !== undefined) {
+      node.maskMode = patch.maskMode;
+    }
     if (patch.expanded !== undefined && node.kind === "folder") {
       node.expanded = patch.expanded;
     }
 
     this.events.emit("layer:updated", { nodeId });
-    if (patch.visible !== undefined || patch.opacity !== undefined) {
+    if (
+      patch.visible !== undefined ||
+      patch.opacity !== undefined ||
+      patch.blendMode !== undefined ||
+      patch.maskMode !== undefined
+    ) {
       this.events.emit("document:dirty", {});
     }
   }
@@ -578,6 +598,8 @@ export class DocumentStore {
       name: `Layer ${this.layerCounter++}`,
       visible: true,
       opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
       parentId: null,
       pixels: new Uint32Array(width * height),
     };
@@ -702,68 +724,21 @@ export class DocumentStore {
     const { width, height, selectionMask } = this.state;
     const total = width * height;
     const out = new Uint32Array(total);
-    for (let idx = 0; idx < total; idx++) {
-      if (selectionMask[idx] === 0) continue;
-      out[idx] =
-        node.kind === "layer"
-          ? node.pixels[idx]
-          : this.sampleSubtreeAt(node.children, idx, node.opacity / 100);
-    }
-    return out;
-  }
-
-  private sampleSubtreeAt(
-    nodes: DocumentNode[],
-    idx: number,
-    parentOpacity: number
-  ): PackedColor {
-    let out = 0;
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      if (!n.visible || n.opacity <= 0) continue;
-      const effOpacity = parentOpacity * (n.opacity / 100);
-
-      let src: PackedColor;
-      if (n.kind === "layer") {
-        const raw = n.pixels[idx];
-        if (effOpacity >= 1) {
-          src = raw;
-        } else {
-          const a = Math.round(((raw >>> 24) & 0xff) * effOpacity);
-          src = (((a & 0xff) << 24) | (raw & 0x00ffffff)) >>> 0;
+    if (node.kind === "layer") {
+      for (let idx = 0; idx < total; idx++) {
+        if (selectionMask[idx] !== 0) {
+          out[idx] = node.pixels[idx];
         }
-      } else {
-        src = this.sampleSubtreeAt(n.children, idx, effOpacity);
       }
+      return out;
+    }
 
-      const sa = ((src >>> 24) & 0xff) / 255;
-      if (sa === 0) continue;
-      if (sa === 1 || out === 0) {
-        out = src;
-        continue;
+    const composited = new Uint32Array(total);
+    compositeNodeTree(node.children, composited, width, height, node.opacity / 100);
+    for (let idx = 0; idx < total; idx++) {
+      if (selectionMask[idx] !== 0) {
+        out[idx] = composited[idx];
       }
-
-      const da = ((out >>> 24) & 0xff) / 255;
-      const invSa = 1 - sa;
-      const outA = sa + da * invSa;
-      if (outA <= 0) {
-        out = 0;
-        continue;
-      }
-
-      const sr = src & 0xff;
-      const sg = (src >>> 8) & 0xff;
-      const sb = (src >>> 16) & 0xff;
-      const dr = out & 0xff;
-      const dg = (out >>> 8) & 0xff;
-      const db = (out >>> 16) & 0xff;
-
-      out = packRgba(
-        Math.round((sr * sa + dr * da * invSa) / outA),
-        Math.round((sg * sa + dg * da * invSa) / outA),
-        Math.round((sb * sa + db * da * invSa) / outA),
-        Math.round(outA * 255)
-      );
     }
     return out;
   }

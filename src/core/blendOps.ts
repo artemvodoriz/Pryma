@@ -1,0 +1,413 @@
+import {
+  packRgba,
+  type BlendMode,
+  type DocumentNode,
+  type MaskMode,
+  type PackedColor,
+} from "./types";
+
+export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
+  "pass-through": "Pass Through",
+  normal: "Normal",
+  multiply: "Multiply",
+  darken: "Darken",
+  "deep-shadow": "Deep Shadow",
+  screen: "Screen",
+  "linear-dodge": "Linear Dodge (Add)",
+  "surface-light": "Surface Light",
+  neon: "Neon",
+  overlay: "Overlay",
+  "soft-light": "Soft Light",
+  color: "Color",
+  difference: "Difference",
+  saturation: "Saturation",
+};
+
+export const MASK_MODE_LABELS: Record<MaskMode, string> = {
+  normal: "None",
+  clip: "Clipping Mask",
+  erase: "Erase",
+  "alpha-mask": "Alpha Mask",
+};
+
+/**
+ * Composites a node tree bottom-to-top into `out` (Uint32Array of size width * height),
+ * supporting Pass Through vs isolated folders, BlendModes, and MaskModes (Clip, Erase, Alpha Mask).
+ */
+export function compositeNodeTree(
+  nodes: DocumentNode[],
+  out: Uint32Array,
+  width: number,
+  height: number,
+  parentOpacity = 1
+): void {
+  const total = width * height;
+
+  let i = 0;
+  while (i < nodes.length) {
+    const base = nodes[i];
+
+    // Collect any consecutive mask/clip nodes directly above `base`
+    const maskNodes: DocumentNode[] = [];
+    let j = i + 1;
+    while (j < nodes.length && nodes[j].maskMode !== "normal") {
+      maskNodes.push(nodes[j]);
+      j++;
+    }
+
+    if (!base.visible || base.opacity <= 0) {
+      i = j;
+      continue;
+    }
+
+    const effOpacity = parentOpacity * (base.opacity / 100);
+
+    // If base itself is an unattached mask node at index 0, apply directly to `out`
+    if (base.maskMode === "erase" || base.maskMode === "alpha-mask") {
+      const maskBuf = new Uint32Array(total);
+      renderNodeRaw(base, maskBuf, width, height, effOpacity);
+      applyMaskBuffer(out, maskBuf, base.maskMode);
+      i = j;
+      continue;
+    }
+
+    if (maskNodes.length === 0) {
+      // Simple node without mask children above it
+      if (base.kind === "folder" && base.blendMode === "pass-through") {
+        compositeNodeTree(base.children, out, width, height, effOpacity);
+      } else if (base.kind === "folder") {
+        const folderBuf = new Uint32Array(total);
+        compositeNodeTree(base.children, folderBuf, width, height, 1);
+        blendBufferOnto(out, folderBuf, base.blendMode, effOpacity);
+      } else {
+        blendBufferOnto(out, base.pixels, base.blendMode, effOpacity);
+      }
+      i = j;
+      continue;
+    }
+
+    // Base has mask/clip children above it: render Base into isolated `baseBuf` first
+    const baseBuf = new Uint32Array(total);
+    renderNodeRaw(base, baseBuf, width, height, 1);
+
+    for (const child of maskNodes) {
+      if (!child.visible || child.opacity <= 0) continue;
+      const childOpacity = child.opacity / 100;
+      const childBuf = new Uint32Array(total);
+      renderNodeRaw(child, childBuf, width, height, childOpacity);
+
+      if (child.maskMode === "clip") {
+        blendClippedOnto(baseBuf, childBuf, child.blendMode);
+      } else if (child.maskMode === "erase" || child.maskMode === "alpha-mask") {
+        applyMaskBuffer(baseBuf, childBuf, child.maskMode);
+      }
+    }
+
+    blendBufferOnto(out, baseBuf, base.blendMode, effOpacity);
+    i = j;
+  }
+}
+
+function renderNodeRaw(
+  node: DocumentNode,
+  out: Uint32Array,
+  width: number,
+  height: number,
+  opacityScale: number
+): void {
+  if (node.kind === "layer") {
+    if (opacityScale >= 1) {
+      out.set(node.pixels);
+    } else {
+      for (let i = 0; i < out.length; i++) {
+        const px = node.pixels[i];
+        if (px === 0) continue;
+        const a = Math.round(((px >>> 24) & 0xff) * opacityScale);
+        out[i] = (((a & 0xff) << 24) | (px & 0x00ffffff)) >>> 0;
+      }
+    }
+    return;
+  }
+
+  compositeNodeTree(node.children, out, width, height, opacityScale);
+}
+
+function applyMaskBuffer(
+  dst: Uint32Array,
+  mask: Uint32Array,
+  mode: "erase" | "alpha-mask"
+): void {
+  for (let i = 0; i < dst.length; i++) {
+    const d = dst[i];
+    if (d === 0) continue;
+    const da = (d >>> 24) & 0xff;
+    const ma = ((mask[i] >>> 24) & 0xff) / 255;
+    const nextA =
+      mode === "erase"
+        ? Math.round(da * (1 - ma))
+        : Math.round(da * ma);
+    if (nextA <= 0) {
+      dst[i] = 0;
+    } else {
+      dst[i] = (((nextA & 0xff) << 24) | (d & 0x00ffffff)) >>> 0;
+    }
+  }
+}
+
+function blendClippedOnto(
+  base: Uint32Array,
+  src: Uint32Array,
+  mode: BlendMode
+): void {
+  for (let i = 0; i < base.length; i++) {
+    const d = base[i];
+    if (d === 0) continue;
+    const s = src[i];
+    if (s === 0) continue;
+
+    const da = ((d >>> 24) & 0xff) / 255;
+    const sa = (((s >>> 24) & 0xff) / 255) * da;
+    if (sa <= 0) continue;
+
+    const dr = d & 0xff;
+    const dg = (d >>> 8) & 0xff;
+    const db = (d >>> 16) & 0xff;
+    const sr = s & 0xff;
+    const sg = (s >>> 8) & 0xff;
+    const sb = (s >>> 16) & 0xff;
+
+    const [br, bg, bb] = blendRgb(dr, dg, db, sr, sg, sb, mode);
+    // Keep base silhouette alpha (`da`), blend color by clipped source alpha
+    const mix = Math.min(1, sa / Math.max(0.001, da));
+    const outR = Math.round(dr * (1 - mix) + br * mix);
+    const outG = Math.round(dg * (1 - mix) + bg * mix);
+    const outB = Math.round(db * (1 - mix) + bb * mix);
+    base[i] = packRgba(outR, outG, outB, Math.round(da * 255));
+  }
+}
+
+export function blendBufferOnto(
+  dst: Uint32Array,
+  src: Uint32Array,
+  mode: BlendMode,
+  opacityScale: number
+): void {
+  for (let i = 0; i < dst.length; i++) {
+    const s = src[i];
+    if (s === 0) continue;
+    const d = dst[i];
+    dst[i] = blendPackedPixel(d, s, mode, opacityScale);
+  }
+}
+
+export function blendPackedPixel(
+  dst: PackedColor,
+  src: PackedColor,
+  mode: BlendMode,
+  opacityScale = 1
+): PackedColor {
+  const rawSa = ((src >>> 24) & 0xff) / 255;
+  const sa = rawSa * opacityScale;
+  if (sa <= 0) return dst;
+
+  if (dst === 0) {
+    if (opacityScale >= 1) return src;
+    const a = Math.round(sa * 255);
+    return (((a & 0xff) << 24) | (src & 0x00ffffff)) >>> 0;
+  }
+
+  const sr = src & 0xff;
+  const sg = (src >>> 8) & 0xff;
+  const sb = (src >>> 16) & 0xff;
+  const dr = dst & 0xff;
+  const dg = (dst >>> 8) & 0xff;
+  const db = (dst >>> 16) & 0xff;
+  const da = ((dst >>> 24) & 0xff) / 255;
+
+  const [br, bg, bb] = blendRgb(dr, dg, db, sr, sg, sb, mode);
+
+  // Porter-Duff source-over with blended RGB
+  const invSa = 1 - sa;
+  const outA = sa + da * invSa;
+  if (outA <= 0) return 0;
+
+  // When backdrop has alpha, blend between pure source (where backdrop is empty) and blended color
+  const mixR = (1 - da) * sr + da * br;
+  const mixG = (1 - da) * sg + da * bg;
+  const mixB = (1 - da) * sb + da * bb;
+
+  const outR = Math.round((mixR * sa + dr * da * invSa) / outA);
+  const outG = Math.round((mixG * sa + dg * da * invSa) / outA);
+  const outB = Math.round((mixB * sa + db * da * invSa) / outA);
+  return packRgba(outR, outG, outB, Math.round(outA * 255));
+}
+
+function blendRgb(
+  dr: number,
+  dg: number,
+  db: number,
+  sr: number,
+  sg: number,
+  sb: number,
+  mode: BlendMode
+): [number, number, number] {
+  switch (mode) {
+    case "normal":
+    case "pass-through":
+      return [sr, sg, sb];
+
+    case "multiply":
+      return [
+        Math.round((dr * sr) / 255),
+        Math.round((dg * sg) / 255),
+        Math.round((db * sb) / 255),
+      ];
+
+    case "darken":
+      return [Math.min(dr, sr), Math.min(dg, sg), Math.min(db, sb)];
+
+    case "deep-shadow": {
+      // Shift shadows toward source color while preserving dark pixel outlines
+      const lum = (0.299 * dr + 0.587 * dg + 0.114 * db) / 255;
+      const shadowFactor = 0.25 + 0.75 * lum;
+      return [
+        clamp255(dr * (sr / 255) * shadowFactor + sr * 0.08 * lum),
+        clamp255(dg * (sg / 255) * shadowFactor + sg * 0.08 * lum),
+        clamp255(db * (sb / 255) * shadowFactor + sb * 0.08 * lum),
+      ];
+    }
+
+    case "screen":
+      return [
+        Math.round(255 - ((255 - dr) * (255 - sr)) / 255),
+        Math.round(255 - ((255 - dg) * (255 - sg)) / 255),
+        Math.round(255 - ((255 - db) * (255 - sb)) / 255),
+      ];
+
+    case "linear-dodge":
+      return [
+        Math.min(255, dr + sr),
+        Math.min(255, dg + sg),
+        Math.min(255, db + sb),
+      ];
+
+    case "surface-light": {
+      // Realistic 2D surface lighting: lifts brightness & tints lit pixels while keeping dark outlines intact
+      const baseLum = (0.299 * dr + 0.587 * dg + 0.114 * db) / 255;
+      const outlineGuard = Math.min(1, baseLum * 2.2);
+      return [
+        clamp255(dr + sr * (0.35 + 0.65 * baseLum) * outlineGuard),
+        clamp255(dg + sg * (0.35 + 0.65 * baseLum) * outlineGuard),
+        clamp255(db + sb * (0.35 + 0.65 * baseLum) * outlineGuard),
+      ];
+    }
+
+    case "neon": {
+      // Shader-like additive bloom with a hot core at high light values
+      const sLum = (0.299 * sr + 0.587 * sg + 0.114 * sb) / 255;
+      const hotCore = Math.max(0, sLum - 0.55) * 90;
+      return [
+        clamp255(dr + sr * 1.15 + hotCore),
+        clamp255(dg + sg * 1.15 + hotCore),
+        clamp255(db + sb * 1.15 + hotCore),
+      ];
+    }
+
+    case "overlay":
+      return [
+        overlayChannel(dr, sr),
+        overlayChannel(dg, sg),
+        overlayChannel(db, sb),
+      ];
+
+    case "soft-light":
+      return [
+        softLightChannel(dr, sr),
+        softLightChannel(dg, sg),
+        softLightChannel(db, sb),
+      ];
+
+    case "color":
+      return applyHslColor(dr, dg, db, sr, sg, sb, false);
+
+    case "difference":
+      return [Math.abs(dr - sr), Math.abs(dg - sg), Math.abs(db - sb)];
+
+    case "saturation":
+      return applyHslColor(dr, dg, db, sr, sg, sb, true);
+  }
+}
+
+function clamp255(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function overlayChannel(d: number, s: number): number {
+  return d < 128
+    ? Math.round((2 * d * s) / 255)
+    : Math.round(255 - (2 * (255 - d) * (255 - s)) / 255);
+}
+
+function softLightChannel(d: number, s: number): number {
+  const dn = d / 255;
+  const sn = s / 255;
+  const res =
+    sn <= 0.5
+      ? dn - (1 - 2 * sn) * dn * (1 - dn)
+      : dn + (2 * sn - 1) * ((dn <= 0.25 ? ((16 * dn - 12) * dn + 4) * dn : Math.sqrt(dn)) - dn);
+  return clamp255(res * 255);
+}
+
+function applyHslColor(
+  dr: number,
+  dg: number,
+  db: number,
+  sr: number,
+  sg: number,
+  sb: number,
+  saturationOnly: boolean
+): [number, number, number] {
+  const [dh, , dl] = rgbToHsl(dr, dg, db);
+  const [sh, ss] = rgbToHsl(sr, sg, sb);
+  return hslToRgb(saturationOnly ? dh : sh, ss, dl);
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  if (s === 0) {
+    const v = clamp255(l * 255);
+    return [v, v, v];
+  }
+  const hue2rgb = (p: number, q: number, t: number): number => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [
+    clamp255(hue2rgb(p, q, h + 1 / 3) * 255),
+    clamp255(hue2rgb(p, q, h) * 255),
+    clamp255(hue2rgb(p, q, h - 1 / 3) * 255),
+  ];
+}

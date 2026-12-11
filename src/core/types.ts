@@ -22,12 +22,32 @@ export type ToolId =
   | "zoom"
   | "hand";
 
+export type BlendMode =
+  | "pass-through"
+  | "normal"
+  | "multiply"
+  | "darken"
+  | "deep-shadow"
+  | "screen"
+  | "linear-dodge"
+  | "surface-light"
+  | "neon"
+  | "overlay"
+  | "soft-light"
+  | "color"
+  | "difference"
+  | "saturation";
+
+export type MaskMode = "normal" | "clip" | "erase" | "alpha-mask";
+
 export interface BaseNode {
   id: string;
   name: string;
   visible: boolean;
   /** Opacity in range 0..100 */
   opacity: number;
+  blendMode: BlendMode;
+  maskMode: MaskMode;
   parentId: string | null;
 }
 

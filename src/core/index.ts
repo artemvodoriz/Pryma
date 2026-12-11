@@ -1,5 +1,12 @@
 export { AppShell } from "./AppShell";
 export {
+  BLEND_MODE_LABELS,
+  blendBufferOnto,
+  blendPackedPixel,
+  compositeNodeTree,
+  MASK_MODE_LABELS,
+} from "./blendOps";
+export {
   CommandManager,
   createPixelEditCommand,
   type HistorySnapshot,
@@ -19,6 +26,7 @@ export {
   packRgba,
   unpackRgba,
   type BaseNode,
+  type BlendMode,
   type BrushResizePreview,
   type BrushShape,
   type Command,
@@ -32,6 +40,7 @@ export {
   type HistoryEntry,
   type LayerNode,
   type LayoutSlots,
+  type MaskMode,
   type PackedColor,
   type PixelGridMode,
   type PixelPatch,
