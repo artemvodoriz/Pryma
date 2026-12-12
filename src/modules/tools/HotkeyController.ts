@@ -5,6 +5,7 @@ const SPRING_HOLD_MS = 250;
 const KEY_TO_TOOL: Record<string, ToolId> = {
   KeyB: "pencil",
   KeyE: "eraser",
+  KeyA: "airbrush",
   KeyG: "bucket",
   KeyI: "eyedropper",
   KeyV: "move",
@@ -103,7 +104,12 @@ export class HotkeyController {
       !e.metaKey
     ) {
       const current = this.callbacks.getActiveTool();
-      if (current === "pencil" || current === "eraser" || current === "bucket") {
+      if (
+        current === "pencil" ||
+        current === "eraser" ||
+        current === "airbrush" ||
+        current === "bucket"
+      ) {
         e.preventDefault();
         this.altEyedropperActive = true;
         this.previousTool = current;

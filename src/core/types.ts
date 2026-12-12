@@ -14,6 +14,7 @@ export interface Rect {
 export type ToolId =
   | "pencil"
   | "eraser"
+  | "airbrush"
   | "bucket"
   | "eyedropper"
   | "move"
@@ -187,6 +188,15 @@ export interface Command {
 
 export type BrushShape = "circle" | "square";
 
+export type AirbrushShape = "circle" | "oval" | "square" | "line";
+
+export interface AirbrushParams {
+  shape: AirbrushShape;
+  softness: number;
+  angle: number;
+  opacity: number;
+}
+
 export type PixelGridMode = "auto" | "on" | "off";
 
 export interface ViewportPointerPayload {
@@ -282,6 +292,7 @@ export interface CoreEventMap {
   "tool:changed": { toolId: ToolId; temporary: boolean };
   "tool:brush-size": { size: number };
   "tool:brush-shape": { shape: BrushShape };
+  "tool:airbrush-params": AirbrushParams;
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
   "history:changed": {
@@ -413,5 +424,83 @@ export function getBrushMask(size: number, shape: BrushShape): Uint8Array {
   }
 
   brushMaskCache.set(key, mask);
+  return mask;
+}
+
+const airbrushMaskCache = new Map<string, Uint8Array>();
+
+/**
+ * Returns a cached alpha mask (0..255, size * size) for the Airbrush tool
+ * supporting circle, tilted oval, tilted square, and tilted flat line shapes.
+ */
+export function getAirbrushMask(
+  size: number,
+  shape: AirbrushShape,
+  softness: number,
+  angleDeg: number
+): Uint8Array {
+  const s = Math.max(1, Math.round(size));
+  const soft = Math.max(0, Math.min(100, Math.round(softness)));
+  const ang = Math.round(angleDeg);
+  const key = `${shape}:${s}:${soft}:${ang}`;
+  const cached = airbrushMaskCache.get(key);
+  if (cached) return cached;
+
+  if (airbrushMaskCache.size > 128) {
+    airbrushMaskCache.clear();
+  }
+
+  const mask = new Uint8Array(s * s);
+  if (s === 1) {
+    mask[0] = 255;
+    airbrushMaskCache.set(key, mask);
+    return mask;
+  }
+
+  const center = (s - 1) / 2;
+  const radius = Math.max(0.5, (s - 0.1) / 2);
+  const rad = (ang * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const softFrac = soft / 100;
+  const hardEdge = 1 - softFrac;
+
+  for (let y = 0; y < s; y++) {
+    const dy = y - center;
+    const rowOffset = y * s;
+    for (let x = 0; x < s; x++) {
+      const dx = x - center;
+      const lx = dx * cos + dy * sin;
+      const ly = -dx * sin + dy * cos;
+
+      let distNorm: number;
+      if (shape === "circle") {
+        distNorm = Math.hypot(dx, dy) / radius;
+      } else if (shape === "oval") {
+        const ry = Math.max(0.6, radius * 0.45);
+        distNorm = Math.hypot(lx / radius, ly / ry);
+      } else if (shape === "square") {
+        distNorm = Math.max(Math.abs(lx), Math.abs(ly)) / radius;
+      } else {
+        const lineHalfThick = Math.max(0.65, s * 0.08);
+        distNorm = Math.max(
+          Math.abs(lx) / radius,
+          Math.abs(ly) / lineHalfThick
+        );
+      }
+
+      if (distNorm >= 1) continue;
+
+      if (softFrac <= 0 || distNorm <= hardEdge) {
+        mask[rowOffset + x] = 255;
+      } else {
+        const t = (distNorm - hardEdge) / softFrac;
+        const smooth = 1 - t * t * (3 - 2 * t);
+        mask[rowOffset + x] = Math.max(0, Math.min(255, Math.round(smooth * 255)));
+      }
+    }
+  }
+
+  airbrushMaskCache.set(key, mask);
   return mask;
 }

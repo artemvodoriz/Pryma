@@ -14,11 +14,12 @@ import {
 } from "../../core";
 import {
   buildRotSpriteBuffer,
+  sampleBicubic,
   sampleRotSpriteMode,
   type RotSpriteBuffer,
 } from "./rotSprite";
 
-type TransformSamplingMode = "rotsprite" | "nearest";
+type TransformSamplingMode = "rotsprite" | "nearest" | "bicubic";
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -279,6 +280,11 @@ export class TransformModule implements PrymaModule {
         mode: "nearest",
         label: "Nearest",
         title: "Nearest-neighbor sampling",
+      },
+      {
+        mode: "bicubic",
+        label: "Bicubic",
+        title: "Bicubic Mitchell-Netravali smooth sampling for soft brushes",
       },
     ];
     for (const def of methods) {
@@ -983,7 +989,11 @@ export class TransformModule implements PrymaModule {
       normalizedAngle === 270;
     const isOrthoNoSkew =
       tr.skewXDeg === 0 && tr.skewYDeg === 0 && isOrthoAngle;
+    const isPureMoveOrOrtho1x =
+      isOrthoNoSkew && tr.width === tr.srcW && tr.height === tr.srcH;
     const tryRotSprite = this.samplingMode === "rotsprite" && !isOrthoNoSkew;
+    const tryBicubic =
+      this.samplingMode === "bicubic" && !isPureMoveOrOrtho1x;
 
     const l0 = this.worldToLocal(tr, 0, 0);
     const lx1 = this.worldToLocal(tr, 1, 0);
@@ -1031,6 +1041,9 @@ export class TransformModule implements PrymaModule {
               stepYx,
               stepYy
             );
+          } else if (tryBicubic) {
+            if (fx < -1.5 || fy < -1.5 || fx > sampleW + 1.5 || fy > sampleH + 1.5) continue;
+            src = sampleBicubic(samplePixels, sampleW, sampleH, fx, fy);
           } else {
             const sx = Math.floor(fx);
             const sy = Math.floor(fy);

@@ -21,6 +21,7 @@ export {
 } from "./ModuleRegistry";
 export {
   DEFAULT_GUIDE_COLOR,
+  getAirbrushMask,
   getBrushMask,
   GUIDE_COLORS,
   hexToPacked,
@@ -28,6 +29,8 @@ export {
   packRgba,
   UI_COLORS,
   unpackRgba,
+  type AirbrushParams,
+  type AirbrushShape,
   type BaseNode,
   type BlendMode,
   type BrushResizePreview,

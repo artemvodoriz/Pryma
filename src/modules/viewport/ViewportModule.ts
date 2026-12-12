@@ -1,8 +1,10 @@
 import {
   DEFAULT_GUIDE_COLOR,
+  getAirbrushMask,
   getBrushMask,
   packedToHex,
   unpackRgba,
+  type AirbrushParams,
   type BrushResizePreview,
   type BrushShape,
   type GuideLine,
@@ -33,6 +35,9 @@ const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   ),
   eraser: buildToolCursor(
     '<path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3"/><path d="M18 13.3l-6.3 -6.3"/>'
+  ),
+  airbrush: buildToolCursor(
+    '<g transform="translate(24, 0) scale(-1, 1)"><path d="M4 10h8v10a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-10z"/><path d="M6 10v-2a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v2"/><path d="M15 7h.01"/><path d="M18 9h.01"/><path d="M18 5h.01"/><path d="M21 11h.01"/><path d="M21 7h.01"/><path d="M21 3h.01"/></g>'
   ),
   bucket: buildToolCursor(
     '<path d="M5 16l1.465 1.638a2 2 0 1 1 -3.015 .099l1.55 -1.737"/><path d="M13.737 9.737c2.299 -2.3 3.23 -5.095 2.081 -6.245c-1.15 -1.15 -3.945 -.217 -6.244 2.082c-2.3 2.299 -3.231 5.095 -2.082 6.244c1.15 1.15 3.946 .218 6.245 -2.081"/><path d="M7.492 11.818c.362 .362 .768 .676 1.208 .934l6.895 4.047c1.078 .557 2.255 -.075 3.692 -1.512c1.437 -1.437 2.07 -2.614 1.512 -3.692c-.372 -.718 -1.72 -3.017 -4.047 -6.895a6.015 6.015 0 0 0 -.934 -1.208"/>'
@@ -91,6 +96,14 @@ export class ViewportModule implements PrymaModule {
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
+  private airbrushParams: AirbrushParams = {
+    shape: "circle",
+    softness: 80,
+    angle: 0,
+    opacity: 35,
+  };
+  private readonly airbrushPreviewCanvas = document.createElement("canvas");
+  private readonly airbrushPreviewCtx = this.airbrushPreviewCanvas.getContext("2d")!;
   private isPanning = false;
   private isSpaceDown = false;
   private panStartX = 0;
@@ -391,6 +404,10 @@ export class ViewportModule implements PrymaModule {
         this.brushShape = shape;
         this.scheduleRender();
       }),
+      this.hub.events.on("tool:airbrush-params", (params) => {
+        this.airbrushParams = params;
+        this.scheduleRender();
+      }),
       this.hub.events.on("tool:brush-resize-preview", (preview) => {
         this.resizePreview = preview;
         this.scheduleRender();
@@ -680,6 +697,7 @@ export class ViewportModule implements PrymaModule {
     const isDrawOrFill =
       this.activeTool === "pencil" ||
       this.activeTool === "eraser" ||
+      this.activeTool === "airbrush" ||
       this.activeTool === "bucket";
     if (!isDrawOrFill) return false;
     const layers = this.hub.doc.getSelectedLayers();
@@ -862,18 +880,31 @@ export class ViewportModule implements PrymaModule {
     if (this.transformOverlay) {
       this.renderTransformBox(ctx, drawX, drawY, this.transformOverlay);
     } else if (this.resizePreview) {
-      this.renderBrushOutline(
-        ctx,
-        drawX,
-        drawY,
-        this.resizePreview.x,
-        this.resizePreview.y,
-        this.resizePreview.size,
-        this.resizePreview.shape,
-        `${this.resizePreview.size}px`,
-        this.activeTool === "eraser" ? "erase" : "color",
-        state.primaryColor
-      );
+      if (this.activeTool === "airbrush") {
+        this.renderAirbrushPreview(
+          ctx,
+          drawX,
+          drawY,
+          this.resizePreview.x,
+          this.resizePreview.y,
+          this.resizePreview.size,
+          state.primaryColor,
+          `${this.resizePreview.size}px`
+        );
+      } else {
+        this.renderBrushOutline(
+          ctx,
+          drawX,
+          drawY,
+          this.resizePreview.x,
+          this.resizePreview.y,
+          this.resizePreview.size,
+          this.resizePreview.shape,
+          `${this.resizePreview.size}px`,
+          this.activeTool === "eraser" ? "erase" : "color",
+          state.primaryColor
+        );
+      }
     } else if (
       !this.isPanning &&
       !this.isSpaceDown &&
@@ -889,31 +920,45 @@ export class ViewportModule implements PrymaModule {
       !this.isFolderBlockedForTool()
     ) {
       const showBrush =
-        this.activeTool === "pencil" || this.activeTool === "eraser";
+        this.activeTool === "pencil" ||
+        this.activeTool === "eraser" ||
+        this.activeTool === "airbrush";
       if (
         (showBrush && this.cursorInViewport) ||
         (!showBrush && this.showActivePixelIndicator && this.cursorInside)
       ) {
-        const size = showBrush ? this.brushSize : 1;
-        const shape = showBrush ? this.brushShape : "square";
-        const previewMode =
-          this.activeTool === "pencil"
-            ? "color"
-            : this.activeTool === "eraser"
-              ? "erase"
-              : "outline";
-        this.renderBrushOutline(
-          ctx,
-          drawX,
-          drawY,
-          this.cursorPx,
-          this.cursorPy,
-          size,
-          shape,
-          undefined,
-          previewMode,
-          state.primaryColor
-        );
+        if (this.activeTool === "airbrush") {
+          this.renderAirbrushPreview(
+            ctx,
+            drawX,
+            drawY,
+            this.cursorPx,
+            this.cursorPy,
+            this.brushSize,
+            state.primaryColor
+          );
+        } else {
+          const size = showBrush ? this.brushSize : 1;
+          const shape = showBrush ? this.brushShape : "square";
+          const previewMode =
+            this.activeTool === "pencil"
+              ? "color"
+              : this.activeTool === "eraser"
+                ? "erase"
+                : "outline";
+          this.renderBrushOutline(
+            ctx,
+            drawX,
+            drawY,
+            this.cursorPx,
+            this.cursorPy,
+            size,
+            shape,
+            undefined,
+            previewMode,
+            state.primaryColor
+          );
+        }
       }
     }
 
@@ -1179,22 +1224,94 @@ export class ViewportModule implements PrymaModule {
     }
 
     if (label) {
-      const labelX = Math.round(drawX + (xBase + s) * z) + 8;
-      const labelY = Math.round(drawY + (yBase + s * 0.5) * z);
-      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
-      const metrics = ctx.measureText(label);
-      const padX = 5;
-      const boxW = metrics.width + padX * 2;
-      const boxH = 18;
-      ctx.fillStyle = "rgba(22, 22, 26, 0.9)";
-      ctx.fillRect(labelX, labelY - boxH / 2, boxW, boxH);
-      ctx.strokeStyle = "#4f8ff7";
-      ctx.strokeRect(labelX + 0.5, labelY - boxH / 2 + 0.5, boxW - 1, boxH - 1);
-      ctx.fillStyle = "#ffffff";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, labelX + padX, labelY);
+      this.drawBrushLabel(ctx, drawX, drawY, xBase, yBase, s, label);
     }
 
+    ctx.restore();
+  }
+
+  private drawBrushLabel(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    xBase: number,
+    yBase: number,
+    s: number,
+    label: string
+  ): void {
+    const z = this.zoom;
+    const labelX = Math.round(drawX + (xBase + s) * z) + 8;
+    const labelY = Math.round(drawY + (yBase + s * 0.5) * z);
+    ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+    const metrics = ctx.measureText(label);
+    const padX = 5;
+    const boxW = metrics.width + padX * 2;
+    const boxH = 18;
+    ctx.fillStyle = "rgba(22, 22, 26, 0.9)";
+    ctx.fillRect(labelX, labelY - boxH / 2, boxW, boxH);
+    ctx.strokeStyle = "#4f8ff7";
+    ctx.strokeRect(labelX + 0.5, labelY - boxH / 2 + 0.5, boxW - 1, boxH - 1);
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, labelX + padX, labelY);
+  }
+
+  private renderAirbrushPreview(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    cx: number,
+    cy: number,
+    size: number,
+    primaryColor: number,
+    label?: string
+  ): void {
+    const s = Math.max(1, Math.round(size));
+    const half = Math.floor((s - 1) / 2);
+    const xBase = cx - half;
+    const yBase = cy - half;
+    const z = this.zoom;
+
+    const { shape, softness, angle, opacity } = this.airbrushParams;
+    const mask = getAirbrushMask(s, shape, softness, angle);
+    const [r, g, b] = unpackRgba(primaryColor);
+    const opacityScale = opacity / 100;
+
+    if (this.airbrushPreviewCanvas.width !== s || this.airbrushPreviewCanvas.height !== s) {
+      this.airbrushPreviewCanvas.width = s;
+      this.airbrushPreviewCanvas.height = s;
+    }
+
+    const img = this.airbrushPreviewCtx.createImageData(s, s);
+    const data = img.data;
+    for (let i = 0; i < s * s; i++) {
+      const m = mask[i];
+      if (m === 0) continue;
+      const off = i * 4;
+      data[off] = r;
+      data[off + 1] = g;
+      data[off + 2] = b;
+      data[off + 3] = Math.round(m * opacityScale);
+    }
+    this.airbrushPreviewCtx.putImageData(img, 0, 0);
+
+    const px0 = Math.round(drawX + xBase * z);
+    const py0 = Math.round(drawY + yBase * z);
+    const px1 = Math.round(drawX + (xBase + s) * z);
+    const py1 = Math.round(drawY + (yBase + s) * z);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      this.airbrushPreviewCanvas,
+      px0,
+      py0,
+      Math.max(1, px1 - px0),
+      Math.max(1, py1 - py0)
+    );
+    if (label) {
+      this.drawBrushLabel(ctx, drawX, drawY, xBase, yBase, s, label);
+    }
     ctx.restore();
   }
 

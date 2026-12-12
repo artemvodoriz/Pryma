@@ -11,6 +11,7 @@ import {
 const TOOL_LABELS: Record<ToolId, string> = {
   pencil: "Pencil (B)",
   eraser: "Eraser (E)",
+  airbrush: "Airbrush (A)",
   bucket: "Bucket (G)",
   eyedropper: "Eyedropper (I)",
   move: "Move (V)",

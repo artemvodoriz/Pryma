@@ -1,7 +1,9 @@
 import {
+  getAirbrushMask,
   getBrushMask,
   packRgba,
   unpackRgba,
+  type AirbrushShape,
   type BrushShape,
   type LayerNode,
   type PackedColor,
@@ -45,6 +47,7 @@ interface ToolButtonDef {
 const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "pencil", badge: "B", title: "Pencil (B)" },
   { id: "eraser", badge: "E", title: "Eraser (E)" },
+  { id: "airbrush", badge: "A", title: "Airbrush (A)" },
   { id: "bucket", badge: "G", title: "Bucket Fill (G)" },
   { id: "eyedropper", badge: "I", title: "Eyedropper (I / Alt)" },
   { id: "move", badge: "V", title: "Move (V)" },
@@ -69,8 +72,15 @@ export class ToolsModule implements PrymaModule {
   private primaryTool: ToolId = "pencil";
   private pencilSize = 1;
   private eraserSize = 1;
+  private airbrushSize = 16;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
+  private airbrushShape: AirbrushShape = "circle";
+  private airbrushSoftness = 80;
+  private airbrushAngle = 0;
+  private airbrushOpacity = 35;
+  private airbrushBuildUp = false;
+  private airbrushTimer: number | null = null;
   private pixelPerfect = true;
   private selectionMode: SelectionMode = "replace";
 
@@ -80,9 +90,18 @@ export class ToolsModule implements PrymaModule {
   private sizeInput!: HTMLInputElement;
   private shapeGroup!: HTMLElement;
   private readonly shapeButtons = new Map<BrushShape, HTMLButtonElement>();
+  private airShapeGroup!: HTMLElement;
+  private readonly airShapeButtons = new Map<AirbrushShape, HTMLButtonElement>();
+  private angleGroup!: HTMLElement;
+  private angleInput!: HTMLInputElement;
+  private softnessGroup!: HTMLElement;
+  private softnessInput!: HTMLInputElement;
+  private softnessLabelVal!: HTMLElement;
   private opacityGroup!: HTMLElement;
   private opacityInput!: HTMLInputElement;
   private opacityLabelVal!: HTMLElement;
+  private buildUpLabel!: HTMLLabelElement;
+  private buildUpCheckbox!: HTMLInputElement;
   private ppLabel!: HTMLLabelElement;
   private ppCheckbox!: HTMLInputElement;
   private selModeGroup!: HTMLElement;
@@ -168,7 +187,9 @@ export class ToolsModule implements PrymaModule {
       setActiveTool: (toolId, temporary) => this.setTool(toolId, temporary),
       stepBrushSize: (delta) => {
         const target =
-          this.activeTool === "eraser" || this.activeTool === "pencil"
+          this.activeTool === "eraser" ||
+          this.activeTool === "pencil" ||
+          this.activeTool === "airbrush"
             ? this.activeTool
             : this.primaryTool;
         this.setBrushSize(this.getBrushSizeForTool(target) + delta);
@@ -178,9 +199,11 @@ export class ToolsModule implements PrymaModule {
     this.bindEvents();
     this.setTool("pencil", false);
     this.hub.events.emit("tool:brush-size", { size: this.brushSize });
+    this.emitAirbrushParams();
   }
 
   dispose(): void {
+    this.stopAirbrushTimer();
     this.closeBrushContextMenu();
     this.hotkeys.dispose();
     for (const unsub of this.unsubscribers) {
@@ -255,6 +278,61 @@ export class ToolsModule implements PrymaModule {
     }
     this.syncBrushShapeButtons();
 
+    this.airShapeGroup = document.createElement("div");
+    this.airShapeGroup.className = "pryma-option-group";
+    const airShapes: Array<{ shape: AirbrushShape; label: string; title: string }> = [
+      { shape: "circle", label: "●", title: "Round airbrush" },
+      { shape: "oval", label: "⬭", title: "Tilted oval airbrush" },
+      { shape: "square", label: "■", title: "Tilted square airbrush" },
+      { shape: "line", label: "╱", title: "Tilted flat line airbrush" },
+    ];
+    for (const def of airShapes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => this.setAirbrushShape(def.shape));
+      this.airShapeButtons.set(def.shape, btn);
+      this.airShapeGroup.appendChild(btn);
+    }
+    this.syncAirbrushShapeButtons();
+
+    this.angleGroup = document.createElement("label");
+    this.angleGroup.className = "pryma-option-group";
+    this.angleGroup.textContent = "Angle:";
+    this.angleInput = document.createElement("input");
+    this.angleInput.type = "number";
+    this.angleInput.min = "0";
+    this.angleInput.max = "180";
+    this.angleInput.value = String(this.airbrushAngle);
+    this.angleInput.className = "pryma-option-input";
+    this.angleInput.title = "Airbrush tilt angle (0–180°)";
+    this.angleInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.angleInput.value, 10);
+      this.setAirbrushAngle(Number.isNaN(parsed) ? 0 : parsed);
+    });
+    this.angleGroup.appendChild(this.angleInput);
+
+    this.softnessGroup = document.createElement("label");
+    this.softnessGroup.className = "pryma-option-group";
+    this.softnessGroup.textContent = "Soft:";
+    this.softnessInput = document.createElement("input");
+    this.softnessInput.type = "range";
+    this.softnessInput.min = "0";
+    this.softnessInput.max = "100";
+    this.softnessInput.value = String(this.airbrushSoftness);
+    this.softnessInput.className = "pryma-option-range";
+    this.softnessInput.title = "Airbrush edge softness (0–100%)";
+    this.softnessLabelVal = document.createElement("span");
+    this.softnessLabelVal.className = "pryma-option-val";
+    this.softnessLabelVal.textContent = `${this.airbrushSoftness}%`;
+    this.softnessInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(this.softnessInput.value, 10);
+      this.setAirbrushSoftness(Number.isNaN(parsed) ? 80 : parsed);
+    });
+    this.softnessGroup.append(this.softnessInput, this.softnessLabelVal);
+
     this.opacityGroup = document.createElement("label");
     this.opacityGroup.className = "pryma-option-group";
     this.opacityGroup.textContent = "Opacity:";
@@ -291,6 +369,19 @@ export class ToolsModule implements PrymaModule {
     ppText.textContent = "Pixel-Perfect";
     this.ppLabel.append(this.ppCheckbox, ppText);
 
+    this.buildUpLabel = document.createElement("label");
+    this.buildUpLabel.className = "pryma-option-check";
+    this.buildUpLabel.title = "Accumulate spray opacity while holding in one spot";
+    this.buildUpCheckbox = document.createElement("input");
+    this.buildUpCheckbox.type = "checkbox";
+    this.buildUpCheckbox.checked = this.airbrushBuildUp;
+    this.buildUpCheckbox.addEventListener("change", () => {
+      this.airbrushBuildUp = this.buildUpCheckbox.checked;
+    });
+    const buildUpText = document.createElement("span");
+    buildUpText.textContent = "Airbrush";
+    this.buildUpLabel.append(this.buildUpCheckbox, buildUpText);
+
     this.selModeGroup = document.createElement("div");
     this.selModeGroup.className = "pryma-option-group";
     const modes: Array<{ mode: SelectionMode; label: string; title: string }> = [
@@ -316,16 +407,82 @@ export class ToolsModule implements PrymaModule {
     this.optionsWrap.append(
       this.sizeGroup,
       this.shapeGroup,
+      this.airShapeGroup,
+      this.angleGroup,
+      this.softnessGroup,
       this.opacityGroup,
+      this.buildUpLabel,
       this.ppLabel,
       this.selModeGroup
     );
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
   }
 
+  private emitAirbrushParams(): void {
+    this.hub.events.emit("tool:airbrush-params", {
+      shape: this.airbrushShape,
+      softness: this.airbrushSoftness,
+      angle: this.airbrushAngle,
+      opacity: this.airbrushOpacity,
+    });
+  }
+
+  private setAirbrushShape(shape: AirbrushShape): void {
+    if (this.airbrushShape === shape) return;
+    this.airbrushShape = shape;
+    this.syncAirbrushShapeButtons();
+    const showAngle =
+      (this.activeTool === "airbrush" || this.primaryTool === "airbrush") &&
+      shape !== "circle";
+    this.angleGroup.style.display = showAngle ? "flex" : "none";
+    this.emitAirbrushParams();
+  }
+
+  private syncAirbrushShapeButtons(): void {
+    for (const [shape, btn] of this.airShapeButtons) {
+      btn.classList.toggle("is-active", shape === this.airbrushShape);
+    }
+  }
+
+  private setAirbrushAngle(next: number): void {
+    const clamped = Math.max(0, Math.min(180, Math.round(next)));
+    this.airbrushAngle = clamped;
+    this.angleInput.value = String(clamped);
+    this.emitAirbrushParams();
+  }
+
+  private setAirbrushSoftness(next: number): void {
+    const clamped = Math.max(0, Math.min(100, Math.round(next)));
+    this.airbrushSoftness = clamped;
+    this.softnessInput.value = String(clamped);
+    this.softnessLabelVal.textContent = `${clamped}%`;
+    this.emitAirbrushParams();
+  }
+
+  private getActiveOpacity(): number {
+    const targetTool =
+      this.activeTool === "pencil" ||
+      this.activeTool === "eraser" ||
+      this.activeTool === "airbrush"
+        ? this.activeTool
+        : this.primaryTool;
+    return targetTool === "airbrush" ? this.airbrushOpacity : this.brushOpacity;
+  }
+
   private setBrushOpacity(next: number): void {
     const clamped = Math.max(1, Math.min(100, Math.round(next)));
-    this.brushOpacity = clamped;
+    const targetTool =
+      this.activeTool === "pencil" ||
+      this.activeTool === "eraser" ||
+      this.activeTool === "airbrush"
+        ? this.activeTool
+        : this.primaryTool;
+    if (targetTool === "airbrush") {
+      this.airbrushOpacity = clamped;
+      this.emitAirbrushParams();
+    } else {
+      this.brushOpacity = clamped;
+    }
     this.opacityInput.value = String(clamped);
     this.opacityLabelVal.textContent = `${clamped}%`;
     this.updateShiftLinePreview();
@@ -484,7 +641,13 @@ export class ToolsModule implements PrymaModule {
             this.handleZoomDigit(digitMatch[1]);
             return;
           }
-          if (this.activeTool !== "pencil" && this.activeTool !== "eraser") return;
+          if (
+            this.activeTool !== "pencil" &&
+            this.activeTool !== "eraser" &&
+            this.activeTool !== "airbrush"
+          ) {
+            return;
+          }
           this.handleToolOpacityDigit(digitMatch[1]);
         }
       }
@@ -583,18 +746,30 @@ export class ToolsModule implements PrymaModule {
     }
 
     const optionsTool = temporary ? this.primaryTool : toolId;
-    const showBrush = optionsTool === "pencil" || optionsTool === "eraser";
+    const showSolidBrush = optionsTool === "pencil" || optionsTool === "eraser";
+    const showAirbrush = optionsTool === "airbrush";
+    const showAnyBrush = showSolidBrush || showAirbrush;
     const showSel = optionsTool === "marquee" || optionsTool === "lasso";
-    this.sizeGroup.style.display = showBrush ? "flex" : "none";
-    this.shapeGroup.style.display = showBrush ? "flex" : "none";
-    this.opacityGroup.style.display = showBrush ? "flex" : "none";
+
+    this.sizeGroup.style.display = showAnyBrush ? "flex" : "none";
+    this.shapeGroup.style.display = showSolidBrush ? "flex" : "none";
+    this.airShapeGroup.style.display = showAirbrush ? "flex" : "none";
+    this.angleGroup.style.display =
+      showAirbrush && this.airbrushShape !== "circle" ? "flex" : "none";
+    this.softnessGroup.style.display = showAirbrush ? "flex" : "none";
+    this.opacityGroup.style.display = showAnyBrush ? "flex" : "none";
+    this.buildUpLabel.style.display = showAirbrush ? "flex" : "none";
     this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
 
-    if (showBrush) {
+    if (showAnyBrush) {
       this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
+      const op =
+        optionsTool === "airbrush" ? this.airbrushOpacity : this.brushOpacity;
+      this.opacityInput.value = String(op);
+      this.opacityLabelVal.textContent = `${op}%`;
     }
-    if (toolId === "pencil" || toolId === "eraser") {
+    if (toolId === "pencil" || toolId === "eraser" || toolId === "airbrush") {
       this.hub.events.emit("tool:brush-size", {
         size: this.getBrushSizeForTool(toolId),
       });
@@ -605,7 +780,9 @@ export class ToolsModule implements PrymaModule {
   }
 
   private getBrushSizeForTool(toolId: ToolId = this.activeTool): number {
-    return toolId === "eraser" ? this.eraserSize : this.pencilSize;
+    if (toolId === "eraser") return this.eraserSize;
+    if (toolId === "airbrush") return this.airbrushSize;
+    return this.pencilSize;
   }
 
   private get brushSize(): number {
@@ -615,12 +792,16 @@ export class ToolsModule implements PrymaModule {
   private setBrushSize(next: number): void {
     const clamped = Math.max(1, Math.min(MAX_BRUSH_SIZE, Math.round(next)));
     const targetTool =
-      this.activeTool === "eraser" || this.activeTool === "pencil"
+      this.activeTool === "eraser" ||
+      this.activeTool === "pencil" ||
+      this.activeTool === "airbrush"
         ? this.activeTool
         : this.primaryTool;
     if (clamped === this.getBrushSizeForTool(targetTool)) return;
     if (targetTool === "eraser") {
       this.eraserSize = clamped;
+    } else if (targetTool === "airbrush") {
+      this.airbrushSize = clamped;
     } else {
       this.pencilSize = clamped;
     }
@@ -662,7 +843,11 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    if (this.activeTool === "pencil" || this.activeTool === "eraser") {
+    if (
+      this.activeTool === "pencil" ||
+      this.activeTool === "eraser" ||
+      this.activeTool === "airbrush"
+    ) {
       if (e.ctrlKey && e.altKey && (e.button === 0 || e.button === 2)) {
         this.isResizingBrush = true;
         this.resizeAnchor = { x: e.x, y: e.y };
@@ -880,10 +1065,13 @@ export class ToolsModule implements PrymaModule {
 
     this.isDrawing = true;
     this.clearShiftLinePreview();
+    const isAirbrush = this.activeTool === "airbrush";
+    const needTouched =
+      isAirbrush ? !this.airbrushBuildUp : this.brushOpacity < 100;
     this.strokeTargets = layers.map((layer) => ({
       layerId: layer.id,
       startBuffer: new Uint32Array(layer.pixels),
-      touched: this.brushOpacity < 100 ? new Uint8Array(state.width * state.height) : null,
+      touched: needTouched ? new Uint8Array(state.width * state.height) : null,
     }));
     this.strokeColor = color;
     this.strokeOrigin = { x: e.x, y: e.y };
@@ -920,8 +1108,16 @@ export class ToolsModule implements PrymaModule {
     } else {
       this.strokeRawPath = [{ x: e.x, y: e.y }];
       for (let i = 0; i < layers.length; i++) {
-        this.stampBrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+        if (isAirbrush) {
+          this.stampAirbrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+        } else {
+          this.stampBrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+        }
       }
+    }
+
+    if (isAirbrush && this.airbrushBuildUp) {
+      this.startAirbrushTimer();
     }
 
     this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
@@ -993,10 +1189,18 @@ export class ToolsModule implements PrymaModule {
       }
       this.hub.doc.markDirty();
     } else {
+      const step =
+        this.activeTool === "airbrush" && this.airbrushBuildUp
+          ? Math.max(1, Math.floor(this.brushSize / 4))
+          : 1;
+      const sampledSegment =
+        step > 1
+          ? segment.filter((_, idx) => idx > 0 && (idx % step === 0 || idx === segment.length - 1))
+          : segment;
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
-        this.stampPoints(layer.pixels, segment, target);
+        this.stampPoints(layer.pixels, sampledSegment, target);
       }
       this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
     }
@@ -1025,7 +1229,12 @@ export class ToolsModule implements PrymaModule {
           after,
         });
       }
-      const label = this.activeTool === "eraser" ? "Eraser" : "Pencil";
+      const label =
+        this.activeTool === "eraser"
+          ? "Eraser"
+          : this.activeTool === "airbrush"
+            ? "Airbrush"
+            : "Pencil";
       this.hub.history.pushExecuted(
         createMoveCommand(this.hub.doc, label, patches)
       );
@@ -1099,7 +1308,36 @@ export class ToolsModule implements PrymaModule {
     });
   }
 
+  private startAirbrushTimer(): void {
+    this.stopAirbrushTimer();
+    this.airbrushTimer = window.setInterval(() => {
+      if (!this.isDrawing || this.activeTool !== "airbrush" || !this.airbrushBuildUp) {
+        this.stopAirbrushTimer();
+        return;
+      }
+      for (const target of this.strokeTargets) {
+        const layer = this.hub.doc.findNode(target.layerId);
+        if (!layer || layer.kind !== "layer") continue;
+        this.stampAirbrushAt(
+          layer.pixels,
+          this.strokeLastPoint.x,
+          this.strokeLastPoint.y,
+          target
+        );
+      }
+      this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+    }, 45);
+  }
+
+  private stopAirbrushTimer(): void {
+    if (this.airbrushTimer !== null) {
+      window.clearInterval(this.airbrushTimer);
+      this.airbrushTimer = null;
+    }
+  }
+
   private cancelStroke(): void {
+    this.stopAirbrushTimer();
     this.isDrawing = false;
     this.strokeTargets = [];
     this.strokeRawPath = [];
@@ -1115,8 +1353,12 @@ export class ToolsModule implements PrymaModule {
 
     const title = document.createElement("div");
     title.className = "pryma-ruler-popover-title";
-    title.textContent =
-      this.activeTool === "eraser" ? "Eraser Settings" : "Pencil Settings";
+    const isAirbrush = this.activeTool === "airbrush";
+    title.textContent = isAirbrush
+      ? "Airbrush Settings"
+      : this.activeTool === "eraser"
+        ? "Eraser Settings"
+        : "Pencil Settings";
 
     // Size row
     const sizeRow = document.createElement("div");
@@ -1149,35 +1391,66 @@ export class ToolsModule implements PrymaModule {
     const shapeBtnsWrap = document.createElement("div");
     shapeBtnsWrap.className = "pryma-ruler-snap-row";
 
-    const circleBtn = document.createElement("button");
-    circleBtn.type = "button";
-    circleBtn.className = `pryma-btn-compact ${
-      this.brushShape === "circle" ? "is-active" : ""
-    }`;
-    circleBtn.textContent = "● Circle";
+    const angleRow = document.createElement("div");
+    angleRow.className = "pryma-brush-menu-row";
 
-    const squareBtn = document.createElement("button");
-    squareBtn.type = "button";
-    squareBtn.className = `pryma-btn-compact ${
-      this.brushShape === "square" ? "is-active" : ""
-    }`;
-    squareBtn.textContent = "■ Square";
+    if (isAirbrush) {
+      const defs: Array<{ shape: AirbrushShape; label: string }> = [
+        { shape: "circle", label: "●" },
+        { shape: "oval", label: "⬭" },
+        { shape: "square", label: "■" },
+        { shape: "line", label: "╱" },
+      ];
+      const btns: Array<{ shape: AirbrushShape; btn: HTMLButtonElement }> = [];
+      for (const def of defs) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `pryma-btn-compact ${
+          this.airbrushShape === def.shape ? "is-active" : ""
+        }`;
+        b.textContent = def.label;
+        b.addEventListener("click", () => {
+          this.setAirbrushShape(def.shape);
+          for (const item of btns) {
+            item.btn.classList.toggle("is-active", item.shape === def.shape);
+          }
+          angleRow.style.display = def.shape === "circle" ? "none" : "flex";
+        });
+        btns.push({ shape: def.shape, btn: b });
+        shapeBtnsWrap.appendChild(b);
+      }
+    } else {
+      const circleBtn = document.createElement("button");
+      circleBtn.type = "button";
+      circleBtn.className = `pryma-btn-compact ${
+        this.brushShape === "circle" ? "is-active" : ""
+      }`;
+      circleBtn.textContent = "● Circle";
 
-    circleBtn.addEventListener("click", () => {
-      this.setBrushShape("circle");
-      circleBtn.classList.add("is-active");
-      squareBtn.classList.remove("is-active");
-    });
-    squareBtn.addEventListener("click", () => {
-      this.setBrushShape("square");
-      squareBtn.classList.add("is-active");
-      circleBtn.classList.remove("is-active");
-    });
+      const squareBtn = document.createElement("button");
+      squareBtn.type = "button";
+      squareBtn.className = `pryma-btn-compact ${
+        this.brushShape === "square" ? "is-active" : ""
+      }`;
+      squareBtn.textContent = "■ Square";
 
-    shapeBtnsWrap.append(circleBtn, squareBtn);
+      circleBtn.addEventListener("click", () => {
+        this.setBrushShape("circle");
+        circleBtn.classList.add("is-active");
+        squareBtn.classList.remove("is-active");
+      });
+      squareBtn.addEventListener("click", () => {
+        this.setBrushShape("square");
+        squareBtn.classList.add("is-active");
+        circleBtn.classList.remove("is-active");
+      });
+
+      shapeBtnsWrap.append(circleBtn, squareBtn);
+    }
     shapeRow.append(shapeLbl, shapeBtnsWrap);
 
     // Opacity row
+    const activeOp = this.getActiveOpacity();
     const opRow = document.createElement("div");
     opRow.className = "pryma-brush-menu-row";
     const opLbl = document.createElement("span");
@@ -1187,19 +1460,75 @@ export class ToolsModule implements PrymaModule {
     opSlider.type = "range";
     opSlider.min = "1";
     opSlider.max = "100";
-    opSlider.value = String(this.brushOpacity);
+    opSlider.value = String(activeOp);
     opSlider.className = "pryma-opacity-slider";
     const opVal = document.createElement("span");
     opVal.className = "pryma-opacity-value";
-    opVal.textContent = `${this.brushOpacity}%`;
+    opVal.textContent = `${activeOp}%`;
     opSlider.addEventListener("input", () => {
       const next = Number.parseInt(opSlider.value, 10) || 100;
       this.setBrushOpacity(next);
-      opVal.textContent = `${this.brushOpacity}%`;
+      opVal.textContent = `${this.getActiveOpacity()}%`;
     });
     opRow.append(opLbl, opSlider, opVal);
 
-    menu.append(title, sizeRow, shapeRow, opRow);
+    if (isAirbrush) {
+      const angleLbl = document.createElement("span");
+      angleLbl.className = "pryma-ruler-popover-label";
+      angleLbl.textContent = "Angle";
+      const angleSlider = document.createElement("input");
+      angleSlider.type = "range";
+      angleSlider.min = "0";
+      angleSlider.max = "180";
+      angleSlider.value = String(this.airbrushAngle);
+      angleSlider.className = "pryma-opacity-slider";
+      const angleVal = document.createElement("span");
+      angleVal.className = "pryma-opacity-value";
+      angleVal.textContent = `${this.airbrushAngle}°`;
+      angleSlider.addEventListener("input", () => {
+        const next = Number.parseInt(angleSlider.value, 10) || 0;
+        this.setAirbrushAngle(next);
+        angleVal.textContent = `${this.airbrushAngle}°`;
+      });
+      angleRow.append(angleLbl, angleSlider, angleVal);
+      angleRow.style.display = this.airbrushShape === "circle" ? "none" : "flex";
+
+      const softRow = document.createElement("div");
+      softRow.className = "pryma-brush-menu-row";
+      const softLbl = document.createElement("span");
+      softLbl.className = "pryma-ruler-popover-label";
+      softLbl.textContent = "Softness";
+      const softSlider = document.createElement("input");
+      softSlider.type = "range";
+      softSlider.min = "0";
+      softSlider.max = "100";
+      softSlider.value = String(this.airbrushSoftness);
+      softSlider.className = "pryma-opacity-slider";
+      const softVal = document.createElement("span");
+      softVal.className = "pryma-opacity-value";
+      softVal.textContent = `${this.airbrushSoftness}%`;
+      softSlider.addEventListener("input", () => {
+        const next = Number.parseInt(softSlider.value, 10) || 0;
+        this.setAirbrushSoftness(next);
+        softVal.textContent = `${this.airbrushSoftness}%`;
+      });
+      softRow.append(softLbl, softSlider, softVal);
+
+      const buildLabel = document.createElement("label");
+      buildLabel.className = "pryma-option-check";
+      const buildCheck = document.createElement("input");
+      buildCheck.type = "checkbox";
+      buildCheck.checked = this.airbrushBuildUp;
+      buildCheck.addEventListener("change", () => {
+        this.airbrushBuildUp = buildCheck.checked;
+        this.buildUpCheckbox.checked = this.airbrushBuildUp;
+      });
+      buildLabel.append(buildCheck, document.createTextNode("Airbrush Build-up"));
+
+      menu.append(title, sizeRow, shapeRow, angleRow, softRow, opRow, buildLabel);
+    } else {
+      menu.append(title, sizeRow, shapeRow, opRow);
+    }
     document.body.appendChild(menu);
 
     const rect = menu.getBoundingClientRect();
@@ -1234,9 +1563,91 @@ export class ToolsModule implements PrymaModule {
     points: Point[],
     target: { startBuffer: Uint32Array; touched: Uint8Array | null }
   ): void {
+    const isAirbrush = this.activeTool === "airbrush";
     for (let i = 0; i < points.length; i++) {
-      this.stampBrushAt(pixels, points[i].x, points[i].y, target);
+      if (isAirbrush) {
+        this.stampAirbrushAt(pixels, points[i].x, points[i].y, target);
+      } else {
+        this.stampBrushAt(pixels, points[i].x, points[i].y, target);
+      }
     }
+  }
+
+  private stampAirbrushAt(
+    pixels: Uint32Array,
+    cx: number,
+    cy: number,
+    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+  ): void {
+    const state = this.hub.doc.getState();
+    const { width, height, hasSelection, selectionMask } = state;
+    const s = this.brushSize;
+    const half = Math.floor((s - 1) / 2);
+    const xBase = cx - half;
+    const yBase = cy - half;
+    const mask = getAirbrushMask(
+      s,
+      this.airbrushShape,
+      this.airbrushSoftness,
+      this.airbrushAngle
+    );
+
+    const x0 = Math.max(0, xBase);
+    const y0 = Math.max(0, yBase);
+    const x1 = Math.min(width - 1, xBase + s - 1);
+    const y1 = Math.min(height - 1, yBase + s - 1);
+    if (x0 > x1 || y0 > y1) return;
+
+    const opacityScale = this.airbrushOpacity / 100;
+    const [sr, sg, sb] = unpackRgba(this.strokeColor);
+
+    for (let y = y0; y <= y1; y++) {
+      const rowOffset = y * width;
+      const maskRow = (y - yBase) * s;
+      for (let x = x0; x <= x1; x++) {
+        const m = mask[maskRow + (x - xBase)];
+        if (m === 0) continue;
+        const idx = rowOffset + x;
+        if (hasSelection && selectionMask[idx] === 0) continue;
+
+        const sa = (m / 255) * opacityScale;
+        if (sa <= 0) continue;
+
+        if (!this.airbrushBuildUp && target.touched) {
+          const alphaByte = Math.max(1, Math.round(sa * 255));
+          if (alphaByte <= target.touched[idx]) continue;
+          target.touched[idx] = alphaByte;
+          pixels[idx] = this.alphaOverPixel(target.startBuffer[idx], sr, sg, sb, sa);
+        } else {
+          pixels[idx] = this.alphaOverPixel(pixels[idx], sr, sg, sb, sa);
+        }
+
+        this.expandDirty(x, y);
+      }
+    }
+  }
+
+  private alphaOverPixel(
+    base: PackedColor,
+    sr: number,
+    sg: number,
+    sb: number,
+    sa: number
+  ): PackedColor {
+    if (sa >= 1) return packRgba(sr, sg, sb, 255);
+    const da = ((base >>> 24) & 0xff) / 255;
+    if (da <= 0) {
+      return packRgba(sr, sg, sb, Math.round(sa * 255));
+    }
+    const invSa = 1 - sa;
+    const outA = sa + da * invSa;
+    const [dr, dg, db] = unpackRgba(base);
+    return packRgba(
+      Math.round((sr * sa + dr * da * invSa) / outA),
+      Math.round((sg * sa + dg * da * invSa) / outA),
+      Math.round((sb * sa + db * da * invSa) / outA),
+      Math.round(outA * 255)
+    );
   }
 
   private stampBrushAt(
@@ -1286,21 +1697,7 @@ export class ToolsModule implements PrymaModule {
             pixels[idx] =
               nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
           } else {
-            const sa = opacityScale;
-            const da = ((base >>> 24) & 0xff) / 255;
-            if (da === 0) {
-              pixels[idx] = packRgba(sr, sg, sb, Math.round(sa * 255));
-            } else {
-              const invSa = 1 - sa;
-              const outA = sa + da * invSa;
-              const [dr, dg, db] = unpackRgba(base);
-              pixels[idx] = packRgba(
-                Math.round((sr * sa + dr * da * invSa) / outA),
-                Math.round((sg * sa + dg * da * invSa) / outA),
-                Math.round((sb * sa + db * da * invSa) / outA),
-                Math.round(outA * 255)
-              );
-            }
+            pixels[idx] = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
           }
         }
         this.expandDirty(x, y);
