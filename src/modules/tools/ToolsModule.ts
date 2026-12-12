@@ -1,11 +1,11 @@
 import {
-  createPixelEditCommand,
   getBrushMask,
   packRgba,
   unpackRgba,
   type BrushShape,
   type LayerNode,
   type PackedColor,
+  type PixelPatch,
   type PrymaHub,
   type PrymaModule,
   type Rect,
@@ -112,15 +112,17 @@ export class ToolsModule implements PrymaModule {
   // Active stroke state
   private isDrawing = false;
   private pendingPickedColor: PackedColor | null = null;
-  private strokeLayerId: string | null = null;
-  private strokeStartBuffer: Uint32Array | null = null;
-  private strokeTouched: Uint8Array | null = null;
+  private strokeTargets: Array<{
+    layerId: string;
+    startBuffer: Uint32Array;
+    touched: Uint8Array | null;
+  }> = [];
   private strokeColor: PackedColor = 0;
   private strokeOrigin: Point = { x: 0, y: 0 };
   private strokeLastPoint: Point = { x: 0, y: 0 };
   private strokeRawPath: Point[] = [];
   private strokeDirty: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
-  private lastStrokeEnd: { layerId: string; point: Point } | null = null;
+  private lastStrokeEnd: { targetKey: string; point: Point } | null = null;
   private isShiftDown = false;
   private isStepSnapDown = false;
   private lastCursor: {
@@ -803,44 +805,67 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
+  private getDrawableTargetLayers(): LayerNode[] {
+    return this.hub.doc.getSelectedLayers().filter((layer) => layer.visible);
+  }
+
   private applyBucketFill(x: number, y: number, useSecondary: boolean): void {
-    const layer = this.hub.doc.getActiveLayer();
-    if (!layer || !layer.visible) return;
+    const layers = this.getDrawableTargetLayers();
+    if (layers.length === 0) return;
 
     const state = this.hub.doc.getState();
     const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
     this.hub.events.emit("color:used", { color: fillColor });
 
-    const beforeSnapshot = new Uint32Array(layer.pixels);
-    const dirtyRect = floodFill(
-      layer.pixels,
-      state.width,
-      state.height,
-      x,
-      y,
-      fillColor,
-      state.hasSelection,
-      state.selectionMask
-    );
+    const patches: PixelPatch[] = [];
+    let dirtyUnion: Rect | null = null;
 
-    if (!dirtyRect) return;
+    for (const layer of layers) {
+      const beforeSnapshot = new Uint32Array(layer.pixels);
+      const dirtyRect = floodFill(
+        layer.pixels,
+        state.width,
+        state.height,
+        x,
+        y,
+        fillColor,
+        state.hasSelection,
+        state.selectionMask
+      );
 
-    const before = this.extractRect(beforeSnapshot, state.width, dirtyRect);
-    const after = this.hub.doc.readPixelRect(layer.id, dirtyRect);
-    this.hub.history.pushExecuted(
-      createPixelEditCommand(this.hub.doc, "Bucket Fill", {
+      if (!dirtyRect) continue;
+
+      const before = this.extractRect(beforeSnapshot, state.width, dirtyRect);
+      const after = this.hub.doc.readPixelRect(layer.id, dirtyRect);
+      patches.push({
         layerId: layer.id,
         rect: dirtyRect,
         before,
         after,
-      })
+      });
+
+      if (!dirtyUnion) {
+        dirtyUnion = { ...dirtyRect };
+      } else {
+        const ux0 = Math.min(dirtyUnion.x, dirtyRect.x);
+        const uy0 = Math.min(dirtyUnion.y, dirtyRect.y);
+        const ux1 = Math.max(dirtyUnion.x + dirtyUnion.w, dirtyRect.x + dirtyRect.w);
+        const uy1 = Math.max(dirtyUnion.y + dirtyUnion.h, dirtyRect.y + dirtyRect.h);
+        dirtyUnion = { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 };
+      }
+    }
+
+    if (patches.length === 0 || !dirtyUnion) return;
+
+    this.hub.history.pushExecuted(
+      createMoveCommand(this.hub.doc, "Bucket Fill", patches)
     );
-    this.hub.doc.markDirty(dirtyRect);
+    this.hub.doc.markDirty(dirtyUnion);
   }
 
   private beginStroke(e: ViewportPointerPayload): void {
-    const layer = this.hub.doc.getActiveLayer();
-    if (!layer || !layer.visible) return;
+    const layers = this.getDrawableTargetLayers();
+    if (layers.length === 0) return;
 
     const state = this.hub.doc.getState();
     const isEraser = this.activeTool === "eraser";
@@ -855,19 +880,21 @@ export class ToolsModule implements PrymaModule {
 
     this.isDrawing = true;
     this.clearShiftLinePreview();
-    this.strokeLayerId = layer.id;
-    this.strokeStartBuffer = new Uint32Array(layer.pixels);
-    this.strokeTouched =
-      this.brushOpacity < 100 ? new Uint8Array(state.width * state.height) : null;
+    this.strokeTargets = layers.map((layer) => ({
+      layerId: layer.id,
+      startBuffer: new Uint32Array(layer.pixels),
+      touched: this.brushOpacity < 100 ? new Uint8Array(state.width * state.height) : null,
+    }));
     this.strokeColor = color;
     this.strokeOrigin = { x: e.x, y: e.y };
     this.strokeLastPoint = { x: e.x, y: e.y };
     this.strokeDirty = null;
 
+    const targetKey = layers.map((l) => l.id).join(",");
     if (
       e.shiftKey &&
       this.lastStrokeEnd &&
-      this.lastStrokeEnd.layerId === layer.id
+      this.lastStrokeEnd.targetKey === targetKey
     ) {
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
@@ -884,26 +911,26 @@ export class ToolsModule implements PrymaModule {
             e.y
           );
       this.strokeRawPath = linePts;
-      this.stampPoints(layer.pixels, linePts);
+      for (let i = 0; i < layers.length; i++) {
+        this.stampPoints(layers[i].pixels, linePts, this.strokeTargets[i]);
+      }
       if (linePts.length > 0) {
         this.strokeLastPoint = { ...linePts[linePts.length - 1] };
       }
     } else {
       this.strokeRawPath = [{ x: e.x, y: e.y }];
-      this.stampBrushAt(layer.pixels, e.x, e.y);
+      for (let i = 0; i < layers.length; i++) {
+        this.stampBrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+      }
     }
 
     this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
   }
 
   private continueStroke(e: ViewportPointerPayload): void {
-    if (!this.strokeLayerId || !this.strokeStartBuffer) return;
-    const layer = this.hub.doc.findNode(this.strokeLayerId);
-    if (!layer || layer.kind !== "layer") return;
+    if (this.strokeTargets.length === 0) return;
 
     if (e.shiftKey) {
-      layer.pixels.set(this.strokeStartBuffer);
-      this.strokeTouched?.fill(0);
       this.strokeDirty = null;
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
@@ -923,7 +950,13 @@ export class ToolsModule implements PrymaModule {
             );
           })();
       this.strokeRawPath = linePts;
-      this.stampPoints(layer.pixels, linePts);
+      for (const target of this.strokeTargets) {
+        const layer = this.hub.doc.findNode(target.layerId);
+        if (!layer || layer.kind !== "layer") continue;
+        layer.pixels.set(target.startBuffer);
+        target.touched?.fill(0);
+        this.stampPoints(layer.pixels, linePts, target);
+      }
       this.strokeLastPoint =
         linePts.length > 0 ? { ...linePts[linePts.length - 1] } : { x: e.x, y: e.y };
       this.hub.doc.markDirty();
@@ -949,14 +982,22 @@ export class ToolsModule implements PrymaModule {
       for (let i = 1; i < segment.length; i++) {
         this.strokeRawPath.push(segment[i]);
       }
-      layer.pixels.set(this.strokeStartBuffer);
-      this.strokeTouched?.fill(0);
       this.strokeDirty = null;
       const filtered = filterPixelPerfect(this.strokeRawPath);
-      this.stampPoints(layer.pixels, filtered);
+      for (const target of this.strokeTargets) {
+        const layer = this.hub.doc.findNode(target.layerId);
+        if (!layer || layer.kind !== "layer") continue;
+        layer.pixels.set(target.startBuffer);
+        target.touched?.fill(0);
+        this.stampPoints(layer.pixels, filtered, target);
+      }
       this.hub.doc.markDirty();
     } else {
-      this.stampPoints(layer.pixels, segment);
+      for (const target of this.strokeTargets) {
+        const layer = this.hub.doc.findNode(target.layerId);
+        if (!layer || layer.kind !== "layer") continue;
+        this.stampPoints(layer.pixels, segment, target);
+      }
       this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
     }
 
@@ -964,35 +1005,34 @@ export class ToolsModule implements PrymaModule {
   }
 
   private finishStroke(): void {
-    if (!this.isDrawing || !this.strokeLayerId || !this.strokeStartBuffer) {
+    if (!this.isDrawing || this.strokeTargets.length === 0) {
       this.cancelStroke();
       return;
     }
 
     const dirtyRect = this.getDirtyRect();
-    const layerId = this.strokeLayerId;
     const state = this.hub.doc.getState();
 
     if (dirtyRect) {
-      const before = this.extractRect(
-        this.strokeStartBuffer,
-        state.width,
-        dirtyRect
-      );
-      const after = this.hub.doc.readPixelRect(layerId, dirtyRect);
-      const label = this.activeTool === "eraser" ? "Eraser" : "Pencil";
-      this.hub.history.pushExecuted(
-        createPixelEditCommand(this.hub.doc, label, {
-          layerId,
+      const patches: PixelPatch[] = [];
+      for (const target of this.strokeTargets) {
+        const before = this.extractRect(target.startBuffer, state.width, dirtyRect);
+        const after = this.hub.doc.readPixelRect(target.layerId, dirtyRect);
+        patches.push({
+          layerId: target.layerId,
           rect: dirtyRect,
           before,
           after,
-        })
+        });
+      }
+      const label = this.activeTool === "eraser" ? "Eraser" : "Pencil";
+      this.hub.history.pushExecuted(
+        createMoveCommand(this.hub.doc, label, patches)
       );
     }
 
     this.lastStrokeEnd = {
-      layerId,
+      targetKey: this.strokeTargets.map((t) => t.layerId).join(","),
       point: { ...this.strokeLastPoint },
     };
 
@@ -1020,8 +1060,9 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    const layer = this.hub.doc.getActiveLayer();
-    if (!layer || !layer.visible || layer.id !== this.lastStrokeEnd.layerId) {
+    const layers = this.getDrawableTargetLayers();
+    const targetKey = layers.map((l) => l.id).join(",");
+    if (layers.length === 0 || targetKey !== this.lastStrokeEnd.targetKey) {
       this.clearShiftLinePreview();
       return;
     }
@@ -1060,9 +1101,7 @@ export class ToolsModule implements PrymaModule {
 
   private cancelStroke(): void {
     this.isDrawing = false;
-    this.strokeLayerId = null;
-    this.strokeStartBuffer = null;
-    this.strokeTouched = null;
+    this.strokeTargets = [];
     this.strokeRawPath = [];
     this.strokeDirty = null;
   }
@@ -1190,13 +1229,22 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
-  private stampPoints(pixels: Uint32Array, points: Point[]): void {
+  private stampPoints(
+    pixels: Uint32Array,
+    points: Point[],
+    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+  ): void {
     for (let i = 0; i < points.length; i++) {
-      this.stampBrushAt(pixels, points[i].x, points[i].y);
+      this.stampBrushAt(pixels, points[i].x, points[i].y, target);
     }
   }
 
-  private stampBrushAt(pixels: Uint32Array, cx: number, cy: number): void {
+  private stampBrushAt(
+    pixels: Uint32Array,
+    cx: number,
+    cy: number,
+    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+  ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
     const s = this.brushSize;
@@ -1227,11 +1275,11 @@ export class ToolsModule implements PrymaModule {
 
         if (fullOpacity) {
           pixels[idx] = this.strokeColor;
-        } else if (this.strokeTouched && this.strokeStartBuffer) {
-          if (this.strokeTouched[idx] !== 0) continue;
-          this.strokeTouched[idx] = 1;
+        } else if (target.touched) {
+          if (target.touched[idx] !== 0) continue;
+          target.touched[idx] = 1;
 
-          const base = this.strokeStartBuffer[idx];
+          const base = target.startBuffer[idx];
           if (isEraser) {
             const baseA = (base >>> 24) & 0xff;
             const nextA = Math.round(baseA * (1 - opacityScale));

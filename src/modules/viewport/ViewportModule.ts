@@ -677,13 +677,13 @@ export class ViewportModule implements PrymaModule {
   }
 
   private isFolderBlockedForTool(): boolean {
-    const active = this.hub.doc.getActiveNode();
-    if (!active || active.kind !== "folder") return false;
-    return (
+    const isDrawOrFill =
       this.activeTool === "pencil" ||
       this.activeTool === "eraser" ||
-      this.activeTool === "bucket"
-    );
+      this.activeTool === "bucket";
+    if (!isDrawOrFill) return false;
+    const layers = this.hub.doc.getSelectedLayers();
+    return !layers.some((layer) => layer.visible);
   }
 
   private updateCursorStyle(): void {
