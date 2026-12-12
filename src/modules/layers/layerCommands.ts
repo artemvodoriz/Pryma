@@ -87,6 +87,27 @@ export interface NodePropPatch {
   opacity?: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  color?: string | null;
+}
+
+export function createSetNodeColorCommand(
+  doc: DocumentStore,
+  updates: Array<{ id: string; before: string | null; after: string | null }>
+): Command {
+  return {
+    id: crypto.randomUUID(),
+    label: "Set Layer Color",
+    execute(): void {
+      for (const u of updates) {
+        doc.updateNodeProps(u.id, { color: u.after });
+      }
+    },
+    undo(): void {
+      for (const u of updates) {
+        doc.updateNodeProps(u.id, { color: u.before });
+      }
+    },
+  };
 }
 
 export function createUpdateNodePropCommand(

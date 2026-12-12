@@ -26,7 +26,6 @@ import {
 import {
   buildLassoMask,
   buildRectMask,
-  collectLayersInNode,
   combineSelectionMasks,
   createMoveCommand,
   createSelectionCommand,
@@ -456,6 +455,18 @@ export class ToolsModule implements PrymaModule {
           (target.tagName === "INPUT" ||
             target.tagName === "TEXTAREA" ||
             target.isContentEditable);
+
+        if (
+          (e.code === "Delete" || e.code === "Backspace") &&
+          !isInputFocused &&
+          !this.isTransforming &&
+          this.hub.doc.hasActiveDocument() &&
+          this.hub.doc.getState().hasSelection
+        ) {
+          e.preventDefault();
+          this.clearSelectionPixels();
+          return;
+        }
 
         if (e.code === "KeyZ" && !isInputFocused) {
           this.isZoomKeyDown = true;
@@ -1424,9 +1435,7 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    const activeNode = this.hub.doc.getActiveNode();
-    if (!activeNode) return;
-    const layers = collectLayersInNode(activeNode);
+    const layers = this.hub.doc.getSelectedLayers();
     if (layers.length === 0) return;
 
     this.isMoving = true;
@@ -1569,5 +1578,87 @@ export class ToolsModule implements PrymaModule {
       w: maxX - minX + 1,
       h: maxY - minY + 1,
     };
+  }
+
+  private clearSelectionPixels(): void {
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+
+    const layers = this.hub.doc.getSelectedLayers();
+    if (layers.length === 0) return;
+
+    const { width, height, selectionMask, selectionBounds } = state;
+    const x0 = selectionBounds ? selectionBounds.x : 0;
+    const y0 = selectionBounds ? selectionBounds.y : 0;
+    const x1 = selectionBounds ? selectionBounds.x + selectionBounds.w - 1 : width - 1;
+    const y1 = selectionBounds ? selectionBounds.y + selectionBounds.h - 1 : height - 1;
+
+    const patches: Array<{
+      layerId: string;
+      rect: Rect;
+      before: Uint32Array;
+      after: Uint32Array;
+    }> = [];
+    let dirtyUnion: Rect | null = null;
+
+    for (const layer of layers) {
+      let minX = width;
+      let minY = height;
+      let maxX = -1;
+      let maxY = -1;
+
+      for (let y = y0; y <= y1; y++) {
+        const rowOffset = y * width;
+        for (let x = x0; x <= x1; x++) {
+          const idx = rowOffset + x;
+          if (selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      if (maxX === -1) continue;
+
+      const rect: Rect = {
+        x: minX,
+        y: minY,
+        w: maxX - minX + 1,
+        h: maxY - minY + 1,
+      };
+      const before = this.hub.doc.readPixelRect(layer.id, rect);
+
+      for (let y = rect.y; y < rect.y + rect.h; y++) {
+        const rowOffset = y * width;
+        for (let x = rect.x; x < rect.x + rect.w; x++) {
+          const idx = rowOffset + x;
+          if (selectionMask[idx] !== 0) {
+            layer.pixels[idx] = 0;
+          }
+        }
+      }
+
+      const after = this.hub.doc.readPixelRect(layer.id, rect);
+      patches.push({ layerId: layer.id, rect, before, after });
+
+      if (!dirtyUnion) {
+        dirtyUnion = { ...rect };
+      } else {
+        const ux0 = Math.min(dirtyUnion.x, rect.x);
+        const uy0 = Math.min(dirtyUnion.y, rect.y);
+        const ux1 = Math.max(dirtyUnion.x + dirtyUnion.w, rect.x + rect.w);
+        const uy1 = Math.max(dirtyUnion.y + dirtyUnion.h, rect.y + rect.h);
+        dirtyUnion = { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 };
+      }
+    }
+
+    if (patches.length === 0 || !dirtyUnion) return;
+
+    this.hub.history.pushExecuted(
+      createMoveCommand(this.hub.doc, "Clear Selection", patches)
+    );
+    this.hub.doc.markDirty(dirtyUnion);
   }
 }

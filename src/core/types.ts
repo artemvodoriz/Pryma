@@ -48,8 +48,45 @@ export interface BaseNode {
   opacity: number;
   blendMode: BlendMode;
   maskMode: MaskMode;
+  color?: string | null;
   parentId: string | null;
 }
+
+/**
+ * Standard interface palette (7 spectral colors on top, 7 derived colors below).
+ * Used for layer/folder colors and document tab colors.
+ */
+export const UI_COLORS = [
+  "#FF2A4B", // Spectral Red
+  "#FF7A00", // Spectral Orange
+  "#FFD000", // Spectral Yellow
+  "#10D95B", // Spectral Green
+  "#00D5FF", // Spectral Cyan
+  "#2670FF", // Spectral Blue
+  "#9638FF", // Spectral Violet
+  "#FF1B88", // Crimson Fuchsia
+  "#FF6358", // Coral Terracotta
+  "#FFAE00", // Gold Amber
+  "#A6FF1A", // Lime
+  "#1FF0AC", // Mint
+  "#5636FF", // Indigo
+  "#E056FF", // Orchid
+] as const;
+
+export const GUIDE_GRAY = "#808080";
+export const GUIDE_BLACK = "#000000";
+
+/**
+ * Guide palette (8×2 grid): gray & black in the first column vertically,
+ * followed by the 7 spectral colors on top and 7 derived colors below.
+ */
+export const GUIDE_COLORS = [
+  GUIDE_GRAY,
+  ...UI_COLORS.slice(0, 7),
+  GUIDE_BLACK,
+  ...UI_COLORS.slice(7, 14),
+] as const;
+export const DEFAULT_GUIDE_COLOR = GUIDE_GRAY;
 
 export interface LayerNode extends BaseNode {
   kind: "layer";

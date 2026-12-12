@@ -20,10 +20,13 @@ export {
   type PrymaModule,
 } from "./ModuleRegistry";
 export {
+  DEFAULT_GUIDE_COLOR,
   getBrushMask,
+  GUIDE_COLORS,
   hexToPacked,
   packedToHex,
   packRgba,
+  UI_COLORS,
   unpackRgba,
   type BaseNode,
   type BlendMode,

@@ -269,11 +269,6 @@ body,
   border-left: 1px solid var(--border-subtle);
 }
 
-.pryma-right-icon-dock.is-drop-target {
-  background-color: rgba(74, 144, 226, 0.14);
-  border-left-color: var(--accent);
-}
-
 .pryma-right-icon-btn {
   width: 26px;
   height: 26px;
@@ -353,11 +348,6 @@ body,
   display: none;
 }
 
-.pryma-right-pinned-dock.is-drop-target {
-  background-color: rgba(74, 144, 226, 0.06);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
 .pryma-dock-insert-line {
   position: absolute;
   left: 3px;
@@ -376,11 +366,12 @@ body,
 
 .pryma-right-drop-edge {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 6px;
-  background-color: rgba(74, 144, 226, 0.35);
+  top: 4px;
+  right: 4px;
+  width: 48px;
+  height: 3px;
+  border-radius: 2px;
+  background-color: transparent;
   pointer-events: none;
   z-index: 40;
 }
@@ -390,8 +381,8 @@ body,
 }
 
 .pryma-right-drop-edge.is-active {
-  width: 10px;
   background-color: var(--accent);
+  box-shadow: 0 0 8px rgba(74, 144, 226, 0.85);
 }
 
 .pryma-right-drag-ghost {
@@ -1304,8 +1295,8 @@ body,
 
 .pryma-layer-vis,
 .pryma-folder-toggle {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1318,11 +1309,15 @@ body,
   flex-shrink: 0;
 }
 
+.pryma-layer-vis {
+  color: #d4d4d8;
+}
+
 .pryma-layer-vis svg,
 .pryma-folder-toggle svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.75;
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
   pointer-events: none;
 }
 
@@ -1410,7 +1405,10 @@ body,
   background-color: var(--border-subtle);
 }
 
-.pryma-layer-vis:hover,
+.pryma-layer-vis:hover {
+  filter: brightness(1.25);
+}
+
 .pryma-folder-toggle:hover {
   color: var(--text-primary);
 }
@@ -1662,14 +1660,11 @@ body,
   cursor: default;
 }
 
-.pryma-ruler-color-input {
-  width: 26px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
+.pryma-ruler-color-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 18px);
+  gap: 5px;
+  align-items: center;
 }
 
 .pryma-ruler-color-dot {
@@ -1678,6 +1673,11 @@ body,
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 4px;
   cursor: pointer;
+}
+
+.pryma-ruler-color-dot.is-selected {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
 }
 
 .pryma-ruler-color-dot:hover {
@@ -1867,7 +1867,7 @@ body,
 
 .pryma-tab-color-grid {
   display: grid;
-  grid-template-columns: repeat(6, 18px);
+  grid-template-columns: repeat(7, 18px);
   gap: 5px;
 }
 
@@ -1890,6 +1890,13 @@ body,
 
 .pryma-tab-color-reset {
   width: 100%;
+}
+
+.pryma-layer-color-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 4px;
 }
 
 .pryma-tab-close {

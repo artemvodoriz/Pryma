@@ -1,6 +1,7 @@
 import {
   BLEND_MODE_LABELS,
   MASK_MODE_LABELS,
+  UI_COLORS,
   type BlendMode,
   type DocumentNode,
   type FolderNode,
@@ -13,6 +14,7 @@ import {
   createGroupNodesCommand,
   createMoveNodeCommand,
   createRemoveNodeCommand,
+  createSetNodeColorCommand,
   createUngroupFolderCommand,
   createUpdateNodePropCommand,
   type GroupEntrySource,
@@ -58,7 +60,10 @@ const EYE_OPEN_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>';
 
 const EYE_CLOSED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg>';
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4"/><path d="M3 15l2.5 -3.8"/><path d="M21 14.976l-2.492 -3.776"/><path d="M9 17l.5 -4"/><path d="M15 17l-.5 -4"/></svg>';
+
+const EYE_DOTTED_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
 
 const OPACITY_CIRCLE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
@@ -537,8 +542,21 @@ export class LayersModule implements PrymaModule {
     const visBtn = document.createElement("button");
     visBtn.type = "button";
     visBtn.className = "pryma-layer-vis";
-    visBtn.innerHTML = node.visible ? EYE_OPEN_SVG : EYE_CLOSED_SVG;
-    visBtn.title = node.visible ? "Hide" : "Show";
+    const hiddenByAncestor = node.visible && this.isHiddenByAncestor(node);
+    visBtn.innerHTML = !node.visible
+      ? EYE_CLOSED_SVG
+      : hiddenByAncestor
+        ? EYE_DOTTED_SVG
+        : EYE_OPEN_SVG;
+    visBtn.title = !node.visible
+      ? "Show"
+      : hiddenByAncestor
+        ? "Hidden by parent folder"
+        : "Hide";
+    if (hiddenByAncestor) row.classList.add("is-ancestor-hidden");
+    if (node.color) {
+      visBtn.style.color = node.color;
+    }
     visBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.hub.history.execute(
@@ -688,6 +706,7 @@ export class LayersModule implements PrymaModule {
         this.selectedIds.clear();
         this.selectedIds.add(node.id);
         this.lastClickedId = node.id;
+        this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
         this.hub.doc.setActiveNode(node.id);
       }
       this.openContextMenu(e.clientX, e.clientY, node, nameSpan);
@@ -982,6 +1001,7 @@ export class LayersModule implements PrymaModule {
   }
 
   private updateSelectionClasses(): void {
+    this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
     const activeId = this.hub.doc.getState().activeNodeId;
     const rows = this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row");
     for (const row of rows) {
@@ -1010,6 +1030,7 @@ export class LayersModule implements PrymaModule {
     if (this.selectedIds.size === 0 && state.activeNodeId && valid.has(state.activeNodeId)) {
       this.selectedIds.add(state.activeNodeId);
     }
+    this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
   }
 
   private handleGroupSelected(): void {
@@ -1133,6 +1154,38 @@ export class LayersModule implements PrymaModule {
         },
         !canDelete
       );
+
+      addDivider();
+      const colorSection = document.createElement("div");
+      colorSection.className = "pryma-layer-color-section";
+
+      const colorGrid = document.createElement("div");
+      colorGrid.className = "pryma-tab-color-grid";
+      for (const hex of UI_COLORS) {
+        const swatch = document.createElement("button");
+        swatch.type = "button";
+        swatch.className = "pryma-tab-color-swatch";
+        if (node.color === hex) swatch.classList.add("is-selected");
+        swatch.style.backgroundColor = hex;
+        swatch.title = hex;
+        swatch.addEventListener("click", () => {
+          this.closeContextMenu();
+          this.applyNodeColor(node, hex);
+        });
+        colorGrid.appendChild(swatch);
+      }
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "pryma-btn-compact pryma-tab-color-reset";
+      resetBtn.textContent = "Default";
+      resetBtn.addEventListener("click", () => {
+        this.closeContextMenu();
+        this.applyNodeColor(node, null);
+      });
+
+      colorSection.append(colorGrid, resetBtn);
+      menu.appendChild(colorSection);
     }
 
     document.body.appendChild(menu);
@@ -1289,6 +1342,7 @@ export class LayersModule implements PrymaModule {
         opacity: node.opacity,
         blendMode: node.blendMode,
         maskMode: node.maskMode,
+        color: node.color ?? null,
         parentId,
         pixels,
       };
@@ -1305,10 +1359,58 @@ export class LayersModule implements PrymaModule {
       opacity: node.opacity,
       blendMode: node.blendMode,
       maskMode: node.maskMode,
+      color: node.color ?? null,
       parentId,
       expanded: node.expanded,
       children,
     };
+  }
+
+  private applyNodeColor(targetNode: DocumentNode, color: string | null): void {
+    const roots: DocumentNode[] = [];
+    if (this.selectedIds.size > 1 && this.selectedIds.has(targetNode.id)) {
+      for (const id of this.selectedIds) {
+        const found = this.hub.doc.findNode(id);
+        if (found) roots.push(found);
+      }
+    } else {
+      roots.push(targetNode);
+    }
+
+    const updates: Array<{ id: string; before: string | null; after: string | null }> = [];
+    const seen = new Set<string>();
+    const collect = (node: DocumentNode) => {
+      if (!seen.has(node.id)) {
+        seen.add(node.id);
+        const before = node.color ?? null;
+        if (before !== color) {
+          updates.push({ id: node.id, before, after: color });
+        }
+      }
+      if (node.kind === "folder") {
+        for (const child of node.children) {
+          collect(child);
+        }
+      }
+    };
+
+    for (const root of roots) {
+      collect(root);
+    }
+
+    if (updates.length === 0) return;
+    this.hub.history.execute(createSetNodeColorCommand(this.hub.doc, updates));
+  }
+
+  private isHiddenByAncestor(node: DocumentNode): boolean {
+    let parentId = node.parentId;
+    while (parentId) {
+      const parent = this.hub.doc.findNode(parentId);
+      if (!parent) return false;
+      if (!parent.visible) return true;
+      parentId = parent.parentId;
+    }
+    return false;
   }
 
   private copyPixelRect(

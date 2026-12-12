@@ -1,22 +1,12 @@
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
 import { RightDockManager } from "./RightDockManager";
-import type { DocumentTabInfo, LayoutSlots, ToolId } from "./types";
-
-const PASTEL_TAB_COLORS = [
-  "#fca5a5",
-  "#fdba74",
-  "#fde047",
-  "#bef264",
-  "#86efac",
-  "#5eead4",
-  "#7dd3fc",
-  "#93c5fd",
-  "#a5b4fc",
-  "#c4b5fd",
-  "#f0abfc",
-  "#f9a8d4",
-];
+import {
+  UI_COLORS,
+  type DocumentTabInfo,
+  type LayoutSlots,
+  type ToolId,
+} from "./types";
 
 const TOOL_LABELS: Record<ToolId, string> = {
   pencil: "Pencil (B)",
@@ -316,7 +306,7 @@ export class AppShell {
     const grid = document.createElement("div");
     grid.className = "pryma-tab-color-grid";
 
-    for (const color of PASTEL_TAB_COLORS) {
+    for (const color of UI_COLORS) {
       const swatch = document.createElement("button");
       swatch.type = "button";
       swatch.className = "pryma-tab-color-swatch";

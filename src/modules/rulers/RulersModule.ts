@@ -1,3 +1,4 @@
+import { GUIDE_COLORS } from "../../core";
 import type {
   GuideLine,
   GuideLineStyle,
@@ -10,14 +11,6 @@ import type {
 
 const RULER_SIZE = 18;
 const SNAP_PRESETS = [2, 5, 10, 16, 32];
-const GUIDE_COLOR_PRESETS = [
-  "#38bdf8",
-  "#f43f5e",
-  "#22c55e",
-  "#facc15",
-  "#a855f7",
-  "#ffffff",
-];
 const TICK_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
 
 interface AngleVisualOption {
@@ -138,7 +131,7 @@ export class RulersModule implements PrymaModule {
   private readonly snapPresetBtns = new Map<number, HTMLButtonElement>();
   private readonly gridModeBtns = new Map<PixelGridMode, HTMLButtonElement>();
   private gridMode: PixelGridMode = "off";
-  private guideColorInput!: HTMLInputElement;
+  private guideColorSwatches: HTMLButtonElement[] = [];
   private readonly guideStyleBtns = new Map<GuideLineStyle, HTMLButtonElement>();
   private guideOpacityInput!: HTMLInputElement;
   private guideOpacityValue!: HTMLElement;
@@ -313,25 +306,17 @@ export class RulersModule implements PrymaModule {
     colorHeader.textContent = "Guide Color";
 
     const colorRow = document.createElement("div");
-    colorRow.className = "pryma-ruler-snap-row";
+    colorRow.className = "pryma-ruler-color-grid";
 
-    this.guideColorInput = document.createElement("input");
-    this.guideColorInput.type = "color";
-    this.guideColorInput.className = "pryma-ruler-color-input";
-    this.guideColorInput.value = this.guideColor;
-    this.guideColorInput.title = "Custom guide color";
-    this.guideColorInput.addEventListener("input", () => {
-      this.setGuideColor(this.guideColorInput.value);
-    });
-    colorRow.appendChild(this.guideColorInput);
-
-    for (const hex of GUIDE_COLOR_PRESETS) {
+    for (const hex of GUIDE_COLORS) {
       const swatch = document.createElement("button");
       swatch.type = "button";
       swatch.className = "pryma-ruler-color-dot";
+      swatch.dataset.color = hex;
       swatch.style.backgroundColor = hex;
       swatch.title = hex;
       swatch.addEventListener("click", () => this.setGuideColor(hex));
+      this.guideColorSwatches.push(swatch);
       colorRow.appendChild(swatch);
     }
 
@@ -452,9 +437,19 @@ export class RulersModule implements PrymaModule {
     this.syncSnapButtons();
   }
 
+  private syncGuideColorSwatches(): void {
+    const current = this.guideColor.toLowerCase();
+    for (const swatch of this.guideColorSwatches) {
+      swatch.classList.toggle(
+        "is-selected",
+        swatch.dataset.color?.toLowerCase() === current
+      );
+    }
+  }
+
   private setGuideColor(hex: string): void {
     this.guideColor = hex;
-    this.guideColorInput.value = hex;
+    this.syncGuideColorSwatches();
     this.persistToDocument();
     this.emitGuides();
     this.scheduleRender();
@@ -491,7 +486,7 @@ export class RulersModule implements PrymaModule {
     this.snapStep = rulers.snapStep;
     this.snapInput.value = String(rulers.snapStep);
     this.guideColor = rulers.guideColor;
-    this.guideColorInput.value = rulers.guideColor;
+    this.syncGuideColorSwatches();
     this.guideStyle = rulers.guideStyle;
     this.guideOpacity = rulers.guideOpacity;
     this.guideOpacityInput.value = String(rulers.guideOpacity);
@@ -1140,34 +1135,30 @@ export class RulersModule implements PrymaModule {
     colorLabel.textContent = "Line Color";
 
     const colorRow = document.createElement("div");
-    colorRow.className = "pryma-ruler-snap-row";
+    colorRow.className = "pryma-ruler-color-grid";
 
-    const colorInput = document.createElement("input");
-    colorInput.type = "color";
-    colorInput.className = "pryma-ruler-color-input";
-    colorInput.addEventListener("input", () => {
-      guide.color = colorInput.value;
-      this.commitGuideUpdate();
-      syncMenuState();
-    });
-    colorRow.appendChild(colorInput);
-
-    for (const hex of GUIDE_COLOR_PRESETS) {
+    const colorDots: HTMLButtonElement[] = [];
+    for (const hex of GUIDE_COLORS) {
       const dot = document.createElement("button");
       dot.type = "button";
       dot.className = "pryma-ruler-color-dot";
+      dot.dataset.color = hex;
       dot.style.backgroundColor = hex;
+      dot.title = hex;
       dot.addEventListener("click", () => {
         guide.color = hex;
         this.commitGuideUpdate();
         syncMenuState();
       });
+      colorDots.push(dot);
       colorRow.appendChild(dot);
     }
 
     const autoColorBtn = document.createElement("button");
     autoColorBtn.type = "button";
     autoColorBtn.className = "pryma-btn-compact";
+    autoColorBtn.style.gridColumn = "1 / -1";
+    autoColorBtn.style.justifySelf = "start";
     autoColorBtn.textContent = "Auto";
     autoColorBtn.title = "Inherit ruler default color";
     autoColorBtn.addEventListener("click", () => {
@@ -1184,7 +1175,13 @@ export class RulersModule implements PrymaModule {
         item.btn.classList.toggle("is-active", guide.style === item.value);
       }
 
-      colorInput.value = guide.color ?? this.guideColor;
+      const effective = (guide.color ?? this.guideColor).toLowerCase();
+      for (const dot of colorDots) {
+        dot.classList.toggle(
+          "is-selected",
+          guide.color !== undefined && dot.dataset.color?.toLowerCase() === effective
+        );
+      }
       autoColorBtn.classList.toggle("is-active", guide.color === undefined);
     };
 

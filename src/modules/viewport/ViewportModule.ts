@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GUIDE_COLOR,
   getBrushMask,
   packedToHex,
   unpackRgba,
@@ -20,9 +21,38 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
 const AUTO_GRID_THRESHOLD = 8;
 
-const EYEDROPPER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M11 7l6 6M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4z" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 7l6 6M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4z" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-)}") 3 17, crosshair`;
+function buildToolCursor(paths: string): string {
+  const crosshair = '<path d="M1 20h6M4 17v6"/>';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}</g><g transform="translate(8, 2) scale(0.625)"><g stroke="#000" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 20, crosshair`;
+}
+
+const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
+  pencil: buildToolCursor(
+    '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/>'
+  ),
+  eraser: buildToolCursor(
+    '<path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3"/><path d="M18 13.3l-6.3 -6.3"/>'
+  ),
+  bucket: buildToolCursor(
+    '<path d="M5 16l1.465 1.638a2 2 0 1 1 -3.015 .099l1.55 -1.737"/><path d="M13.737 9.737c2.299 -2.3 3.23 -5.095 2.081 -6.245c-1.15 -1.15 -3.945 -.217 -6.244 2.082c-2.3 2.299 -3.231 5.095 -2.082 6.244c1.15 1.15 3.946 .218 6.245 -2.081"/><path d="M7.492 11.818c.362 .362 .768 .676 1.208 .934l6.895 4.047c1.078 .557 2.255 -.075 3.692 -1.512c1.437 -1.437 2.07 -2.614 1.512 -3.692c-.372 -.718 -1.72 -3.017 -4.047 -6.895a6.015 6.015 0 0 0 -.934 -1.208"/>'
+  ),
+  eyedropper: buildToolCursor(
+    '<path d="M11 7l6 6"/><path d="M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4"/>'
+  ),
+  move: buildToolCursor(
+    '<path d="M18 9l3 3l-3 3"/><path d="M15 12h6"/><path d="M6 9l-3 3l3 3"/><path d="M3 12h6"/><path d="M9 18l3 3l3 -3"/><path d="M12 15v6"/><path d="M15 6l-3 -3l-3 3"/><path d="M12 3v6"/>'
+  ),
+  marquee: buildToolCursor(
+    '<path d="M4 6a2 2 0 0 1 2 -2m3 0h1.5m3 0h1.5m3 0a2 2 0 0 1 2 2m0 3v1.5m0 3v1.5m0 3a2 2 0 0 1 -2 2m-3 0h-1.5m-3 0h-1.5m-3 0a2 2 0 0 1 -2 -2m0 -3v-1.5m0 -3v-1.5m0 -3"/>'
+  ),
+  lasso: buildToolCursor(
+    '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>'
+  ),
+  zoom: buildToolCursor(
+    '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>'
+  ),
+};
 
 /**
  * Viewport module: composites the document tree, renders pixelated canvas,
@@ -57,6 +87,7 @@ export class ViewportModule implements PrymaModule {
   private zoom = 1;
 
   private gridMode: PixelGridMode = "off";
+  private showActivePixelIndicator = false;
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
@@ -83,7 +114,7 @@ export class ViewportModule implements PrymaModule {
   private guides: GuideLine[] = [];
   private guidePreview: GuideLine | null = null;
   private guidesVisible = true;
-  private guideColor = "#38bdf8";
+  private guideColor = DEFAULT_GUIDE_COLOR;
   private guideStyle: GuideLineStyle = "solid";
   private guideOpacity = 85;
   private lastTransformKey = "";
@@ -661,15 +692,15 @@ export class ViewportModule implements PrymaModule {
     } else if (this.isSpaceDown || this.activeTool === "hand") {
       this.canvas.style.cursor = "grab";
     } else if (this.activeTool === "zoom") {
-      this.canvas.style.cursor = "zoom-in";
+      this.canvas.style.cursor = TOOL_CURSORS.zoom!;
     } else if (this.activeTool === "eyedropper") {
-      this.canvas.style.cursor = EYEDROPPER_CURSOR;
+      this.canvas.style.cursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
       this.canvas.style.cursor = this.transformOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
       this.canvas.style.cursor = "not-allowed";
     } else {
-      this.canvas.style.cursor = "crosshair";
+      this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? "crosshair";
     }
   }
 
@@ -839,7 +870,9 @@ export class ViewportModule implements PrymaModule {
         this.resizePreview.y,
         this.resizePreview.size,
         this.resizePreview.shape,
-        `${this.resizePreview.size}px`
+        `${this.resizePreview.size}px`,
+        this.activeTool === "eraser" ? "erase" : "color",
+        state.primaryColor
       );
     } else if (
       !this.isPanning &&
@@ -857,9 +890,18 @@ export class ViewportModule implements PrymaModule {
     ) {
       const showBrush =
         this.activeTool === "pencil" || this.activeTool === "eraser";
-      if ((showBrush && this.cursorInViewport) || this.cursorInside) {
+      if (
+        (showBrush && this.cursorInViewport) ||
+        (!showBrush && this.showActivePixelIndicator && this.cursorInside)
+      ) {
         const size = showBrush ? this.brushSize : 1;
         const shape = showBrush ? this.brushShape : "square";
+        const previewMode =
+          this.activeTool === "pencil"
+            ? "color"
+            : this.activeTool === "eraser"
+              ? "erase"
+              : "outline";
         this.renderBrushOutline(
           ctx,
           drawX,
@@ -867,7 +909,10 @@ export class ViewportModule implements PrymaModule {
           this.cursorPx,
           this.cursorPy,
           size,
-          shape
+          shape,
+          undefined,
+          previewMode,
+          state.primaryColor
         );
       }
     }
@@ -1032,7 +1077,9 @@ export class ViewportModule implements PrymaModule {
     cy: number,
     size: number,
     shape: BrushShape,
-    label?: string
+    label?: string,
+    mode: "outline" | "color" | "erase" = "outline",
+    fillColor?: number
   ): void {
     const s = Math.max(1, size);
     const half = Math.floor((s - 1) / 2);
@@ -1043,49 +1090,93 @@ export class ViewportModule implements PrymaModule {
     ctx.save();
     ctx.beginPath();
 
-    if (shape === "square" || s <= 2) {
-      const px = Math.round(drawX + xBase * z) + 0.5;
-      const py = Math.round(drawY + yBase * z) + 0.5;
-      const pw = Math.round(s * z) - 1;
-      ctx.rect(px, py, Math.max(1, pw), Math.max(1, pw));
-    } else {
-      const mask = getBrushMask(s, shape);
-      for (let y = 0; y < s; y++) {
-        const rowOffset = y * s;
-        const py0 = Math.round(drawY + (yBase + y) * z) + 0.5;
-        const py1 = Math.round(drawY + (yBase + y + 1) * z) + 0.5;
-        for (let x = 0; x < s; x++) {
-          const idx = rowOffset + x;
-          if (mask[idx] === 0) continue;
-
-          const px0 = Math.round(drawX + (xBase + x) * z) + 0.5;
-          const px1 = Math.round(drawX + (xBase + x + 1) * z) + 0.5;
-
-          if (x === 0 || mask[idx - 1] === 0) {
-            ctx.moveTo(px0, py0);
-            ctx.lineTo(px0, py1);
-          }
-          if (x === s - 1 || mask[idx + 1] === 0) {
-            ctx.moveTo(px1, py0);
-            ctx.lineTo(px1, py1);
-          }
-          if (y === 0 || mask[idx - s] === 0) {
-            ctx.moveTo(px0, py0);
-            ctx.lineTo(px1, py0);
-          }
-          if (y === s - 1 || mask[idx + s] === 0) {
-            ctx.moveTo(px0, py1);
-            ctx.lineTo(px1, py1);
+    if (mode !== "outline") {
+      if (shape === "square" || s <= 2) {
+        const px0 = Math.round(drawX + xBase * z);
+        const py0 = Math.round(drawY + yBase * z);
+        const px1 = Math.round(drawX + (xBase + s) * z);
+        const py1 = Math.round(drawY + (yBase + s) * z);
+        ctx.rect(px0, py0, Math.max(1, px1 - px0), Math.max(1, py1 - py0));
+      } else {
+        const mask = getBrushMask(s, shape);
+        for (let y = 0; y < s; y++) {
+          const rowOffset = y * s;
+          const py0 = Math.round(drawY + (yBase + y) * z);
+          const py1 = Math.round(drawY + (yBase + y + 1) * z);
+          let x = 0;
+          while (x < s) {
+            if (mask[rowOffset + x] === 0) {
+              x++;
+              continue;
+            }
+            const xStart = x;
+            while (x + 1 < s && mask[rowOffset + x + 1] !== 0) {
+              x++;
+            }
+            const px0 = Math.round(drawX + (xBase + xStart) * z);
+            const px1 = Math.round(drawX + (xBase + x + 1) * z);
+            ctx.rect(px0, py0, px1 - px0, py1 - py0);
+            x++;
           }
         }
       }
-    }
 
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-    ctx.stroke();
+      if (mode === "color" && fillColor !== undefined) {
+        const [r, g, b, a] = unpackRgba(fillColor);
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+        ctx.fill();
+      } else if (this.checkerPattern) {
+        ctx.save();
+        ctx.translate(drawX, drawY);
+        ctx.fillStyle = this.checkerPattern;
+        ctx.fill();
+        ctx.restore();
+      }
+    } else {
+      if (shape === "square" || s <= 2) {
+        const px = Math.round(drawX + xBase * z) + 0.5;
+        const py = Math.round(drawY + yBase * z) + 0.5;
+        const pw = Math.round(s * z) - 1;
+        ctx.rect(px, py, Math.max(1, pw), Math.max(1, pw));
+      } else {
+        const mask = getBrushMask(s, shape);
+        for (let y = 0; y < s; y++) {
+          const rowOffset = y * s;
+          const py0 = Math.round(drawY + (yBase + y) * z) + 0.5;
+          const py1 = Math.round(drawY + (yBase + y + 1) * z) + 0.5;
+          for (let x = 0; x < s; x++) {
+            const idx = rowOffset + x;
+            if (mask[idx] === 0) continue;
+
+            const px0 = Math.round(drawX + (xBase + x) * z) + 0.5;
+            const px1 = Math.round(drawX + (xBase + x + 1) * z) + 0.5;
+
+            if (x === 0 || mask[idx - 1] === 0) {
+              ctx.moveTo(px0, py0);
+              ctx.lineTo(px0, py1);
+            }
+            if (x === s - 1 || mask[idx + 1] === 0) {
+              ctx.moveTo(px1, py0);
+              ctx.lineTo(px1, py1);
+            }
+            if (y === 0 || mask[idx - s] === 0) {
+              ctx.moveTo(px0, py0);
+              ctx.lineTo(px1, py0);
+            }
+            if (y === s - 1 || mask[idx + s] === 0) {
+              ctx.moveTo(px0, py1);
+              ctx.lineTo(px1, py1);
+            }
+          }
+        }
+      }
+
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.stroke();
+    }
 
     if (label) {
       const labelX = Math.round(drawX + (xBase + s) * z) + 8;

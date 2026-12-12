@@ -2,6 +2,7 @@ import { compositeNodeTree } from "./blendOps";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
+  DEFAULT_GUIDE_COLOR,
   packRgba,
   type BlendMode,
   type DocumentNode,
@@ -33,6 +34,7 @@ interface OpenTab {
  */
 export class DocumentStore {
   private state: DocumentState;
+  private selectedNodeIds: string[] = [];
   private tabs: OpenTab[] = [];
   private activeTabId: string | null = null;
   private layerCounter = 1;
@@ -287,6 +289,63 @@ export class DocumentStore {
     this.events.emit("layer:selected", { nodeId });
   }
 
+  getSelectedNodeIds(): string[] {
+    if (this.selectedNodeIds.length > 0) {
+      return [...this.selectedNodeIds];
+    }
+    return this.state.activeNodeId ? [this.state.activeNodeId] : [];
+  }
+
+  setSelectedNodeIds(nodeIds: string[]): void {
+    const valid: string[] = [];
+    const seen = new Set<string>();
+    for (const id of nodeIds) {
+      if (seen.has(id) || !this.findNode(id)) continue;
+      seen.add(id);
+      valid.push(id);
+    }
+    this.selectedNodeIds = valid;
+  }
+
+  /**
+   * Resolves all unique leaf LayerNodes from a set of nodes (expanding folders recursively).
+   */
+  collectLayersFromNodes(nodes: DocumentNode[]): LayerNode[] {
+    const out: LayerNode[] = [];
+    const seen = new Set<string>();
+    const walk = (list: DocumentNode[]) => {
+      for (const node of list) {
+        if (node.kind === "layer") {
+          if (!seen.has(node.id)) {
+            seen.add(node.id);
+            out.push(node);
+          }
+        } else {
+          walk(node.children);
+        }
+      }
+    };
+    walk(nodes);
+    return out;
+  }
+
+  /**
+   * Returns all unique LayerNodes currently targeted by multi-selection or the active node.
+   */
+  getSelectedLayers(): LayerNode[] {
+    const ids = this.getSelectedNodeIds();
+    const nodes: DocumentNode[] = [];
+    for (const id of ids) {
+      const node = this.findNode(id);
+      if (node) nodes.push(node);
+    }
+    if (nodes.length === 0) {
+      const active = this.getActiveNode();
+      if (active) nodes.push(active);
+    }
+    return this.collectLayersFromNodes(nodes);
+  }
+
   createLayerNode(name?: string, parentId: string | null = null): LayerNode {
     const label = name ?? `Layer ${this.layerCounter++}`;
     return {
@@ -414,6 +473,7 @@ export class DocumentStore {
       opacity?: number;
       blendMode?: BlendMode;
       maskMode?: MaskMode;
+      color?: string | null;
       expanded?: boolean;
     }
   ): void {
@@ -431,11 +491,17 @@ export class DocumentStore {
     if (patch.maskMode !== undefined) {
       node.maskMode = patch.maskMode;
     }
+    if (patch.color !== undefined) {
+      node.color = patch.color;
+    }
     if (patch.expanded !== undefined && node.kind === "folder") {
       node.expanded = patch.expanded;
     }
 
     this.events.emit("layer:updated", { nodeId });
+    if (patch.color !== undefined) {
+      this.markActiveDirty();
+    }
     if (
       patch.visible !== undefined ||
       patch.opacity !== undefined ||
@@ -623,7 +689,7 @@ export class DocumentStore {
         guidesVisible: true,
         pixelGridMode: "off",
         snapStep: 5,
-        guideColor: "#38bdf8",
+        guideColor: DEFAULT_GUIDE_COLOR,
         guideStyle: "solid",
         guideOpacity: 85,
         guides: [],

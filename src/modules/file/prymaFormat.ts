@@ -1,3 +1,4 @@
+import { DEFAULT_GUIDE_COLOR } from "../../core";
 import type {
   BlendMode,
   DocumentNode,
@@ -17,6 +18,7 @@ interface SerializedLayer {
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  color?: string | null;
   parentId: string | null;
   pixelsBase64: string;
 }
@@ -29,6 +31,7 @@ interface SerializedFolder {
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  color?: string | null;
   parentId: string | null;
   expanded: boolean;
   children: SerializedNode[];
@@ -155,7 +158,7 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
     guideColor:
       typeof raw?.guideColor === "string" && /^#[0-9a-fA-F]{6}$/.test(raw.guideColor)
         ? raw.guideColor
-        : "#38bdf8",
+        : DEFAULT_GUIDE_COLOR,
     guideStyle: validStyle,
     guideOpacity:
       typeof raw?.guideOpacity === "number"
@@ -202,6 +205,7 @@ function serializeNode(node: DocumentNode): SerializedNode {
       opacity: node.opacity,
       blendMode: node.blendMode,
       maskMode: node.maskMode,
+      color: node.color ?? null,
       parentId: node.parentId,
       pixelsBase64: uint32ToBase64(node.pixels),
     };
@@ -214,6 +218,7 @@ function serializeNode(node: DocumentNode): SerializedNode {
     opacity: node.opacity,
     blendMode: node.blendMode,
     maskMode: node.maskMode,
+    color: node.color ?? null,
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map(serializeNode),
@@ -224,6 +229,7 @@ function deserializeNode(
   node: SerializedNode,
   expectedPixelLen: number
 ): DocumentNode {
+  const color = typeof node.color === "string" ? node.color : null;
   if (node.kind === "layer") {
     const pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
     const layer: LayerNode = {
@@ -234,6 +240,7 @@ function deserializeNode(
       opacity: node.opacity,
       blendMode: node.blendMode ?? "normal",
       maskMode: node.maskMode ?? "normal",
+      color,
       parentId: node.parentId,
       pixels,
     };
@@ -248,6 +255,7 @@ function deserializeNode(
     opacity: node.opacity,
     blendMode: node.blendMode ?? "pass-through",
     maskMode: node.maskMode ?? "normal",
+    color,
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map((c) => deserializeNode(c, expectedPixelLen)),

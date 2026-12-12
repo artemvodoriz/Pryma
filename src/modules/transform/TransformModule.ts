@@ -2,9 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   packRgba,
   type Command,
-  type DocumentNode,
   type GuideLine,
-  type LayerNode,
   type PackedColor,
   type PixelPatch,
   type PrymaHub,
@@ -14,6 +12,13 @@ import {
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "../../core";
+import {
+  buildRotSpriteBuffer,
+  sampleRotSpriteMode,
+  type RotSpriteBuffer,
+} from "./rotSprite";
+
+type TransformSamplingMode = "rotsprite" | "nearest";
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -42,6 +47,7 @@ interface TransformLayerTarget {
   beforePixels: Uint32Array;
   basePixels: Uint32Array;
   srcPixels: Uint32Array;
+  rotCache: RotSpriteBuffer | null;
 }
 
 interface ActiveTransform {
@@ -111,6 +117,8 @@ export class TransformModule implements PrymaModule {
   private angleInput!: HTMLInputElement;
   private skewXInput!: HTMLInputElement;
   private skewYInput!: HTMLInputElement;
+  private samplingMode: TransformSamplingMode = "rotsprite";
+  private readonly samplingButtons = new Map<TransformSamplingMode, HTMLButtonElement>();
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -259,6 +267,39 @@ export class TransformModule implements PrymaModule {
     });
     syGroup.append(this.skewYInput);
 
+    const methodGroup = document.createElement("div");
+    methodGroup.className = "pryma-option-group";
+    const methods: Array<{ mode: TransformSamplingMode; label: string; title: string }> = [
+      {
+        mode: "rotsprite",
+        label: "RotSprite",
+        title: "RotSprite pixel-art preserving sampling",
+      },
+      {
+        mode: "nearest",
+        label: "Nearest",
+        title: "Nearest-neighbor sampling",
+      },
+    ];
+    for (const def of methods) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.classList.toggle("is-active", def.mode === this.samplingMode);
+      btn.addEventListener("click", () => {
+        if (this.samplingMode === def.mode) return;
+        this.samplingMode = def.mode;
+        for (const [mode, b] of this.samplingButtons) {
+          b.classList.toggle("is-active", mode === this.samplingMode);
+        }
+        this.applyPreview();
+      });
+      this.samplingButtons.set(def.mode, btn);
+      methodGroup.appendChild(btn);
+    }
+
     const applyBtn = document.createElement("button");
     applyBtn.type = "button";
     applyBtn.className = "pryma-option-btn is-active";
@@ -281,6 +322,7 @@ export class TransformModule implements PrymaModule {
       aGroup,
       sxGroup,
       syGroup,
+      methodGroup,
       applyBtn,
       cancelBtn
     );
@@ -401,12 +443,12 @@ export class TransformModule implements PrymaModule {
 
   private startTransform(layerId?: string): void {
     const state = this.hub.doc.getState();
-    const targetNode = layerId
-      ? this.hub.doc.findNode(layerId)
-      : this.hub.doc.getActiveNode();
-    if (!targetNode) return;
-
-    const layers = this.collectTargetLayers(targetNode);
+    const layers = layerId
+      ? (() => {
+          const target = this.hub.doc.findNode(layerId);
+          return target ? this.hub.doc.collectLayersFromNodes([target]) : [];
+        })()
+      : this.hub.doc.getSelectedLayers();
     if (layers.length === 0) return;
 
     const docW = state.width;
@@ -486,6 +528,7 @@ export class TransformModule implements PrymaModule {
         beforePixels,
         basePixels,
         srcPixels,
+        rotCache: null,
       });
     }
 
@@ -516,15 +559,6 @@ export class TransformModule implements PrymaModule {
     this.syncInputs();
     this.applyPreview();
     this.pushLocalSnapshot();
-  }
-
-  private collectTargetLayers(node: DocumentNode): LayerNode[] {
-    if (node.kind === "layer") return [node];
-    const out: LayerNode[] = [];
-    for (const child of node.children) {
-      out.push(...this.collectTargetLayers(child));
-    }
-    return out;
   }
 
   private commitTransform(): void {
@@ -941,20 +975,69 @@ export class TransformModule implements PrymaModule {
     const minPY = Math.max(0, Math.floor(minY) - 1);
     const maxPY = Math.min(tr.docH - 1, Math.ceil(maxY) + 1);
 
+    const normalizedAngle = ((tr.angleDeg % 360) + 360) % 360;
+    const isOrthoAngle =
+      normalizedAngle === 0 ||
+      normalizedAngle === 90 ||
+      normalizedAngle === 180 ||
+      normalizedAngle === 270;
+    const isOrthoNoSkew =
+      tr.skewXDeg === 0 && tr.skewYDeg === 0 && isOrthoAngle;
+    const tryRotSprite = this.samplingMode === "rotsprite" && !isOrthoNoSkew;
+
+    const l0 = this.worldToLocal(tr, 0, 0);
+    const lx1 = this.worldToLocal(tr, 1, 0);
+    const ly1 = this.worldToLocal(tr, 0, 1);
+
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
       node.pixels.set(target.basePixels);
 
+      if (tryRotSprite && !target.rotCache) {
+        target.rotCache = buildRotSpriteBuffer(target.srcPixels, tr.srcW, tr.srcH);
+      }
+
+      const rot = tryRotSprite ? target.rotCache : null;
+      const useRot = Boolean(rot && rot.factor > 1 && l0 && lx1 && ly1);
+      const samplePixels = useRot ? rot!.pixels : target.srcPixels;
+      const sampleW = useRot ? rot!.width : tr.srcW;
+      const sampleH = useRot ? rot!.height : tr.srcH;
+
+      const stepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
+      const stepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
+      const stepYx = l0 && ly1 ? ((ly1.x - l0.x) / tr.width) * sampleW : 0;
+      const stepYy = l0 && ly1 ? ((ly1.y - l0.y) / tr.height) * sampleH : 0;
+
       for (let py = minPY; py <= maxPY; py++) {
         for (let px = minPX; px <= maxPX; px++) {
           const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
           if (!local) continue;
-          const sx = Math.floor((local.x / tr.width) * tr.srcW);
-          const sy = Math.floor((local.y / tr.height) * tr.srcH);
-          if (sx < 0 || sy < 0 || sx >= tr.srcW || sy >= tr.srcH) continue;
 
-          const src = target.srcPixels[sy * tr.srcW + sx];
+          const fx = (local.x / tr.width) * sampleW;
+          const fy = (local.y / tr.height) * sampleH;
+
+          let src: number;
+          if (useRot) {
+            if (fx < -1 || fy < -1 || fx > sampleW + 1 || fy > sampleH + 1) continue;
+            src = sampleRotSpriteMode(
+              samplePixels,
+              sampleW,
+              sampleH,
+              fx,
+              fy,
+              stepXx,
+              stepXy,
+              stepYx,
+              stepYy
+            );
+          } else {
+            const sx = Math.floor(fx);
+            const sy = Math.floor(fy);
+            if (sx < 0 || sy < 0 || sx >= sampleW || sy >= sampleH) continue;
+            src = samplePixels[sy * sampleW + sx];
+          }
+
           if (src === 0) continue;
 
           const idx = py * tr.docW + px;

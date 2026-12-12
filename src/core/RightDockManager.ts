@@ -401,7 +401,12 @@ export class RightDockManager {
 
     const filtered = order.filter((id) => id !== this.dragState?.panelId);
     if (filtered.length === 0) {
-      lineEl.hidden = true;
+      if (zone === "icon") {
+        lineEl.style.top = "3px";
+        lineEl.hidden = false;
+      } else {
+        lineEl.hidden = true;
+      }
       return;
     }
 
