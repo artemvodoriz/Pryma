@@ -162,7 +162,7 @@ export class LayersModule implements PrymaModule {
     addLayerBtn.className = "pryma-icon-btn";
     addLayerBtn.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12h6"/><path d="M12 9v6"/><path d="M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/></svg>';
-    addLayerBtn.title = "New Layer (Cmd/Ctrl+N)";
+    addLayerBtn.title = "New Layer (Cmd/Ctrl+Shift+N)";
     addLayerBtn.addEventListener("click", () => this.handleAddNode("layer"));
 
     const addFolderBtn = document.createElement("button");
@@ -170,7 +170,7 @@ export class LayersModule implements PrymaModule {
     addFolderBtn.className = "pryma-icon-btn";
     addFolderBtn.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5"/><path d="M16 19h6"/><path d="M19 16v6"/></svg>';
-    addFolderBtn.title = "New Group (Cmd/Ctrl+G)";
+    addFolderBtn.title = "New Folder (Cmd/Ctrl+Shift+F)";
     addFolderBtn.addEventListener("click", () => this.handleAddNode("folder"));
 
     this.deleteBtn = document.createElement("button");
@@ -250,12 +250,21 @@ export class LayersModule implements PrymaModule {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.hub.doc.hasActiveDocument()) return;
       if (this.isInputFocused(e.target)) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
 
-      if (e.code === "KeyN") {
+      if (this.hub.hotkeys.matches(e, "layers.new-layer")) {
         e.preventDefault();
         this.handleAddNode("layer");
-      } else if (e.code === "KeyG") {
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.new-folder")) {
+        e.preventDefault();
+        this.handleAddNode("folder");
+        return;
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+
+      if (e.code === "KeyG") {
         e.preventDefault();
         if (this.selectedIds.size > 1) {
           this.handleGroupSelected();

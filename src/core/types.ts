@@ -529,6 +529,7 @@ export interface CoreEventMap {
   "viewport:grid-mode": { mode: PixelGridMode };
   "viewport:zoom-at": { factor: number; px: number; py: number };
   "viewport:set-zoom": { zoom: number };
+  "viewport:fit": Record<string, never>;
   "viewport:pointerdown": ViewportPointerPayload;
   "viewport:pointermove": ViewportPointerPayload;
   "viewport:pointerup": ViewportPointerPayload;

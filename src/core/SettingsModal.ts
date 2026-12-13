@@ -15,6 +15,7 @@ const CATEGORY_ORDER: HotkeyCategory[] = [
   "Tools",
   "File",
   "Edit",
+  "Layers",
   "Selection",
   "View",
   "Timeline",
@@ -234,9 +235,9 @@ export class SettingsModal {
     savedRow.append(savedLbl, savedInput);
 
     const saveHistSwitch = createToggleSwitch({
-      label: "Save History in File",
+      label: "Save History After Closing File",
       checked: this.hub.saveHistoryInFile,
-      title: "Persist recent history states inside .pryma project files",
+      title: "Persist recent history states inside .pryma project files after closing",
       onChange: (checked) => {
         this.hub.saveHistoryInFile = checked;
         savedInput.disabled = !checked;

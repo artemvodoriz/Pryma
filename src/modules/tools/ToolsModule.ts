@@ -130,6 +130,7 @@ export class ToolsModule implements PrymaModule {
 
   // Scrubby zoom drag state (Z)
   private isZoomDragging = false;
+  private currentZoom = 1;
   private zoomAnchor: Point = { x: 0, y: 0 };
   private zoomStartClientX = 0;
   private zoomLastClientX = 0;
@@ -870,6 +871,9 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.on("tool:select", ({ toolId }) => {
         this.setTool(toolId, false);
       }),
+      this.hub.events.on("viewport:zoom", ({ zoom }) => {
+        this.currentZoom = zoom;
+      }),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e)),
@@ -906,8 +910,6 @@ export class ToolsModule implements PrymaModule {
         toolId === "airbrush"
       ) {
         this.openBrushContextMenu(rect.left, rect.top);
-      } else if (toolId === "lasso") {
-        this.openLassoContextMenu(rect.left, rect.top);
       } else {
         this.closeBrushContextMenu();
       }
@@ -1007,11 +1009,15 @@ export class ToolsModule implements PrymaModule {
     if (this.activeTool === "zoom") {
       if (e.button !== 0 && e.button !== 2) return;
       if (e.button === 2) {
-        this.hub.events.emit("viewport:zoom-at", {
-          factor: 1 / 1.5,
-          px: e.x,
-          py: e.y,
-        });
+        if (e.altKey) {
+          this.hub.events.emit("viewport:set-zoom", { zoom: 1 });
+        } else {
+          this.hub.events.emit("viewport:zoom-at", {
+            factor: this.computeZoomClickFactor(-1, e.shiftKey),
+            px: e.x,
+            py: e.y,
+          });
+        }
         return;
       }
       this.isZoomDragging = true;
@@ -1076,10 +1082,10 @@ export class ToolsModule implements PrymaModule {
         }
         return;
       }
-      if (this.activeTool === "lasso" && e.button === 2) {
+      if (e.button === 2) {
         const { width, height } = this.hub.doc.getState();
         if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
-          this.openLassoContextMenu(e.clientX, e.clientY);
+          this.deselect();
         }
         return;
       }
@@ -1153,11 +1159,15 @@ export class ToolsModule implements PrymaModule {
     if (this.isZoomDragging) {
       this.isZoomDragging = false;
       if (!this.zoomHasDragged) {
-        this.hub.events.emit("viewport:zoom-at", {
-          factor: e.altKey ? 1 / 1.5 : 1.5,
-          px: this.zoomAnchor.x,
-          py: this.zoomAnchor.y,
-        });
+        if (e.altKey) {
+          this.hub.events.emit("viewport:fit", {});
+        } else {
+          this.hub.events.emit("viewport:zoom-at", {
+            factor: this.computeZoomClickFactor(1, e.shiftKey),
+            px: this.zoomAnchor.x,
+            py: this.zoomAnchor.y,
+          });
+        }
       }
       return;
     }
@@ -1734,79 +1744,6 @@ export class ToolsModule implements PrymaModule {
     return target.startBuffer[y * docWidth + x];
   }
 
-  private openLassoContextMenu(clientX: number, clientY: number): void {
-    this.closeBrushContextMenu();
-
-    const menu = document.createElement("div");
-    menu.className = "pryma-brush-menu";
-    menu.addEventListener("pointerdown", (e) => e.stopPropagation());
-
-    const title = document.createElement("div");
-    title.className = "pryma-ruler-popover-title";
-    title.textContent = "Lasso Settings";
-
-    const polySwitch = createToggleSwitch({
-      label: "Polygonal",
-      checked: this.polygonalLasso,
-      title: "Polygonal Lasso mode (or hold Cmd while using Lasso)",
-      onChange: (checked) => {
-        this.setPolygonalLasso(checked);
-      },
-    });
-
-    const modeRow = document.createElement("div");
-    modeRow.className = "pryma-brush-menu-row";
-    const modeLbl = document.createElement("span");
-    modeLbl.className = "pryma-ruler-popover-label";
-    modeLbl.textContent = "Mode";
-    const modeBtnsWrap = document.createElement("div");
-    modeBtnsWrap.className = "pryma-ruler-snap-row";
-
-    const modes: Array<{ mode: SelectionMode; label: string }> = [
-      { mode: "replace", label: "Replace" },
-      { mode: "add", label: "Add" },
-      { mode: "subtract", label: "Sub" },
-    ];
-    const modeBtns: Array<{ mode: SelectionMode; btn: HTMLButtonElement }> = [];
-    for (const def of modes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `pryma-btn-compact ${
-        this.selectionMode === def.mode ? "is-active" : ""
-      }`;
-      btn.textContent = def.label;
-      btn.addEventListener("click", () => {
-        this.selectionMode = def.mode;
-        this.syncSelectionModeButtons();
-        this.emitLassoState();
-        for (const item of modeBtns) {
-          item.btn.classList.toggle("is-active", item.mode === def.mode);
-        }
-      });
-      modeBtns.push({ mode: def.mode, btn });
-      modeBtnsWrap.appendChild(btn);
-    }
-    modeRow.append(modeLbl, modeBtnsWrap);
-
-    menu.append(title, polySwitch.row, modeRow);
-    document.body.appendChild(menu);
-
-    const rect = menu.getBoundingClientRect();
-    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
-    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
-    menu.style.left = `${Math.max(8, left)}px`;
-    menu.style.top = `${Math.max(8, top)}px`;
-
-    const onOutside = (e: PointerEvent) => {
-      if (e.target instanceof Node && !menu.contains(e.target)) {
-        this.closeBrushContextMenu();
-      }
-    };
-    this.brushMenuOutsideHandler = onOutside;
-    window.addEventListener("pointerdown", onOutside, true);
-    this.brushContextMenu = menu;
-  }
-
   private openBrushContextMenu(clientX: number, clientY: number): void {
     this.closeBrushContextMenu();
 
@@ -2252,6 +2189,20 @@ export class ToolsModule implements PrymaModule {
     this.hub.history.execute(
       createSelectionCommand(this.hub.doc, "Deselect", beforeMask, afterMask)
     );
+  }
+
+  private computeZoomClickFactor(dir: -1 | 1, shiftKey: boolean): number {
+    if (!shiftKey) {
+      return dir === 1 ? 1.5 : 1 / 1.5;
+    }
+    const zoom = Math.max(0.01, this.currentZoom);
+    const pct = Math.round(zoom * 100);
+    if (dir === 1) {
+      const nextPct = pct % 100 === 0 ? pct + 100 : Math.ceil(pct / 100) * 100;
+      return nextPct / 100 / zoom;
+    }
+    const nextPct = pct % 100 === 0 ? pct - 100 : Math.floor(pct / 100) * 100;
+    return nextPct >= 100 ? nextPct / 100 / zoom : 1 / 1.5;
   }
 
   private beginSelection(

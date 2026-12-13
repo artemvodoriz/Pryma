@@ -497,6 +497,9 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("viewport:set-zoom", ({ zoom }) => {
         this.applyZoomAroundCenter(zoom);
       }),
+      this.hub.events.on("viewport:fit", () => {
+        this.fitToViewport();
+      }),
       this.hub.events.on("selection:changed", ({ hasSelection }) => {
         if (hasSelection) {
           this.startAntTimer();

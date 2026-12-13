@@ -43,6 +43,7 @@ export class AppShell {
   private readonly statusCoords: HTMLElement;
   private readonly statusZoom: HTMLElement;
   private readonly statusTool: HTMLElement;
+  private readonly statusHint: HTMLElement;
   private readonly rightDock: RightDockManager;
   private tabContextMenu: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
@@ -118,12 +119,15 @@ export class AppShell {
     this.statusCoords = this.createStatusItem("X: —  Y: —");
     this.statusZoom = this.createStatusItem("100%");
     this.statusTool = this.createStatusItem(TOOL_LABELS.pencil);
+    this.statusHint = this.createStatusItem(this.getToolHint("pencil"));
+    this.statusHint.classList.add("pryma-status-hint");
 
     this.statusBar.append(
       this.statusSize,
       this.statusCoords,
       this.statusZoom,
-      this.statusTool
+      this.statusTool,
+      this.statusHint
     );
 
     root.append(
@@ -170,6 +174,33 @@ export class AppShell {
     this.unsubscribers.length = 0;
   }
 
+  private getToolHint(toolId: string): string {
+    const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+    const opt = isMac ? "Option" : "Alt";
+    const cmd = isMac ? "Cmd" : "Ctrl";
+    switch (toolId) {
+      case "pencil":
+      case "airbrush":
+        return `Hold ${opt}: Eyedropper  •  Hold Shift: Line`;
+      case "eraser":
+        return "Hold Shift: Line";
+      case "marquee":
+        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  RMB: Deselect`;
+      case "lasso":
+        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  Hold ${cmd}: Polygonal  •  RMB: Deselect`;
+      case "zoom":
+        return `LMB: Zoom In  •  RMB: Zoom Out  •  Shift+Click: ±100%  •  ${opt}+LMB: Fit  •  ${opt}+RMB: 100%`;
+      case "eyedropper":
+        return "LMB: Primary Color  •  RMB: Secondary Color";
+      case "bucket":
+        return "LMB: Fill Primary  •  RMB: Fill Secondary";
+      case "crop":
+        return "Enter: Apply  •  Esc: Draw Crop Box";
+      default:
+        return "";
+    }
+  }
+
   private createStatusItem(initialText: string): HTMLElement {
     const el = document.createElement("span");
     el.className = "pryma-status-item";
@@ -206,6 +237,7 @@ export class AppShell {
       }),
       this.events.on("tool:changed", ({ toolId }) => {
         this.statusTool.textContent = TOOL_LABELS[toolId] ?? toolId;
+        this.statusHint.textContent = this.getToolHint(toolId);
       })
     );
   }

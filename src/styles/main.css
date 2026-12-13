@@ -478,6 +478,14 @@ body,
   white-space: nowrap;
 }
 
+.pryma-status-hint {
+  min-width: 0;
+  color: var(--text-muted);
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pryma-btn-compact {
   height: 22px;
   padding: 0 8px;

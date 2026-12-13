@@ -4,6 +4,7 @@ export type HotkeyCategory =
   | "Tools"
   | "File"
   | "Edit"
+  | "Layers"
   | "Selection"
   | "View"
   | "Timeline";
@@ -47,8 +48,12 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   { id: "color.swap", category: "Edit", label: "Swap Primary / Secondary Color", defaultCombo: "KeyX" },
   { id: "color.reset", category: "Edit", label: "Reset Colors to Default", defaultCombo: "KeyD" },
 
+  // Layers
+  { id: "layers.new-layer", category: "Layers", label: "New Layer", defaultCombo: "Mod+Shift+KeyN" },
+  { id: "layers.new-folder", category: "Layers", label: "New Folder", defaultCombo: "Mod+Shift+KeyF" },
+
   // Selection
-  { id: "selection.deselect", category: "Selection", label: "Deselect", defaultCombo: "Mod+KeyD" },
+  { id: "selection.deselect", category: "Selection", label: "Deselect", defaultCombo: "Escape" },
   { id: "selection.clear", category: "Selection", label: "Clear Selected Pixels", defaultCombo: "Delete" },
 
   // View
