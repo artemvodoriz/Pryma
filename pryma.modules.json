@@ -4,6 +4,7 @@
     "mod-viewport": true,
     "mod-rulers": true,
     "mod-layers": true,
+    "mod-refboard": true,
     "mod-timeline": true,
     "mod-tools": true,
     "mod-crop": true,

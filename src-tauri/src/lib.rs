@@ -8,11 +8,39 @@ fn read_pryma_file(path: String) -> Result<Vec<u8>, String> {
   std::fs::read(&path).map_err(|e| format!("Failed to read file: {e}"))
 }
 
+#[tauri::command]
+fn read_clipboard_image() -> Result<Option<String>, String> {
+  #[cfg(target_os = "macos")]
+  {
+    let script = r#"ObjC.import("AppKit"); const pb = $.NSPasteboard.generalPasteboard; const img = $.NSImage.alloc.initWithPasteboard(pb); img && !img.isNil() ? $.NSBitmapImageRep.imageRepWithData(img.TIFFRepresentation).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $()).base64EncodedStringWithOptions(0).js : """#;
+    let output = std::process::Command::new("osascript")
+      .arg("-l")
+      .arg("JavaScript")
+      .arg("-e")
+      .arg(script)
+      .output()
+      .map_err(|e| format!("Failed to read clipboard: {e}"))?;
+    if !output.status.success() {
+      return Ok(None);
+    }
+    let b64 = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if b64.is_empty() {
+      Ok(None)
+    } else {
+      Ok(Some(b64))
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    Ok(None)
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![write_pryma_file, read_pryma_file])
+    .invoke_handler(tauri::generate_handler![write_pryma_file, read_pryma_file, read_clipboard_image])
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {

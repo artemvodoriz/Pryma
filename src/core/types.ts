@@ -176,6 +176,27 @@ export interface ViewportCamera {
   zoom: number;
 }
 
+export interface ReferenceItem {
+  id: string;
+  name: string;
+  /** Optimized image data URL (max 1500px longer side) */
+  dataUrl: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  placed: boolean;
+  visible: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  flipX: boolean;
+  flipY: boolean;
+  opacity: number;
+}
+
 export interface DocumentState {
   id: string;
   name: string;
@@ -193,6 +214,7 @@ export interface DocumentState {
   camera: ViewportCamera | null;
   rulers: RulerSettings;
   timeline: TimelineData;
+  references: ReferenceItem[];
 }
 
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
@@ -397,6 +419,12 @@ export interface CoreEventMap {
   "hotkeys:changed": Record<string, never>;
   "modules:changed": Record<string, never>;
   "settings:open": { tab?: "general" | "hotkeys" | "modules" };
+  "refboard:changed": Record<string, never>;
+  "refboard:transform-state": {
+    active: boolean;
+    overlay: TransformOverlayState | null;
+    refId: string | null;
+  };
   "history:changed": {
     index: number;
     length: number;

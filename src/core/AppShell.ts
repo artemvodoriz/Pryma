@@ -96,11 +96,15 @@ export class AppShell {
     centerCol.className = "pryma-center-col";
     centerCol.append(viewport, timelineHost);
 
+    const leftCol = document.createElement("div");
+    leftCol.className = "pryma-workspace-left";
+    leftCol.append(this.tabsBar, centerCol);
+
     const rightPanels = document.createElement("aside");
     rightPanels.className = "pryma-right-panels";
-    this.rightDock = new RightDockManager(rightPanels);
+    this.rightDock = new RightDockManager(rightPanels, viewport);
 
-    this.workspace.append(centerCol, rightPanels);
+    this.workspace.append(leftCol, rightPanels);
 
     this.galleryHost = document.createElement("section");
     this.galleryHost.className = "pryma-gallery-host";
@@ -122,7 +126,6 @@ export class AppShell {
 
     root.append(
       this.menuBar,
-      this.tabsBar,
       this.galleryHost,
       this.workspace,
       this.statusBar

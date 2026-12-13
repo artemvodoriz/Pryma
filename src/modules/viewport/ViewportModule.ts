@@ -141,6 +141,8 @@ export class ViewportModule implements PrymaModule {
   };
   private readonly airbrushPreviewCanvas = document.createElement("canvas");
   private readonly airbrushPreviewCtx = this.airbrushPreviewCanvas.getContext("2d")!;
+  private refTransformOverlay: TransformOverlayState | null = null;
+  private readonly refImageCache = new Map<string, HTMLImageElement>();
   private isPanning = false;
   private isSpaceDown = false;
   private isShiftDown = false;
@@ -511,6 +513,14 @@ export class ViewportModule implements PrymaModule {
         this.pixelPreview = preview;
         this.scheduleRender();
       }),
+      this.hub.events.on("refboard:changed", () => {
+        this.scheduleRender();
+      }),
+      this.hub.events.on("refboard:transform-state", ({ overlay }) => {
+        this.refTransformOverlay = overlay;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
       this.hub.events.on(
         "guides:changed",
         ({ guides, preview, visible, color, style, opacity }) => {
@@ -855,6 +865,8 @@ export class ViewportModule implements PrymaModule {
       this.canvas.style.cursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
       this.canvas.style.cursor = this.transformOverlay.cursor;
+    } else if (this.refTransformOverlay) {
+      this.canvas.style.cursor = this.refTransformOverlay.cursor;
     } else if (this.cropOverlay?.active) {
       this.canvas.style.cursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
@@ -989,6 +1001,14 @@ export class ViewportModule implements PrymaModule {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.offscreenCanvas, drawX, drawY, drawW, drawH);
 
+    // 3.2. Floating Reference Board images (above canvas & pasteboard)
+    if (
+      state.references.length > 0 &&
+      this.hub.registry.isLoaded("mod-refboard")
+    ) {
+      this.renderReferences(ctx, drawX, drawY, state.references);
+    }
+
     // 3.5. Shift-line pixel preview (Pencil / Eraser)
     if (this.pixelPreview && !this.isPanning) {
       this.renderToolPixelPreview(
@@ -1052,6 +1072,8 @@ export class ViewportModule implements PrymaModule {
     // 7. Transform bounding box OR Crop frame OR live brush resize preview OR active pixel cursor
     if (this.transformOverlay) {
       this.renderTransformBox(ctx, drawX, drawY, this.transformOverlay);
+    } else if (this.refTransformOverlay) {
+      this.renderTransformBox(ctx, drawX, drawY, this.refTransformOverlay);
     } else if (this.cropOverlay?.active && this.cropOverlay.rect) {
       this.renderCropOverlay(ctx, drawX, drawY, this.cropOverlay.rect);
     } else if (this.resizePreview) {
@@ -1584,6 +1606,49 @@ export class ViewportModule implements PrymaModule {
     ctx.restore();
   }
 
+  private renderReferences(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    references: DocumentState["references"]
+  ): void {
+    for (const ref of references) {
+      if (!ref.placed || !ref.visible) continue;
+      let img = this.refImageCache.get(ref.dataUrl);
+      if (!img) {
+        img = new Image();
+        img.onload = () => this.scheduleRender();
+        img.src = ref.dataUrl;
+        this.refImageCache.set(ref.dataUrl, img);
+      }
+      if (!img.complete || img.naturalWidth === 0) continue;
+
+      const cx = drawX + (ref.x + ref.width / 2) * this.zoom;
+      const cy = drawY + (ref.y + ref.height / 2) * this.zoom;
+      const rw = ref.width * this.zoom;
+      const rh = ref.height * this.zoom;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (ref.angleDeg !== 0) {
+        ctx.rotate((ref.angleDeg * Math.PI) / 180);
+      }
+      if (ref.skewXDeg !== 0 || ref.skewYDeg !== 0) {
+        const shX = Math.tan((ref.skewXDeg * Math.PI) / 180);
+        const shY = Math.tan((ref.skewYDeg * Math.PI) / 180);
+        ctx.transform(1, shY, shX, 1, 0, 0);
+      }
+      if (ref.flipX || ref.flipY) {
+        ctx.scale(ref.flipX ? -1 : 1, ref.flipY ? -1 : 1);
+      }
+      ctx.globalAlpha = Math.max(0, Math.min(1, ref.opacity / 100));
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, -rw / 2, -rh / 2, rw, rh);
+      ctx.restore();
+    }
+  }
+
   private renderGuides(
     ctx: CanvasRenderingContext2D,
     drawX: number,
@@ -2051,10 +2116,12 @@ export class ViewportModule implements PrymaModule {
       return [base[0] + (dx / len) * dist, base[1] + (dy / len) * dist];
     };
 
-    // Rotation stem & circular handle above top-center
-    const rotPt = outwardHandle(n, 0.5, -0.2, 22);
+    // Rotation stem & circular handle above top-center (24px badge)
+    const badgeRadius = 12;
+    const badgeDist = 28;
+    const rotPt = outwardHandle(n, 0.5, -0.2, badgeDist);
     ctx.strokeStyle = "#4f8ff7";
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(n[0], n[1]);
     ctx.lineTo(rotPt[0], rotPt[1]);
@@ -2062,49 +2129,78 @@ export class ViewportModule implements PrymaModule {
 
     ctx.fillStyle = "#ffffff";
     ctx.strokeStyle = "#4f8ff7";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.75;
     ctx.beginPath();
-    ctx.arc(rotPt[0], rotPt[1], 7, 0, Math.PI * 2);
+    ctx.arc(rotPt[0], rotPt[1], badgeRadius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
+    // Circular arrow icon inside rotation handle
     ctx.strokeStyle = "#1e1e24";
-    ctx.lineWidth = 1.4;
+    ctx.fillStyle = "#1e1e24";
+    ctx.lineWidth = 1.75;
     ctx.beginPath();
-    ctx.arc(rotPt[0], rotPt[1], 3.5, -Math.PI * 0.75, Math.PI * 0.45);
+    ctx.arc(rotPt[0], rotPt[1], 6, -Math.PI * 0.8, Math.PI * 0.55);
     ctx.stroke();
+    const arrowAngle = Math.PI * 0.55;
+    const ax = rotPt[0] + Math.cos(arrowAngle) * 6;
+    const ay = rotPt[1] + Math.sin(arrowAngle) * 6;
+    ctx.beginPath();
+    ctx.moveTo(ax - 3.5, ay - 2);
+    ctx.lineTo(ax + 1.5, ay + 2.5);
+    ctx.lineTo(ax + 3, ay - 3);
+    ctx.closePath();
+    ctx.fill();
 
-    // Skew handles: bottom-center (horizontal shear) & right-center (vertical shear)
-    const drawDiamondHandle = (pt: [number, number]) => {
-      const r = 5;
-      ctx.fillStyle = "#fde047";
-      ctx.strokeStyle = "#1e1e24";
-      ctx.lineWidth = 1.25;
+    // Skew handles: circular badges with skewed parallelogram icons
+    const drawSkewBadge = (pt: [number, number], axis: "x" | "y") => {
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#eab308";
+      ctx.lineWidth = 1.75;
       ctx.beginPath();
-      ctx.moveTo(pt[0], pt[1] - r);
-      ctx.lineTo(pt[0] + r, pt[1]);
-      ctx.lineTo(pt[0], pt[1] + r);
-      ctx.lineTo(pt[0] - r, pt[1]);
+      ctx.arc(pt[0], pt[1], badgeRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = "#1e1e24";
+      ctx.fillStyle = "rgba(250, 204, 21, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      if (axis === "x") {
+        // Horizontally skewed rectangle
+        ctx.moveTo(pt[0] - 3, pt[1] - 4.5);
+        ctx.lineTo(pt[0] + 6, pt[1] - 4.5);
+        ctx.lineTo(pt[0] + 3, pt[1] + 4.5);
+        ctx.lineTo(pt[0] - 6, pt[1] + 4.5);
+      } else {
+        // Vertically skewed rectangle
+        ctx.moveTo(pt[0] - 4.5, pt[1] - 3);
+        ctx.lineTo(pt[0] + 4.5, pt[1] - 6);
+        ctx.lineTo(pt[0] + 4.5, pt[1] + 3);
+        ctx.lineTo(pt[0] - 4.5, pt[1] + 6);
+      }
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
     };
 
-    const skewBottomPt = outwardHandle(s, 0.5, 1.2, 18);
-    ctx.strokeStyle = "rgba(253, 224, 71, 0.75)";
-    ctx.lineWidth = 1.25;
+    const skewBottomPt = outwardHandle(s, 0.5, 1.2, badgeDist);
+    ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(s[0], s[1]);
     ctx.lineTo(skewBottomPt[0], skewBottomPt[1]);
     ctx.stroke();
-    drawDiamondHandle(skewBottomPt);
+    drawSkewBadge(skewBottomPt, "x");
 
-    const skewRightPt = outwardHandle(e, 1.2, 0.5, 18);
+    const skewRightPt = outwardHandle(e, 1.2, 0.5, badgeDist);
+    ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(e[0], e[1]);
     ctx.lineTo(skewRightPt[0], skewRightPt[1]);
     ctx.stroke();
-    drawDiamondHandle(skewRightPt);
+    drawSkewBadge(skewRightPt, "y");
 
     // Draggable anchor / pivot point
     ctx.fillStyle = "rgba(30, 30, 35, 0.85)";

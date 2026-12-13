@@ -92,6 +92,12 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     builtin: true,
     locked: false,
   },
+  "mod-refboard": {
+    name: "Reference Board",
+    description: "Floating reference images above canvas and pasteboard.",
+    builtin: true,
+    locked: false,
+  },
 };
 
 /**

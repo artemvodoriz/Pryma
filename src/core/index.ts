@@ -93,6 +93,7 @@ export {
   type PixelGridMode,
   type PixelPatch,
   type Rect,
+  type ReferenceItem,
   type RulerSettings,
   type SelectionPreview,
   type TimelineCel,

@@ -1178,12 +1178,14 @@ export class TransformModule implements PrymaModule {
     }
 
     // Skew handles: bottom-center (horizontal shear) & right-center (vertical shear)
+    const badgeTol = 14 / zoom;
+    const badgeDist = 28 / zoom;
     const bottomCenter = this.localToWorld(tr, tr.width / 2, tr.height);
     const bottomOuter = this.localToWorld(tr, tr.width / 2, tr.height + 1);
     const bLen = Math.hypot(bottomOuter.x - bottomCenter.x, bottomOuter.y - bottomCenter.y) || 1;
-    const skewBottomX = bottomCenter.x + ((bottomOuter.x - bottomCenter.x) / bLen) * (18 / zoom);
-    const skewBottomY = bottomCenter.y + ((bottomOuter.y - bottomCenter.y) / bLen) * (18 / zoom);
-    if (Math.hypot(rawX - skewBottomX, rawY - skewBottomY) <= tol + 1 / zoom) {
+    const skewBottomX = bottomCenter.x + ((bottomOuter.x - bottomCenter.x) / bLen) * badgeDist;
+    const skewBottomY = bottomCenter.y + ((bottomOuter.y - bottomCenter.y) / bLen) * badgeDist;
+    if (Math.hypot(rawX - skewBottomX, rawY - skewBottomY) <= badgeTol) {
       return {
         handle: null,
         skewAxis: "x",
@@ -1197,9 +1199,9 @@ export class TransformModule implements PrymaModule {
     const rightCenter = this.localToWorld(tr, tr.width, tr.height / 2);
     const rightOuter = this.localToWorld(tr, tr.width + 1, tr.height / 2);
     const rLen = Math.hypot(rightOuter.x - rightCenter.x, rightOuter.y - rightCenter.y) || 1;
-    const skewRightX = rightCenter.x + ((rightOuter.x - rightCenter.x) / rLen) * (18 / zoom);
-    const skewRightY = rightCenter.y + ((rightOuter.y - rightCenter.y) / rLen) * (18 / zoom);
-    if (Math.hypot(rawX - skewRightX, rawY - skewRightY) <= tol + 1 / zoom) {
+    const skewRightX = rightCenter.x + ((rightOuter.x - rightCenter.x) / rLen) * badgeDist;
+    const skewRightY = rightCenter.y + ((rightOuter.y - rightCenter.y) / rLen) * badgeDist;
+    if (Math.hypot(rawX - skewRightX, rawY - skewRightY) <= badgeTol) {
       return {
         handle: null,
         skewAxis: "y",
@@ -1213,9 +1215,9 @@ export class TransformModule implements PrymaModule {
     const topCenter = this.localToWorld(tr, tr.width / 2, 0);
     const topOuter = this.localToWorld(tr, tr.width / 2, -1);
     const tLen = Math.hypot(topOuter.x - topCenter.x, topOuter.y - topCenter.y) || 1;
-    const rotHandleX = topCenter.x + ((topOuter.x - topCenter.x) / tLen) * (22 / zoom);
-    const rotHandleY = topCenter.y + ((topOuter.y - topCenter.y) / tLen) * (22 / zoom);
-    if (Math.hypot(rawX - rotHandleX, rawY - rotHandleY) <= tol + 2 / zoom) {
+    const rotHandleX = topCenter.x + ((topOuter.x - topCenter.x) / tLen) * badgeDist;
+    const rotHandleY = topCenter.y + ((topOuter.y - topCenter.y) / tLen) * badgeDist;
+    if (Math.hypot(rawX - rotHandleX, rawY - rotHandleY) <= badgeTol) {
       return {
         handle: null,
         skewAxis: null,

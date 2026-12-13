@@ -674,6 +674,14 @@ export class DocumentStore {
     }
   }
 
+  setReferences(references: DocumentState["references"], emit = true): void {
+    this.state.references = references;
+    if (emit) {
+      this.events.emit("refboard:changed", {});
+      this.events.emit("document:dirty", {});
+    }
+  }
+
   private buildNewDocument(
     width: number,
     height: number,
@@ -723,6 +731,7 @@ export class DocumentStore {
         panelOpen: false,
         tracks: [],
       },
+      references: [],
     };
   }
 

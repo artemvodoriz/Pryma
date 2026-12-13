@@ -65,7 +65,10 @@ export class RightDockManager {
     targetIndex: number;
   } | null = null;
 
-  constructor(private readonly hostEl: HTMLElement) {
+  constructor(
+    private readonly hostEl: HTMLElement,
+    private readonly viewportEl?: HTMLElement
+  ) {
     this.savedLayout = this.loadLayout();
     this.dockWidth = this.clampDockWidth(this.savedLayout.dockWidth ?? MIN_DOCK_WIDTH);
 
@@ -85,7 +88,7 @@ export class RightDockManager {
 
     this.flyoutResizeEl = this.createResizeHandle();
 
-    this.iconDockWrap.append(this.flyoutEl, this.iconDockEl);
+    this.iconDockWrap.append(this.iconDockEl);
 
     this.pinnedDockEl = document.createElement("div");
     this.pinnedDockEl.className = "pryma-right-pinned-dock";
@@ -102,6 +105,7 @@ export class RightDockManager {
 
     this.hostEl.append(this.iconDockWrap, this.pinnedDockEl, this.rightEdgeDropEl);
     this.hostEl.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.body.appendChild(this.flyoutEl);
 
     this.applyDockWidth();
     this.bindGlobalEvents();
@@ -147,10 +151,10 @@ export class RightDockManager {
   }
 
   destroy(): void {
-    window.removeEventListener("pointerdown", this.onGlobalPointerDown);
     window.removeEventListener("pointermove", this.onGlobalPointerMove);
     window.removeEventListener("pointerup", this.onGlobalPointerUp);
-    window.removeEventListener("keydown", this.onGlobalKeyDown);
+    window.removeEventListener("resize", this.onWindowResize);
+    this.flyoutEl.remove();
   }
 
   private getZone(panelId: string): DockZone {
@@ -160,12 +164,6 @@ export class RightDockManager {
   private toggleFlyout(panelId: string): void {
     if (this.getZone(panelId) !== "icon") return;
     this.openFlyoutId = this.openFlyoutId === panelId ? null : panelId;
-    this.render();
-  }
-
-  private closeFlyout(): void {
-    if (this.openFlyoutId === null) return;
-    this.openFlyoutId = null;
     this.render();
   }
 
@@ -248,25 +246,14 @@ export class RightDockManager {
   }
 
   private bindGlobalEvents(): void {
-    window.addEventListener("pointerdown", this.onGlobalPointerDown);
     window.addEventListener("pointermove", this.onGlobalPointerMove);
     window.addEventListener("pointerup", this.onGlobalPointerUp);
-    window.addEventListener("keydown", this.onGlobalKeyDown);
+    window.addEventListener("resize", this.onWindowResize);
   }
 
-  private readonly onGlobalPointerDown = (e: PointerEvent): void => {
-    if (this.openFlyoutId === null) return;
-    const target = e.target as Node | null;
-    if (!target) return;
-    if (this.flyoutEl.contains(target) || this.iconDockEl.contains(target)) {
-      return;
-    }
-    this.closeFlyout();
-  };
-
-  private readonly onGlobalKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === "Escape" && this.openFlyoutId !== null) {
-      this.closeFlyout();
+  private readonly onWindowResize = (): void => {
+    if (!this.flyoutEl.hidden) {
+      this.positionFlyout();
     }
   };
 
@@ -344,24 +331,35 @@ export class RightDockManager {
 
     const pinnedRect = this.pinnedDockEl.getBoundingClientRect();
     const iconRect = this.iconDockEl.getBoundingClientRect();
-    const edgeThreshold = window.innerWidth - 48;
+    const hasPinned = this.pinnedOrder.length > 0;
 
     let targetZone: DockZone | null = null;
     let targetIndex = 0;
 
-    const overPinned =
-      (this.pinnedOrder.length > 0 && clientX >= pinnedRect.left - 12) ||
-      clientX >= edgeThreshold;
+    if (hasPinned) {
+      const overIcon =
+        clientY >= iconRect.top - 12 &&
+        clientY <= iconRect.bottom + 8 &&
+        clientX >= iconRect.left - 16;
+      const overPinned =
+        clientX >= pinnedRect.left - 16 && clientY > iconRect.bottom + 8;
 
-    if (overPinned) {
-      targetZone = "pinned";
-      targetIndex = this.computeInsertIndex(this.pinnedOrder, clientY, "pinned");
-    } else if (
-      clientX >= iconRect.left - 24 &&
-      clientX <= iconRect.right + 16
-    ) {
-      targetZone = "icon";
-      targetIndex = this.computeInsertIndex(this.iconOrder, clientY, "icon");
+      if (overIcon) {
+        targetZone = "icon";
+        targetIndex = this.computeInsertIndex(this.iconOrder, clientX, clientY, "icon");
+      } else if (overPinned || clientX >= window.innerWidth - 48) {
+        targetZone = "pinned";
+        targetIndex = this.computeInsertIndex(this.pinnedOrder, clientX, clientY, "pinned");
+      }
+    } else {
+      // Collapsed vertical icon strip: drag right to activate & pin into right panel
+      if (clientX >= iconRect.right - 4 || clientX >= window.innerWidth - 18) {
+        targetZone = "pinned";
+        targetIndex = 0;
+      } else if (clientX >= iconRect.left - 24 && clientX <= iconRect.right + 12) {
+        targetZone = "icon";
+        targetIndex = this.computeInsertIndex(this.iconOrder, clientX, clientY, "icon");
+      }
     }
 
     this.dragState.targetZone = targetZone;
@@ -399,10 +397,14 @@ export class RightDockManager {
       return;
     }
 
+    const isHorizontalIcon = zone === "icon" && this.pinnedOrder.length > 0;
+    lineEl.classList.toggle("is-vertical", isHorizontalIcon);
+
     const filtered = order.filter((id) => id !== this.dragState?.panelId);
     if (filtered.length === 0) {
       if (zone === "icon") {
         lineEl.style.top = "3px";
+        lineEl.style.left = "3px";
         lineEl.hidden = false;
       } else {
         lineEl.hidden = true;
@@ -416,6 +418,24 @@ export class RightDockManager {
       return zone === "icon" ? entry.iconBtn : entry.config.element;
     };
 
+    if (isHorizontalIcon) {
+      let x = 0;
+      if (insertIndex <= 0) {
+        const firstEl = getEl(filtered[0]);
+        x = firstEl ? Math.max(1, firstEl.offsetLeft) : 1;
+      } else if (insertIndex >= filtered.length) {
+        const lastEl = getEl(filtered[filtered.length - 1]);
+        x = lastEl ? lastEl.offsetLeft + lastEl.offsetWidth - 2 : 1;
+      } else {
+        const nextEl = getEl(filtered[insertIndex]);
+        x = nextEl ? nextEl.offsetLeft - 1 : 1;
+      }
+      lineEl.style.left = `${x}px`;
+      lineEl.style.top = "3px";
+      lineEl.hidden = false;
+      return;
+    }
+
     let y = 0;
     if (insertIndex <= 0) {
       const firstEl = getEl(filtered[0]);
@@ -428,11 +448,18 @@ export class RightDockManager {
       y = nextEl ? nextEl.offsetTop - 1 : 1;
     }
 
+    lineEl.style.left = "3px";
     lineEl.style.top = `${y}px`;
     lineEl.hidden = false;
   }
 
-  private computeInsertIndex(order: string[], clientY: number, zone: DockZone): number {
+  private computeInsertIndex(
+    order: string[],
+    clientX: number,
+    clientY: number,
+    zone: DockZone
+  ): number {
+    const isHorizontalIcon = zone === "icon" && this.pinnedOrder.length > 0;
     let idx = 0;
     for (const id of order) {
       if (id === this.dragState?.panelId) continue;
@@ -440,8 +467,10 @@ export class RightDockManager {
       if (!entry) continue;
       const el = zone === "icon" ? entry.iconBtn : entry.config.element;
       const rect = el.getBoundingClientRect();
-      if (clientY > rect.top + rect.height / 2) {
-        idx++;
+      if (isHorizontalIcon) {
+        if (clientX > rect.left + rect.width / 2) idx++;
+      } else {
+        if (clientY > rect.top + rect.height / 2) idx++;
       }
     }
     return idx;
@@ -457,7 +486,38 @@ export class RightDockManager {
     this.iconDockWrap.hidden = this.iconOrder.length === 0;
   }
 
+  private positionFlyout(): void {
+    const vp = this.viewportEl;
+    if (!vp) return;
+    const vpRect = vp.getBoundingClientRect();
+    const toolsDock = vp.querySelector(".pryma-tools-dock");
+    const toolOptions = vp.querySelector(".pryma-tool-options-pill");
+
+    const toolsRect =
+      toolsDock instanceof HTMLElement ? toolsDock.getBoundingClientRect() : null;
+    const optionsRect =
+      toolOptions instanceof HTMLElement
+        ? toolOptions.getBoundingClientRect()
+        : null;
+
+    const rightEdge = toolsRect ? toolsRect.left - 8 : vpRect.right - 8;
+    const topEdge =
+      optionsRect && optionsRect.height > 0
+        ? optionsRect.bottom + 8
+        : toolsRect
+          ? toolsRect.top
+          : vpRect.top + 8;
+    const maxH = Math.max(160, vpRect.bottom - topEdge - 12);
+
+    this.flyoutEl.style.top = `${Math.round(topEdge)}px`;
+    this.flyoutEl.style.right = `${Math.round(window.innerWidth - rightEdge)}px`;
+    this.flyoutEl.style.maxHeight = `${Math.round(maxH)}px`;
+  }
+
   private render(): void {
+    const hasPinned = this.pinnedOrder.length > 0;
+    this.hostEl.classList.toggle("has-pinned", hasPinned);
+
     // 1. Render icon strip
     this.iconDockEl.innerHTML = "";
     for (const id of this.iconOrder) {
@@ -465,7 +525,7 @@ export class RightDockManager {
       if (!entry) continue;
       entry.iconBtn.classList.toggle("is-active", this.openFlyoutId === id);
       entry.pinBtn.innerHTML = PIN_TO_RIGHT_SVG;
-      entry.pinBtn.title = "Pin to right edge";
+      entry.pinBtn.title = "Pin to right panel";
       this.iconDockEl.appendChild(entry.iconBtn);
     }
     this.iconDockEl.appendChild(this.iconInsertLineEl);
@@ -478,6 +538,7 @@ export class RightDockManager {
       if (entry) {
         this.flyoutEl.append(this.flyoutResizeEl, entry.config.element);
         this.flyoutEl.hidden = false;
+        requestAnimationFrame(() => this.positionFlyout());
       } else {
         this.flyoutEl.hidden = true;
       }
@@ -492,11 +553,11 @@ export class RightDockManager {
       const entry = this.panels.get(id);
       if (!entry) continue;
       entry.pinBtn.innerHTML = COLLAPSE_TO_ICON_SVG;
-      entry.pinBtn.title = "Collapse to icon dock";
+      entry.pinBtn.title = "Collapse to icon strip";
       this.pinnedDockEl.appendChild(entry.config.element);
     }
     this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
-    this.pinnedDockEl.hidden = this.pinnedOrder.length === 0;
+    this.pinnedDockEl.hidden = !hasPinned;
   }
 
   private createResizeHandle(): HTMLElement {

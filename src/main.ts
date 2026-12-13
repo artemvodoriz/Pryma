@@ -7,6 +7,7 @@ import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
 import { HistoryModule } from "./modules/history";
 import { LayersModule } from "./modules/layers";
+import { RefBoardModule } from "./modules/refboard";
 import { RulersModule } from "./modules/rulers";
 import { TimelineModule } from "./modules/timeline";
 import { ToolsModule } from "./modules/tools";
@@ -29,6 +30,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new TransformModule());
   hub.registry.register(new ColorModule());
   hub.registry.register(new LayersModule());
+  hub.registry.register(new RefBoardModule());
   hub.registry.register(new TimelineModule());
   hub.registry.register(new HistoryModule());
 

@@ -6,6 +6,7 @@ import type {
   FolderNode,
   LayerNode,
   MaskMode,
+  ReferenceItem,
   RulerSettings,
   TimelineData,
   TimelineLayerRole,
@@ -66,6 +67,7 @@ interface PrymaManifestV1 {
   camera?: ViewportCamera | null;
   rulers?: RulerSettings;
   timeline?: TimelineData;
+  references?: ReferenceItem[];
 }
 
 export async function serializePrymaDocument(
@@ -94,6 +96,7 @@ export async function serializePrymaDocument(
       guides: state.rulers.guides.map((g) => ({ ...g })),
     },
     timeline: state.timeline,
+    references: state.references.map((r) => ({ ...r })),
   };
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
@@ -128,7 +131,36 @@ export async function deserializePrymaDocument(
     camera: normalizeCamera(parsed.camera),
     rulers: normalizeRulerSettings(parsed.rulers),
     timeline: normalizeTimelineData(parsed.timeline),
+    references: normalizeReferences(parsed.references),
   };
+}
+
+function normalizeReferences(raw?: ReferenceItem[]): ReferenceItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ReferenceItem[] = [];
+  for (const r of raw) {
+    if (!r || typeof r.dataUrl !== "string") continue;
+    out.push({
+      id: typeof r.id === "string" && r.id ? r.id : crypto.randomUUID(),
+      name: typeof r.name === "string" && r.name ? r.name : "Reference",
+      dataUrl: r.dataUrl,
+      naturalWidth: Number.isFinite(r.naturalWidth) ? Math.max(1, r.naturalWidth) : 100,
+      naturalHeight: Number.isFinite(r.naturalHeight) ? Math.max(1, r.naturalHeight) : 100,
+      placed: Boolean(r.placed),
+      visible: r.visible !== false,
+      x: Number.isFinite(r.x) ? r.x : 0,
+      y: Number.isFinite(r.y) ? r.y : 0,
+      width: Number.isFinite(r.width) ? Math.max(1, r.width) : 64,
+      height: Number.isFinite(r.height) ? Math.max(1, r.height) : 64,
+      angleDeg: Number.isFinite(r.angleDeg) ? r.angleDeg : 0,
+      skewXDeg: Number.isFinite(r.skewXDeg) ? r.skewXDeg : 0,
+      skewYDeg: Number.isFinite(r.skewYDeg) ? r.skewYDeg : 0,
+      flipX: Boolean(r.flipX),
+      flipY: Boolean(r.flipY),
+      opacity: Number.isFinite(r.opacity) ? Math.max(0, Math.min(100, r.opacity)) : 100,
+    });
+  }
+  return out;
 }
 
 function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
