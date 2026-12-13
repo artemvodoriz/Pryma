@@ -103,6 +103,7 @@ export interface TimelineData {
   fps: number;
   currentFrame: number;
   totalFrames: number;
+  panelOpen?: boolean;
   tracks: TimelineTrack[];
 }
 
@@ -233,6 +234,27 @@ export interface LayoutSlots {
   registerRightPanel(config: RightPanelConfig): void;
   gallery: HTMLElement;
 }
+
+export interface LayerContextMenuItem {
+  label: string;
+  checked?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}
+
+export interface LayerContextSubmenu {
+  id: string;
+  label: string;
+  items: LayerContextMenuItem[];
+}
+
+export type LayerContextMenuContributor = (
+  node: DocumentNode
+) => LayerContextSubmenu | null;
+
+export type LayerBadgeContributor = (
+  node: DocumentNode
+) => HTMLElement | null;
 
 export interface Command {
   id: string;
@@ -381,6 +403,7 @@ export interface CoreEventMap {
   "timeline:changed": Record<string, never>;
   "timeline:frame-changed": { frame: number };
   "timeline:toggle-play": Record<string, never>;
+  "timeline:clone-layer": { layerId: string };
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };

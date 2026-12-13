@@ -1,4 +1,5 @@
 import type { PrymaHub, PrymaModule } from "../../core";
+import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
 import { countLayers, renderDocumentPreview } from "./preview";
 
 const STORAGE_KEY = "pryma:gallery:v1";
@@ -52,6 +53,9 @@ export class GalleryModule implements PrymaModule {
   private mountUI(): void {
     this.container = document.createElement("div");
     this.container.className = "pryma-gallery";
+    this.container.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+    });
 
     const header = document.createElement("div");
     header.className = "pryma-gallery-header";
@@ -182,6 +186,11 @@ export class GalleryModule implements PrymaModule {
 
     this.items.sort((a, b) => b.updatedAt - a.updatedAt);
     this.saveToStorage();
+    if (filePath) {
+      void deleteDraft(state.id);
+    } else {
+      void saveDraft(state.id, state);
+    }
     if (!this.hub.doc.hasActiveDocument()) {
       this.render();
     }
@@ -189,15 +198,6 @@ export class GalleryModule implements PrymaModule {
 
   private render(): void {
     this.gridEl.innerHTML = "";
-
-    if (this.items.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "pryma-gallery-empty";
-      empty.textContent =
-        "No projects yet. Click “+ New Canvas” or “Open .pryma” to start.";
-      this.gridEl.appendChild(empty);
-      return;
-    }
 
     const openTabs = this.hub.doc.getTabs();
 
@@ -230,6 +230,7 @@ export class GalleryModule implements PrymaModule {
         e.stopPropagation();
         this.items = this.items.filter((i) => i.id !== item.id);
         this.saveToStorage();
+        void deleteDraft(item.id);
         this.render();
       });
       thumb.appendChild(removeBtn);
@@ -278,11 +279,59 @@ export class GalleryModule implements PrymaModule {
           this.hub.events.emit("file:open-path-request", {
             path: item.filePath,
           });
+          return;
         }
+        void loadDraft(item.id).then((draft) => {
+          if (draft) {
+            this.hub.doc.loadDocument(draft, null);
+          }
+        });
+      });
+
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.hub.shell.openColorMenu({
+          title: "Tab Color",
+          currentColor: item.tabColor ?? null,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          onSelect: (color) => {
+            item.tabColor = color;
+            this.saveToStorage();
+            const matchTab = this.hub.doc
+              .getTabs()
+              .find(
+                (t) =>
+                  t.id === item.id ||
+                  (item.filePath !== null && t.filePath === item.filePath)
+              );
+            if (matchTab) {
+              this.hub.doc.setTabColor(matchTab.id, color);
+            }
+            this.render();
+          },
+        });
       });
 
       this.gridEl.appendChild(card);
     }
+
+    const newCard = document.createElement("button");
+    newCard.type = "button";
+    newCard.className = "pryma-gallery-card pryma-gallery-new-card";
+    newCard.title = "Create New Canvas";
+    const plusIcon = document.createElement("span");
+    plusIcon.className = "pryma-gallery-new-plus";
+    plusIcon.textContent = "+";
+    const newLabel = document.createElement("span");
+    newLabel.className = "pryma-gallery-new-label";
+    newLabel.textContent = "New Canvas";
+    newCard.append(plusIcon, newLabel);
+    newCard.addEventListener("click", () => {
+      this.hub.events.emit("file:new-request", {});
+    });
+    this.gridEl.appendChild(newCard);
   }
 
   private editDescription(descEl: HTMLElement, item: GalleryItem): void {

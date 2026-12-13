@@ -720,6 +720,7 @@ export class DocumentStore {
         fps: 12,
         currentFrame: 0,
         totalFrames: 24,
+        panelOpen: false,
         tracks: [],
       },
     };

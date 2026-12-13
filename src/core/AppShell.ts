@@ -303,6 +303,27 @@ export class AppShell {
     clientX: number,
     clientY: number
   ): void {
+    this.openColorMenu({
+      title: "Tab Color",
+      currentColor: tab.tabColor,
+      clientX,
+      clientY,
+      onSelect: (color) => {
+        this.doc.setTabColor(tab.id, color);
+      },
+    });
+  }
+
+  /**
+   * Opens the shared tab/card color context menu (used by top tabs and Gallery cards).
+   */
+  openColorMenu(options: {
+    title?: string;
+    currentColor: string | null;
+    clientX: number;
+    clientY: number;
+    onSelect: (color: string | null) => void;
+  }): void {
     this.closeTabColorMenu();
 
     const menu = document.createElement("div");
@@ -310,7 +331,7 @@ export class AppShell {
 
     const title = document.createElement("div");
     title.className = "pryma-tab-color-title";
-    title.textContent = "Tab Color";
+    title.textContent = options.title ?? "Tab Color";
 
     const grid = document.createElement("div");
     grid.className = "pryma-tab-color-grid";
@@ -319,11 +340,11 @@ export class AppShell {
       const swatch = document.createElement("button");
       swatch.type = "button";
       swatch.className = "pryma-tab-color-swatch";
-      if (tab.tabColor === color) swatch.classList.add("is-selected");
+      if (options.currentColor === color) swatch.classList.add("is-selected");
       swatch.style.backgroundColor = color;
       swatch.title = color;
       swatch.addEventListener("click", () => {
-        this.doc.setTabColor(tab.id, color);
+        options.onSelect(color);
         this.closeTabColorMenu();
       });
       grid.appendChild(swatch);
@@ -334,7 +355,7 @@ export class AppShell {
     resetBtn.className = "pryma-btn-compact pryma-tab-color-reset";
     resetBtn.textContent = "Default";
     resetBtn.addEventListener("click", () => {
-      this.doc.setTabColor(tab.id, null);
+      options.onSelect(null);
       this.closeTabColorMenu();
     });
 
@@ -342,8 +363,8 @@ export class AppShell {
     document.body.appendChild(menu);
 
     const rect = menu.getBoundingClientRect();
-    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
-    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
+    const left = Math.min(options.clientX, window.innerWidth - rect.width - 8);
+    const top = Math.min(options.clientY, window.innerHeight - rect.height - 8);
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
 

@@ -139,6 +139,7 @@ function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
       typeof raw?.totalFrames === "number" && raw.totalFrames >= 1
         ? Math.max(24, Math.round(raw.totalFrames))
         : 24,
+    panelOpen: Boolean(raw?.panelOpen),
     tracks: Array.isArray(raw?.tracks) ? raw.tracks : [],
   };
 }

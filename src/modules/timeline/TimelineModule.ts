@@ -9,6 +9,7 @@ import {
   makeOneFrameCel,
   pushCelWithTail,
   reorderCel,
+  reorderTrackCelsToMatchFolder,
   rescaleTimelineFps,
   resizeCelLeft,
   resizeCelRight,
@@ -40,7 +41,6 @@ import {
 import { BezierPopover } from "./BezierPopover";
 
 const STORAGE_HEIGHT_KEY = "pryma:timeline-height";
-const STORAGE_COLLAPSED_KEY = "pryma:timeline-collapsed";
 const STORAGE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 
 const DEFAULT_HEIGHT = 220;
@@ -55,6 +55,14 @@ const CHEVRON_UP_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6 -6l6 6"/></svg>';
 const CHEVRON_DOWN_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6l6 -6"/></svg>';
+const TIMELINE_FAB_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></svg>';
+const EYE_OPEN_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>';
+const EYE_CLOSED_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4"/><path d="M3 15l2.5 -3.8"/><path d="M21 14.976l-2.492 -3.776"/><path d="M9 17l.5 -4"/><path d="M15 17l-.5 -4"/></svg>';
+const EYE_DOTTED_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
 
 type DragEditMode =
   | {
@@ -95,6 +103,7 @@ export class TimelineModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private rootEl!: HTMLElement;
+  private fabBtn!: HTMLButtonElement;
   private resizerEl!: HTMLElement;
   private headerEl!: HTMLElement;
   private toggleBtn!: HTMLButtonElement;
@@ -138,6 +147,8 @@ export class TimelineModule implements PrymaModule {
   private isReversed = false;
   private isScrubbing = false;
   private isTransforming = false;
+  private isSyncingOrder = false;
+  private isSyncingNames = false;
   private dragEdit: DragEditMode | null = null;
 
   private readonly unsubscribers: Array<() => void> = [];
@@ -147,6 +158,7 @@ export class TimelineModule implements PrymaModule {
     this.loadLayoutPrefs();
     this.mountUI();
     this.bindEvents();
+    this.registerLayerExtensions();
     this.syncAndRender();
   }
 
@@ -158,6 +170,7 @@ export class TimelineModule implements PrymaModule {
       unsub();
     }
     this.unsubscribers.length = 0;
+    this.fabBtn.remove();
     this.rootEl.remove();
   }
 
@@ -175,10 +188,6 @@ export class TimelineModule implements PrymaModule {
       ) {
         this.tracksWidth = Math.round(savedW);
       }
-      const savedCollapsed = localStorage.getItem(STORAGE_COLLAPSED_KEY);
-      if (savedCollapsed !== null) {
-        this.collapsed = savedCollapsed === "1";
-      }
     } catch {
       // Ignore storage failures
     }
@@ -187,10 +196,9 @@ export class TimelineModule implements PrymaModule {
   private setCollapsed(next: boolean): void {
     if (this.collapsed === next) return;
     this.collapsed = next;
-    try {
-      localStorage.setItem(STORAGE_COLLAPSED_KEY, this.collapsed ? "1" : "0");
-    } catch {
-      // Ignore storage failures
+    if (this.hub.doc.hasActiveDocument()) {
+      const tl = this.getTimelineData();
+      this.hub.doc.setTimelineData({ ...tl, panelOpen: !next }, false);
     }
     this.syncDockLayout();
   }
@@ -412,6 +420,19 @@ export class TimelineModule implements PrymaModule {
     this.rootEl.append(this.resizerEl, this.headerEl, this.workspaceEl);
     this.hub.ui.timeline.appendChild(this.rootEl);
 
+    this.fabBtn = document.createElement("button");
+    this.fabBtn.type = "button";
+    this.fabBtn.className = "pryma-ruler-fab pryma-timeline-fab";
+    this.fabBtn.innerHTML = TIMELINE_FAB_SVG;
+    this.fabBtn.title = "Open Timeline";
+    this.fabBtn.setAttribute("aria-label", "Open Timeline");
+    this.fabBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.fabBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setCollapsed(false);
+    });
+    this.hub.ui.viewport.appendChild(this.fabBtn);
+
     this.attachInteractions();
     this.syncDockLayout();
   }
@@ -512,11 +533,12 @@ export class TimelineModule implements PrymaModule {
     this.rulerScrollEl.addEventListener("pointerup", endScrub);
     this.rulerScrollEl.addEventListener("pointercancel", endScrub);
 
-    // Wheel scrubbing over ruler
-    this.rulerScrollEl.addEventListener(
+    // Wheel scrubbing anywhere over the timeline panel (toolbar, tracks, ruler, grid)
+    this.rootEl.addEventListener(
       "wheel",
       (e) => {
-        if (!this.hub.doc.hasActiveDocument()) return;
+        if (this.collapsed || !this.hub.doc.hasActiveDocument()) return;
+        if (this.isInputFocused(e.target)) return;
         e.preventDefault();
         const delta = e.deltaY > 0 || e.deltaX > 0 ? 1 : -1;
         this.stepFrame(delta);
@@ -547,21 +569,201 @@ export class TimelineModule implements PrymaModule {
     window.addEventListener("pointercancel", () => this.handleDragCancel());
   }
 
+  private registerLayerExtensions(): void {
+    const unsubBadge = this.hub.registerLayerBadgeContributor((node) => {
+      if (node.kind === "folder") {
+        if (node.timelineRole === "ignore") {
+          const badge = document.createElement("span");
+          badge.className = "pryma-layer-role-badge is-ignore";
+          badge.textContent = "IGN";
+          badge.title = "Ignored in Timeline";
+          return badge;
+        }
+        if (node.isAnimated) {
+          const animBadge = document.createElement("span");
+          animBadge.className = "pryma-layer-anim-badge";
+          animBadge.innerHTML = TIMELINE_FAB_SVG;
+          animBadge.title = "Animated folder in Timeline";
+          return animBadge;
+        }
+        return null;
+      }
+
+      if (node.timelineRole === "track" || node.timelineRole === "ignore") {
+        const badge = document.createElement("span");
+        badge.className = `pryma-layer-role-badge is-${node.timelineRole}`;
+        badge.textContent = node.timelineRole === "track" ? "TRK" : "IGN";
+        badge.title =
+          node.timelineRole === "track"
+            ? "Independent timeline track"
+            : "Ignored in Timeline";
+        return badge;
+      }
+      return null;
+    });
+
+    const unsubMenu = this.hub.registerLayerContextMenuContributor((node) => {
+      if (node.kind === "folder") {
+        const isAdded = Boolean(node.isAnimated) && node.timelineRole !== "ignore";
+        const isIgnored = !node.isAnimated || node.timelineRole === "ignore";
+        return {
+          id: "timeline",
+          label: "Timeline",
+          items: [
+            {
+              label: "Add to Timeline",
+              checked: isAdded,
+              onClick: () => {
+                const prevAnim = Boolean(node.isAnimated);
+                const prevRole = node.timelineRole;
+                const cmd: Command = {
+                  id: crypto.randomUUID(),
+                  label: "Add Folder to Timeline",
+                  execute: () => {
+                    this.hub.doc.updateNodeProps(node.id, {
+                      isAnimated: true,
+                      timelineRole: "cel",
+                    });
+                  },
+                  undo: () => {
+                    this.hub.doc.updateNodeProps(node.id, {
+                      isAnimated: prevAnim,
+                      timelineRole: prevRole,
+                    });
+                  },
+                };
+                this.hub.history.execute(cmd);
+              },
+            },
+            {
+              label: "Ignore in Timeline",
+              checked: isIgnored,
+              onClick: () => {
+                const prevAnim = Boolean(node.isAnimated);
+                const prevRole = node.timelineRole;
+                const cmd: Command = {
+                  id: crypto.randomUUID(),
+                  label: "Ignore Folder in Timeline",
+                  execute: () => {
+                    this.hub.doc.updateNodeProps(node.id, {
+                      isAnimated: false,
+                      timelineRole: "ignore",
+                    });
+                  },
+                  undo: () => {
+                    this.hub.doc.updateNodeProps(node.id, {
+                      isAnimated: prevAnim,
+                      timelineRole: prevRole,
+                    });
+                  },
+                };
+                this.hub.history.execute(cmd);
+              },
+            },
+          ],
+        };
+      }
+
+      const curRole = node.timelineRole ?? "cel";
+      const setLayerRole = (nextRole: "cel" | "track" | "ignore") => {
+        if (curRole === nextRole) return;
+        const parentFolder = node.parentId
+          ? this.hub.doc.findNode(node.parentId)
+          : null;
+        const shouldMoveToBottom =
+          nextRole === "track" &&
+          parentFolder &&
+          parentFolder.kind === "folder" &&
+          Boolean(parentFolder.isAnimated);
+
+        const prevIndex =
+          parentFolder && parentFolder.kind === "folder"
+            ? parentFolder.children.findIndex((c) => c.id === node.id)
+            : -1;
+
+        const cmd: Command = {
+          id: crypto.randomUUID(),
+          label: "Set Timeline Role",
+          execute: () => {
+            this.hub.doc.updateNodeProps(node.id, { timelineRole: nextRole });
+            if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
+              this.hub.doc.moveNode(node.id, parentFolder.id, 0);
+            }
+          },
+          undo: () => {
+            this.hub.doc.updateNodeProps(node.id, { timelineRole: curRole });
+            if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
+              this.hub.doc.moveNode(node.id, parentFolder.id, prevIndex + 1);
+            }
+          },
+        };
+        this.hub.history.execute(cmd);
+      };
+
+      return {
+        id: "timeline",
+        label: "Timeline",
+        items: [
+          {
+            label: "Cel (Frame)",
+            checked: curRole === "cel",
+            onClick: () => setLayerRole("cel"),
+          },
+          {
+            label: "Independent Track",
+            checked: curRole === "track",
+            onClick: () => setLayerRole("track"),
+          },
+          {
+            label: "Ignore in Timeline",
+            checked: curRole === "ignore",
+            onClick: () => setLayerRole("ignore"),
+          },
+        ],
+      };
+    });
+
+    this.unsubscribers.push(unsubBadge, unsubMenu);
+  }
+
   private bindEvents(): void {
     const syncAndRefresh = () => this.syncAndRender();
     this.unsubscribers.push(
       this.hub.events.on("document:created", () => {
         this.stopPlayback(false);
+        this.collapsed = !Boolean(this.getTimelineData().panelOpen);
+        this.syncDockLayout();
         this.syncAndRender();
+      }),
+      this.hub.events.on("tabs:changed", () => {
+        if (!this.hub.doc.hasActiveDocument()) return;
+        this.collapsed = !Boolean(this.getTimelineData().panelOpen);
+        this.syncDockLayout();
       }),
       this.hub.events.on("layer:added", syncAndRefresh),
       this.hub.events.on("layer:removed", syncAndRefresh),
-      this.hub.events.on("layer:updated", syncAndRefresh),
-      this.hub.events.on("layer:reordered", syncAndRefresh),
+      this.hub.events.on("layer:updated", () => {
+        if (this.isSyncingNames) return;
+        this.syncAndRender();
+      }),
+      this.hub.events.on("layer:reordered", ({ parentId }) =>
+        this.handleLayerReordered(parentId)
+      ),
       this.hub.events.on("layer:selected", () => this.renderTracksAndGrid()),
       this.hub.events.on("timeline:changed", () => this.syncAndRender()),
       this.hub.events.on("timeline:frame-changed", () => this.render()),
       this.hub.events.on("timeline:toggle-play", () => this.togglePlayback()),
+      this.hub.events.on("timeline:clone-layer", ({ layerId }) => {
+        const tl = this.getTimelineData();
+        for (const track of tl.tracks) {
+          const cel = track.cels.find((c) => c.layerId === layerId && !c.isClone)
+            ?? track.cels.find((c) => c.layerId === layerId);
+          if (cel) {
+            this.cloneCel(track.id, cel);
+            return;
+          }
+        }
+      }),
       this.hub.events.on("transform:state", ({ active }) => {
         this.isTransforming = active;
       })
@@ -584,6 +786,26 @@ export class TimelineModule implements PrymaModule {
     window.addEventListener("keydown", onKeyDown);
     this.unsubscribers.push(() => {
       window.removeEventListener("keydown", onKeyDown);
+    });
+  }
+
+  private handleLayerReordered(parentId: string | null): void {
+    if (this.isSyncingOrder) return;
+    this.syncAndRender();
+    if (!parentId || !this.hub.doc.hasActiveDocument()) return;
+    const folder = this.hub.doc.findNode(parentId);
+    if (!folder || folder.kind !== "folder" || !folder.isAnimated) return;
+
+    const reordered = reorderTrackCelsToMatchFolder(
+      this.getTimelineData(),
+      folder
+    );
+    if (!reordered) return;
+
+    this.hub.doc.setTimelineData(reordered, false);
+    this.syncAndRender();
+    this.hub.events.emit("timeline:frame-changed", {
+      frame: reordered.currentFrame,
     });
   }
 
@@ -686,9 +908,109 @@ export class TimelineModule implements PrymaModule {
               : drag.kind === "cel-left" || drag.kind === "cel-right"
                 ? "Timeline: Resize Cel"
                 : "Timeline: Move Cel";
-      this.pushTimelineCommand(label, drag.origData, afterData);
+
+      const afterTrack =
+        drag.kind === "cel-move" || drag.kind === "cel-reorder"
+          ? afterData.tracks.find((t) => t.id === drag.trackId)
+          : undefined;
+      const folderOrderDiff = afterTrack
+        ? this.computeFolderOrderFromTrack(afterTrack)
+        : null;
+
+      if (folderOrderDiff && afterTrack) {
+        const { folderId, beforeChildren, afterChildren } = folderOrderDiff;
+        this.applyFolderChildrenOrder(folderId, afterChildren);
+
+        const beforeSnap = cloneTimelineData(drag.origData);
+        const afterSnap = cloneTimelineData(afterData);
+        const cmd: Command = {
+          id: crypto.randomUUID(),
+          label,
+          execute: () => {
+            this.applyFolderChildrenOrder(folderId, afterChildren);
+            this.hub.doc.setTimelineData(cloneTimelineData(afterSnap));
+            this.applyFrameToDocument(afterSnap.currentFrame);
+          },
+          undo: () => {
+            this.applyFolderChildrenOrder(folderId, beforeChildren);
+            this.hub.doc.setTimelineData(cloneTimelineData(beforeSnap));
+            this.applyFrameToDocument(beforeSnap.currentFrame);
+          },
+        };
+        this.hub.history.pushExecuted(cmd);
+      } else {
+        this.pushTimelineCommand(label, drag.origData, afterData);
+      }
+
       this.applyFrameToDocument(afterData.currentFrame);
       this.hub.events.emit("timeline:frame-changed", { frame: afterData.currentFrame });
+      this.renderTracksAndGrid();
+    }
+  }
+
+  private computeFolderOrderFromTrack(track: TimelineTrack): {
+    folderId: string;
+    beforeChildren: DocumentNode[];
+    afterChildren: DocumentNode[];
+  } | null {
+    const folder = this.hub.doc.findNode(track.nodeId);
+    if (!folder || folder.kind !== "folder" || !folder.isAnimated) return null;
+
+    const celSlotIndices: number[] = [];
+    const celById = new Map<string, LayerNode>();
+    for (let i = folder.children.length - 1; i >= 0; i--) {
+      const ch = folder.children[i];
+      if (ch.kind === "layer" && (ch.timelineRole ?? "cel") === "cel") {
+        celSlotIndices.push(i);
+        celById.set(ch.id, ch);
+      }
+    }
+
+    const orderedOrig = track.cels
+      .filter((c) => !c.isClone && celById.has(c.layerId))
+      .sort((a, b) => a.startFrame - b.startFrame);
+
+    if (celSlotIndices.length !== orderedOrig.length || orderedOrig.length <= 1) {
+      return null;
+    }
+
+    const afterChildren = [...folder.children];
+    let changed = false;
+    for (let k = 0; k < celSlotIndices.length; k++) {
+      const slotIdx = celSlotIndices[k];
+      const targetLayer = celById.get(orderedOrig[k].layerId);
+      if (!targetLayer) return null;
+      if (afterChildren[slotIdx].id !== targetLayer.id) {
+        changed = true;
+      }
+      afterChildren[slotIdx] = targetLayer;
+    }
+    if (!changed) return null;
+
+    return {
+      folderId: folder.id,
+      beforeChildren: [...folder.children],
+      afterChildren,
+    };
+  }
+
+  private applyFolderChildrenOrder(
+    folderId: string,
+    children: DocumentNode[]
+  ): void {
+    const folder = this.hub.doc.findNode(folderId);
+    if (!folder || folder.kind !== "folder") return;
+    folder.children = [...children];
+    this.isSyncingOrder = true;
+    try {
+      this.hub.events.emit("layer:reordered", {
+        nodeId: folder.id,
+        parentId: folder.parentId,
+        index: 0,
+      });
+      this.hub.events.emit("document:dirty", {});
+    } finally {
+      this.isSyncingOrder = false;
     }
   }
 
@@ -1136,9 +1458,11 @@ export class TimelineModule implements PrymaModule {
 
   private syncDockLayout(): void {
     this.rootEl.classList.toggle("is-collapsed", this.collapsed);
+    this.rootEl.style.display = this.collapsed ? "none" : "flex";
     this.resizerEl.style.display = this.collapsed ? "none" : "block";
     this.workspaceEl.style.display = this.collapsed ? "none" : "flex";
-    this.rootEl.style.height = this.collapsed ? "28px" : `${this.dockHeight}px`;
+    this.rootEl.style.height = this.collapsed ? "0px" : `${this.dockHeight}px`;
+    this.fabBtn.style.display = this.collapsed ? "flex" : "none";
     this.toggleIconEl.innerHTML = this.collapsed ? CHEVRON_UP_SVG : CHEVRON_DOWN_SVG;
   }
 
@@ -1156,6 +1480,7 @@ export class TimelineModule implements PrymaModule {
       return;
     }
     const state = this.hub.doc.getState();
+    this.ensureNestedAnimatedFolders(state.nodes, false);
     const res = syncTimelineWithDocument(state.timeline, state.nodes, (id) =>
       this.hub.doc.findNode(id)
     );
@@ -1163,7 +1488,81 @@ export class TimelineModule implements PrymaModule {
     if (res.changed) {
       this.hub.doc.setTimelineData(res.data, false);
     }
+    if (res.promotedLayerIds.length > 0 && !this.isSyncingNames) {
+      this.isSyncingNames = true;
+      try {
+        for (const id of res.promotedLayerIds) {
+          this.hub.events.emit("layer:updated", { nodeId: id });
+        }
+      } finally {
+        this.isSyncingNames = false;
+      }
+    }
+    this.syncAnimatedFolderLayerNames();
     this.render();
+  }
+
+  private ensureNestedAnimatedFolders(
+    nodes: DocumentNode[],
+    inAnimatedParent: boolean
+  ): void {
+    const updatedIds: string[] = [];
+    const walk = (list: DocumentNode[], parentAnimated: boolean) => {
+      for (const node of list) {
+        if (node.kind !== "folder") continue;
+        if (node.timelineRole === "ignore") continue;
+        if (parentAnimated && !node.isAnimated) {
+          node.isAnimated = true;
+          updatedIds.push(node.id);
+        }
+        walk(node.children, parentAnimated || Boolean(node.isAnimated));
+      }
+    };
+    walk(nodes, inAnimatedParent);
+
+    if (updatedIds.length > 0 && !this.isSyncingNames) {
+      this.isSyncingNames = true;
+      try {
+        for (const id of updatedIds) {
+          this.hub.events.emit("layer:updated", { nodeId: id });
+        }
+      } finally {
+        this.isSyncingNames = false;
+      }
+    }
+  }
+
+  private syncAnimatedFolderLayerNames(): void {
+    if (this.isSyncingNames || !this.hub.doc.hasActiveDocument()) return;
+    const renamedIds: string[] = [];
+
+    for (const row of this.rows) {
+      if (row.node.kind !== "folder" || !row.node.isAnimated) continue;
+      const folder = row.node;
+      const baseSlug = folder.name.trim().toLowerCase().replace(/\s+/g, "_");
+      let seq = 1;
+      for (let i = folder.children.length - 1; i >= 0; i--) {
+        const ch = folder.children[i];
+        if (ch.kind !== "layer" || (ch.timelineRole ?? "cel") !== "cel") continue;
+        const expected = `${baseSlug}_${seq}`;
+        seq++;
+        if (ch.name !== expected) {
+          ch.name = expected;
+          renamedIds.push(ch.id);
+        }
+      }
+    }
+
+    if (renamedIds.length > 0) {
+      this.isSyncingNames = true;
+      try {
+        for (const id of renamedIds) {
+          this.hub.events.emit("layer:updated", { nodeId: id });
+        }
+      } finally {
+        this.isSyncingNames = false;
+      }
+    }
   }
 
   private render(): void {
@@ -1217,16 +1616,56 @@ export class TimelineModule implements PrymaModule {
       ? this.hub.doc.getState().activeNodeId
       : null;
 
+    let visibleRowIndex = 0;
     for (let rowIndex = 0; rowIndex < this.rows.length; rowIndex++) {
       const row = this.rows[rowIndex];
       if (row.hiddenInUi) continue;
 
+      const isOddRow = visibleRowIndex % 2 === 1;
+      visibleRowIndex++;
+
       const trackRow = document.createElement("div");
       trackRow.className = "pryma-timeline-track-row";
+      if (isOddRow) trackRow.classList.add("is-odd");
       if (row.node.id === activeNodeId) {
         trackRow.classList.add("is-active");
       }
       trackRow.style.paddingLeft = `${8 + row.depth * 12}px`;
+
+      const visBtn = document.createElement("button");
+      visBtn.type = "button";
+      visBtn.className = "pryma-layer-vis";
+      const hiddenByAncestor = row.node.visible && this.isHiddenByAncestor(row.node);
+      visBtn.innerHTML = !row.node.visible
+        ? EYE_CLOSED_SVG
+        : hiddenByAncestor
+          ? EYE_DOTTED_SVG
+          : EYE_OPEN_SVG;
+      visBtn.title = !row.node.visible
+        ? "Show"
+        : hiddenByAncestor
+          ? "Hidden by parent folder"
+          : "Hide";
+      if (row.node.color) {
+        visBtn.style.color = row.node.color;
+      }
+      visBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const nodeId = row.node.id;
+        const wasVisible = row.node.visible;
+        const cmd: Command = {
+          id: crypto.randomUUID(),
+          label: wasVisible ? "Hide Layer" : "Show Layer",
+          execute: () => {
+            this.hub.doc.updateNodeProps(nodeId, { visible: !wasVisible });
+          },
+          undo: () => {
+            this.hub.doc.updateNodeProps(nodeId, { visible: wasVisible });
+          },
+        };
+        this.hub.history.execute(cmd);
+      });
+      trackRow.appendChild(visBtn);
 
       if (row.hasAnimatedChildren) {
         const collapseBtn = document.createElement("button");
@@ -1244,13 +1683,6 @@ export class TimelineModule implements PrymaModule {
           this.syncAndRender();
         });
         trackRow.appendChild(collapseBtn);
-      }
-
-      if (row.node.color) {
-        const dot = document.createElement("span");
-        dot.className = "pryma-timeline-track-color";
-        dot.style.backgroundColor = row.node.color;
-        trackRow.appendChild(dot);
       }
 
       const nameEl = document.createElement("span");
@@ -1310,6 +1742,31 @@ export class TimelineModule implements PrymaModule {
       // Right grid lane
       const laneRow = document.createElement("div");
       laneRow.className = "pryma-timeline-lane-row";
+      if (isOddRow) laneRow.classList.add("is-odd");
+
+      if (this.dragEdit && this.dragEdit.moved) {
+        const isTrackDragged =
+          (this.dragEdit.kind === "cel-move" ||
+            this.dragEdit.kind === "cel-reorder" ||
+            this.dragEdit.kind === "cel-left" ||
+            this.dragEdit.kind === "cel-right") &&
+          this.dragEdit.trackId === row.track.id;
+        const isFolderDragged = this.dragEdit.kind === "folder-span";
+        if (isTrackDragged || isFolderDragged) {
+          const origTrack = this.dragEdit.origData.tracks.find(
+            (t) => t.id === row.track.id
+          );
+          if (origTrack) {
+            for (const origCel of origTrack.cels) {
+              const ghostEl = document.createElement("div");
+              ghostEl.className = "pryma-timeline-cel-ghost";
+              ghostEl.style.left = `${origCel.startFrame * CELL_WIDTH + 1}px`;
+              ghostEl.style.width = `${Math.max(6, origCel.duration * CELL_WIDTH - 3)}px`;
+              laneRow.appendChild(ghostEl);
+            }
+          }
+        }
+      }
 
       if (row.isContainer) {
         const span = getFolderSpanRange(this.rows, rowIndex);
@@ -1340,6 +1797,27 @@ export class TimelineModule implements PrymaModule {
         }
       }
 
+      // Build sequential layer numbering (1, 2, 3...) and per-layer clone hierarchy (1, 2, ...)
+      const origNumByLayerId = new Map<string, number>();
+      if (row.node.kind === "folder") {
+        let seq = 1;
+        for (let i = row.node.children.length - 1; i >= 0; i--) {
+          const ch = row.node.children[i];
+          if (ch.kind === "layer" && (ch.timelineRole ?? "cel") === "cel") {
+            origNumByLayerId.set(ch.id, seq++);
+          }
+        }
+      }
+      const cloneRankByCelId = new Map<string, number>();
+      const cloneCounterByLayer = new Map<string, number>();
+      const sortedCels = [...row.track.cels].sort((a, b) => a.startFrame - b.startFrame);
+      for (const c of sortedCels) {
+        if (!c.isClone) continue;
+        const rank = (cloneCounterByLayer.get(c.layerId) ?? 0) + 1;
+        cloneCounterByLayer.set(c.layerId, rank);
+        cloneRankByCelId.set(c.id, rank);
+      }
+
       for (const cel of row.track.cels) {
         const celEl = document.createElement("div");
         celEl.className = "pryma-timeline-cel";
@@ -1354,9 +1832,12 @@ export class TimelineModule implements PrymaModule {
         const layerNode = this.hub.doc.findNode(cel.layerId);
         if (layerNode?.color) {
           const [r, g, b] = unpackRgba(hexToPacked(layerNode.color));
-          celEl.style.backgroundColor = `rgba(${r}, ${g}, ${b}, 0.3)`;
-          celEl.style.borderLeftColor = `rgba(${r}, ${g}, ${b}, 0.72)`;
-          celEl.style.borderRightColor = `rgba(${r}, ${g}, ${b}, 0.72)`;
+          celEl.style.backgroundColor = cel.isClone
+            ? `rgba(${r}, ${g}, ${b}, 0.16)`
+            : `rgba(${r}, ${g}, ${b}, 0.3)`;
+          const borderAlpha = cel.isClone ? 0.38 : 0.72;
+          celEl.style.borderLeftColor = `rgba(${r}, ${g}, ${b}, ${borderAlpha})`;
+          celEl.style.borderRightColor = `rgba(${r}, ${g}, ${b}, ${borderAlpha})`;
         }
         celEl.title = `${layerNode?.name ?? "Cel"}${cel.isClone ? " [Clone]" : ""} (F${cel.startFrame + 1}, ${cel.duration}f)`;
 
@@ -1417,17 +1898,25 @@ export class TimelineModule implements PrymaModule {
 
         celEl.append(reorderHandle, leftHandle, rightHandle);
 
-        const labelEl = document.createElement("span");
-        labelEl.className = "pryma-timeline-cel-label";
-        labelEl.textContent = layerNode?.name ?? "";
-        celEl.appendChild(labelEl);
-
+        const origNum = origNumByLayerId.get(cel.layerId);
         if (cel.isClone) {
           const cloneBadge = document.createElement("span");
-          cloneBadge.className = "pryma-timeline-cel-clone-dot";
-          cloneBadge.textContent = "∞";
+          cloneBadge.className = "pryma-timeline-cel-clone-badge";
+          cloneBadge.textContent = "C";
           celEl.appendChild(cloneBadge);
         }
+
+        const labelEl = document.createElement("span");
+        labelEl.className = "pryma-timeline-cel-label";
+        if (cel.isClone) {
+          const cloneRank = cloneRankByCelId.get(cel.id) ?? 1;
+          labelEl.textContent =
+            origNum !== undefined ? `${origNum}.${cloneRank}` : String(cloneRank);
+        } else {
+          labelEl.textContent =
+            origNum !== undefined ? String(origNum) : (layerNode?.name ?? "");
+        }
+        celEl.appendChild(labelEl);
 
         celEl.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
@@ -1459,6 +1948,23 @@ export class TimelineModule implements PrymaModule {
         });
 
         laneRow.appendChild(celEl);
+      }
+
+      if (row.isFolder && !row.isContainer) {
+        const endFrame = findNextFreeFrame(row.track.cels);
+        const addCelBtn = document.createElement("button");
+        addCelBtn.type = "button";
+        addCelBtn.className = "pryma-timeline-add-cel-btn";
+        addCelBtn.style.left = `${endFrame * CELL_WIDTH + 1}px`;
+        addCelBtn.style.width = `${CELL_WIDTH - 3}px`;
+        addCelBtn.textContent = "+";
+        addCelBtn.title = "Add new layer cel at end of track";
+        addCelBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        addCelBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.addNewCelAtTrackEnd(row.track);
+        });
+        laneRow.appendChild(addCelBtn);
       }
 
       this.lanesEl.appendChild(laneRow);
@@ -1903,6 +2409,42 @@ export class TimelineModule implements PrymaModule {
     }
   }
 
+  private addNewCelAtTrackEnd(track: TimelineTrack): void {
+    const folder = this.hub.doc.findNode(track.nodeId);
+    if (!folder || folder.kind !== "folder") return;
+
+    const state = this.hub.doc.getState();
+    const endFrame = findNextFreeFrame(track.cels);
+    const newLayer: LayerNode = {
+      kind: "layer",
+      id: crypto.randomUUID(),
+      name: `Frame ${folder.children.length + 1}`,
+      visible: true,
+      opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
+      color: folder.color ?? null,
+      timelineRole: "cel",
+      parentId: folder.id,
+      pixels: new Uint32Array(state.width * state.height),
+    };
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: "Timeline: Add Frame Layer",
+      execute: () => {
+        this.hub.doc.insertNode(newLayer, folder.id, 0);
+        this.hub.doc.setActiveNode(newLayer.id);
+        this.goToFrame(endFrame);
+      },
+      undo: () => {
+        this.hub.doc.removeNode(newLayer.id);
+      },
+    };
+    this.hub.history.execute(cmd);
+    this.syncAndRender();
+  }
+
   private cloneCel(trackId: string, cel: TimelineCel): void {
     const before = cloneTimelineData(this.getTimelineData());
     const after = cloneTimelineData(before);
@@ -2079,6 +2621,17 @@ export class TimelineModule implements PrymaModule {
     };
     this.hub.history.execute(cmd);
     this.syncAndRender();
+  }
+
+  private isHiddenByAncestor(node: DocumentNode): boolean {
+    let parentId = node.parentId;
+    while (parentId) {
+      const parent = this.hub.doc.findNode(parentId);
+      if (!parent) break;
+      if (!parent.visible) return true;
+      parentId = parent.parentId;
+    }
+    return false;
   }
 
   private isInputFocused(target: EventTarget | null): boolean {

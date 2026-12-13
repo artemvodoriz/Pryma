@@ -1,13 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import type { PrymaHub, PrymaModule } from "../../core";
+import {
+  packRgba,
+  type PrymaHub,
+  type PrymaModule,
+} from "../../core";
 import {
   deserializePrymaDocument,
   serializePrymaDocument,
 } from "./prymaFormat";
 
-const CANVAS_PRESETS = [16, 32, 64, 128];
+const LINK_ON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
+const LINK_OFF_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l3 -3m2 -2l1 -1"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M3 3l18 18"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
+
+type NewCanvasBg = "transparent" | "white" | "black" | "gray";
 
 /**
  * File module: New Canvas dialog, Open / Save .pryma projects via Tauri FS
@@ -233,13 +242,11 @@ export class FileModule implements PrymaModule {
     title.className = "pryma-modal-title";
     title.textContent = "New Canvas";
 
-    const presetsRow = document.createElement("div");
-    presetsRow.className = "pryma-modal-presets";
-
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.className = "pryma-modal-input";
-    nameInput.value = "Untitled";
+    nameInput.value = "";
+    nameInput.placeholder = "Untitled";
 
     const widthInput = document.createElement("input");
     widthInput.type = "number";
@@ -255,25 +262,120 @@ export class FileModule implements PrymaModule {
     heightInput.max = "2048";
     heightInput.value = String(this.hub.doc.getState().height);
 
-    for (const size of CANVAS_PRESETS) {
-      const pBtn = document.createElement("button");
-      pBtn.type = "button";
-      pBtn.className = "pryma-btn-compact";
-      pBtn.textContent = `${size}×${size}`;
-      pBtn.addEventListener("click", () => {
-        widthInput.value = String(size);
-        heightInput.value = String(size);
+    let linked = false;
+    let aspectRatio = 1;
+    const linkBtn = document.createElement("button");
+    linkBtn.type = "button";
+    linkBtn.className = "pryma-btn-compact pryma-modal-link-btn";
+    linkBtn.innerHTML = LINK_OFF_SVG;
+    linkBtn.title = "Lock aspect ratio";
+    linkBtn.addEventListener("click", () => {
+      linked = !linked;
+      if (linked) {
+        const w = Math.max(1, Number.parseInt(widthInput.value, 10) || 32);
+        const h = Math.max(1, Number.parseInt(heightInput.value, 10) || 32);
+        aspectRatio = w / h;
+      }
+      linkBtn.classList.toggle("is-active", linked);
+      linkBtn.innerHTML = linked ? LINK_ON_SVG : LINK_OFF_SVG;
+    });
+
+    widthInput.addEventListener("input", () => {
+      if (!linked) return;
+      const w = Number.parseInt(widthInput.value, 10);
+      if (!Number.isFinite(w) || w < 1) return;
+      heightInput.value = String(
+        Math.max(1, Math.min(2048, Math.round(w / aspectRatio)))
+      );
+    });
+
+    heightInput.addEventListener("input", () => {
+      if (!linked) return;
+      const h = Number.parseInt(heightInput.value, 10);
+      if (!Number.isFinite(h) || h < 1) return;
+      widthInput.value = String(
+        Math.max(1, Math.min(2048, Math.round(h * aspectRatio)))
+      );
+    });
+
+    const widthField = this.createField("Width (px)", widthInput);
+    const heightField = this.createField("Height (px)", heightInput);
+    this.attachLabelScrub(widthField, widthInput);
+    this.attachLabelScrub(heightField, heightInput);
+
+    const dimsRow = document.createElement("div");
+    dimsRow.className = "pryma-modal-dims-row";
+    const dimsInputs = document.createElement("div");
+    dimsInputs.className = "pryma-modal-dims-inputs";
+    dimsInputs.append(widthField, heightField);
+
+    const linkCol = document.createElement("div");
+    linkCol.className = "pryma-modal-link-col";
+    const topArm = document.createElement("div");
+    topArm.className = "pryma-modal-link-arm is-top";
+    const bottomArm = document.createElement("div");
+    bottomArm.className = "pryma-modal-link-arm is-bottom";
+    linkCol.append(topArm, linkBtn, bottomArm);
+
+    // Keep bracket highlight synced with link state
+    linkBtn.addEventListener("click", () => {
+      linkCol.classList.toggle("is-linked", linked);
+    });
+
+    dimsRow.append(dimsInputs, linkCol);
+
+    let bgChoice: NewCanvasBg = "transparent";
+    const bgWrap = document.createElement("div");
+    bgWrap.className = "pryma-modal-bg-wrap";
+
+    const bgPreview = document.createElement("div");
+    bgPreview.className = "pryma-modal-bg-preview is-transparent";
+
+    const updateBgPreview = (choice: NewCanvasBg) => {
+      bgPreview.classList.toggle("is-transparent", choice === "transparent");
+      bgPreview.style.backgroundColor =
+        choice === "white"
+          ? "#ffffff"
+          : choice === "black"
+            ? "#000000"
+            : choice === "gray"
+              ? "#808080"
+              : "transparent";
+    };
+
+    const bgGrid = document.createElement("div");
+    bgGrid.className = "pryma-modal-bg-grid";
+    const bgBtns = new Map<NewCanvasBg, HTMLButtonElement>();
+    const bgOptions: Array<{ id: NewCanvasBg; label: string }> = [
+      { id: "white", label: "White" },
+      { id: "black", label: "Black" },
+      { id: "gray", label: "Gray" },
+      { id: "transparent", label: "Transparent" },
+    ];
+    for (const opt of bgOptions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact pryma-modal-bg-btn";
+      btn.textContent = opt.label;
+      btn.classList.toggle("is-active", opt.id === bgChoice);
+      btn.addEventListener("click", () => {
+        bgChoice = opt.id;
+        updateBgPreview(bgChoice);
+        for (const [id, b] of bgBtns) {
+          b.classList.toggle("is-active", id === bgChoice);
+        }
       });
-      presetsRow.appendChild(pBtn);
+      bgBtns.set(opt.id, btn);
+      bgGrid.appendChild(btn);
     }
+    bgWrap.append(bgPreview, bgGrid);
 
     const form = document.createElement("div");
     form.className = "pryma-modal-form";
     form.append(
-      this.createField("Name", nameInput),
-      this.createField("Width (px)", widthInput),
-      this.createField("Height (px)", heightInput),
-      presetsRow
+      this.createField("Name", nameInput, true),
+      this.createField("Size", dimsRow, true),
+      this.createField("Background", bgWrap, true)
     );
 
     const footer = document.createElement("div");
@@ -301,6 +403,21 @@ export class FileModule implements PrymaModule {
       );
       const name = nameInput.value.trim() || "Untitled";
       this.hub.doc.createDocument(w, h, name);
+      if (bgChoice !== "transparent") {
+        const bgColor =
+          bgChoice === "white"
+            ? packRgba(255, 255, 255, 255)
+            : bgChoice === "black"
+              ? packRgba(0, 0, 0, 255)
+              : packRgba(128, 128, 128, 255);
+        const topLayerId = this.hub.doc.getState().activeNodeId;
+        const bgLayer = this.hub.doc.createLayerNode("bg", null);
+        bgLayer.pixels.fill(bgColor);
+        this.hub.doc.insertNode(bgLayer, null, 0);
+        if (topLayerId) {
+          this.hub.doc.setActiveNode(topLayerId);
+        }
+      }
       this.closeNewDialog();
     };
 
@@ -335,9 +452,53 @@ export class FileModule implements PrymaModule {
     }
   }
 
-  private createField(labelText: string, input: HTMLInputElement): HTMLLabelElement {
-    const label = document.createElement("label");
-    label.className = "pryma-modal-field";
+  private attachLabelScrub(
+    fieldEl: HTMLElement,
+    inputEl: HTMLInputElement
+  ): void {
+    const labelSpan = fieldEl.querySelector("span");
+    if (!labelSpan) return;
+
+    labelSpan.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startVal = Math.max(
+        1,
+        Math.min(2048, Number.parseInt(inputEl.value, 10) || 32)
+      );
+
+      const onMove = (ev: PointerEvent) => {
+        const multiplier = ev.shiftKey ? 4 : 1;
+        const delta = Math.round((ev.clientX - startX) * multiplier);
+        const next = Math.max(1, Math.min(2048, startVal + delta));
+        if (String(next) !== inputEl.value) {
+          inputEl.value = String(next);
+          inputEl.dispatchEvent(new Event("input"));
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  private createField(
+    labelText: string,
+    input: HTMLElement,
+    stacked = false
+  ): HTMLElement {
+    const label = document.createElement(stacked ? "div" : "label");
+    label.className = stacked
+      ? "pryma-modal-field is-stacked"
+      : "pryma-modal-field";
     const span = document.createElement("span");
     span.textContent = labelText;
     label.append(span, input);

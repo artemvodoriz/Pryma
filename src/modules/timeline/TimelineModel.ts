@@ -29,6 +29,7 @@ export function createDefaultTimelineData(): TimelineData {
     fps: 12,
     currentFrame: 0,
     totalFrames: MIN_TIMELINE_FRAMES,
+    panelOpen: false,
     tracks: [],
   };
 }
@@ -39,6 +40,7 @@ export function cloneTimelineData(data: TimelineData): TimelineData {
     fps: data.fps,
     currentFrame: data.currentFrame,
     totalFrames: data.totalFrames,
+    panelOpen: Boolean(data.panelOpen),
     tracks: data.tracks.map((t) => ({
       ...t,
       cels: t.cels.map((c) => ({ ...c })),
@@ -108,10 +110,13 @@ function collectAnimatedRows(
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i];
     if (node.kind === "folder") {
-      if (node.isAnimated) {
+      if (node.timelineRole === "ignore") {
+        continue;
+      }
+      if (node.isAnimated || inAnimatedFolder) {
         const hasAnimatedChildren = node.children.some(
           (ch) =>
-            (ch.kind === "folder" && ch.isAnimated) ||
+            (ch.kind === "folder" && ch.timelineRole !== "ignore") ||
             (ch.kind === "layer" && ch.timelineRole === "track")
         );
         const isCollapsed = collapsedByNodeId.get(node.id) ?? false;
@@ -134,13 +139,13 @@ function collectAnimatedRows(
         collectAnimatedRows(
           node.children,
           depth,
-          inAnimatedFolder,
+          false,
           ancestorCollapsed,
           collapsedByNodeId,
           out
         );
       }
-    } else if (inAnimatedFolder && node.timelineRole === "track") {
+    } else if (node.kind === "layer" && node.timelineRole === "track") {
       out.push({
         node,
         depth,
@@ -152,20 +157,74 @@ function collectAnimatedRows(
   }
 }
 
+function collectCelLayerIdsInAnimatedFolders(
+  nodes: DocumentNode[],
+  inAnimatedFolder: boolean,
+  out: Set<string>
+): void {
+  for (const node of nodes) {
+    if (node.kind === "folder") {
+      collectCelLayerIdsInAnimatedFolders(
+        node.children,
+        inAnimatedFolder || Boolean(node.isAnimated),
+        out
+      );
+    } else if (inAnimatedFolder && (node.timelineRole ?? "cel") === "cel") {
+      out.add(node.id);
+    }
+  }
+}
+
 /**
  * Synchronizes TimelineData tracks and cels with the current DocumentStore node tree
  * while preserving existing frame positions, durations, clones, and keyframes.
+ * Cel layers pulled out of all animated folders are automatically promoted to
+ * independent timeline tracks (`timelineRole = "track"`) with their data intact
+ * unless explicitly set to `"ignore"`.
  */
 export function syncTimelineWithDocument(
   data: TimelineData,
   docNodes: DocumentNode[],
   findNode: (id: string) => DocumentNode | null
-): { data: TimelineData; rows: FlattenedTimelineRow[]; changed: boolean } {
+): {
+  data: TimelineData;
+  rows: FlattenedTimelineRow[];
+  changed: boolean;
+  promotedLayerIds: string[];
+} {
   const existingByNodeId = new Map<string, TimelineTrack>();
   const collapsedByNodeId = new Map<string, boolean>();
   for (const t of data.tracks) {
     existingByNodeId.set(t.nodeId, t);
     collapsedByNodeId.set(t.nodeId, Boolean(t.collapsed));
+  }
+
+  const activeFolderCelLayerIds = new Set<string>();
+  collectCelLayerIdsInAnimatedFolders(docNodes, false, activeFolderCelLayerIds);
+
+  const migratedCelsByLayerId = new Map<string, TimelineCel[]>();
+  const promotedLayerIds: string[] = [];
+
+  for (const track of data.tracks) {
+    const owner = findNode(track.nodeId);
+    if (!owner || owner.kind !== "folder") continue;
+    for (const cel of track.cels) {
+      const layer = findNode(cel.layerId);
+      if (!layer || layer.kind !== "layer") continue;
+      if (layer.timelineRole === "ignore") continue;
+
+      const isPulledOut = !activeFolderCelLayerIds.has(cel.layerId);
+      const isSwitchedToTrack = layer.timelineRole === "track";
+      if (!isPulledOut && !isSwitchedToTrack) continue;
+
+      if (isPulledOut && layer.timelineRole !== "track") {
+        layer.timelineRole = "track";
+        promotedLayerIds.push(layer.id);
+      }
+      const list = migratedCelsByLayerId.get(layer.id) ?? [];
+      list.push({ ...cel });
+      migratedCelsByLayerId.set(layer.id, list);
+    }
   }
 
   const rawRows: Array<{
@@ -206,17 +265,68 @@ export function syncTimelineWithDocument(
         }
       }
 
-      let cursorFrame = findNextFreeFrame(keptCels);
-      for (const layer of celLayers) {
-        if (seenOriginalLayerIds.has(layer.id)) continue;
-        keptCels.push({
-          id: `cel_${layer.id}`,
-          layerId: layer.id,
-          startFrame: cursorFrame,
-          duration: 1,
-          isClone: false,
-        });
-        cursorFrame += 1;
+      let nextCels = keptCels;
+      if (!prev || nextCels.length === 0) {
+        let cursorFrame = 0;
+        for (const layer of celLayers) {
+          if (seenOriginalLayerIds.has(layer.id)) continue;
+          const prevIndep = existingByNodeId.get(layer.id);
+          if (prevIndep && prevIndep.cels.length > 0) {
+            for (const savedCel of prevIndep.cels) {
+              nextCels = insertCelAtFrame(nextCels, { ...savedCel }, savedCel.startFrame);
+            }
+            cursorFrame = findNextFreeFrame(nextCels);
+            continue;
+          }
+          nextCels.push({
+            id: `cel_${layer.id}`,
+            layerId: layer.id,
+            startFrame: cursorFrame,
+            duration: 1,
+            isClone: false,
+          });
+          cursorFrame += 1;
+        }
+      } else {
+        for (let idx = 0; idx < celLayers.length; idx++) {
+          const layer = celLayers[idx];
+          if (seenOriginalLayerIds.has(layer.id)) continue;
+
+          const prevIndep = existingByNodeId.get(layer.id);
+          if (prevIndep && prevIndep.cels.length > 0) {
+            for (const savedCel of prevIndep.cels) {
+              nextCels = insertCelAtFrame(nextCels, { ...savedCel }, savedCel.startFrame);
+            }
+            seenOriginalLayerIds.add(layer.id);
+            continue;
+          }
+
+          let insertAt: number;
+          if (idx === 0) {
+            insertAt = Math.min(...nextCels.map((c) => c.startFrame));
+          } else {
+            const prevLayerId = celLayers[idx - 1].id;
+            const prevCel = nextCels.find(
+              (c) => !c.isClone && c.layerId === prevLayerId
+            );
+            insertAt = prevCel
+              ? prevCel.startFrame + Math.max(1, prevCel.duration)
+              : findNextFreeFrame(nextCels);
+          }
+
+          nextCels = insertCelAtFrame(
+            nextCels,
+            {
+              id: `cel_${layer.id}`,
+              layerId: layer.id,
+              startFrame: insertAt,
+              duration: 1,
+              isClone: false,
+            },
+            insertAt
+          );
+          seenOriginalLayerIds.add(layer.id);
+        }
       }
 
       const track: TimelineTrack = {
@@ -224,7 +334,7 @@ export function syncTimelineWithDocument(
         nodeId: folder.id,
         mode: prev?.mode ?? "animated",
         collapsed: prev?.collapsed ?? false,
-        cels: keptCels,
+        cels: nextCels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
         opacityKeyframes: prev ? prev.opacityKeyframes.map((k) => ({ ...k })) : [],
       };
@@ -245,12 +355,18 @@ export function syncTimelineWithDocument(
       });
     } else {
       const layer = item.node;
+      const migratedCels = migratedCelsByLayerId.get(layer.id);
+      const cels = migratedCels
+        ? migratedCels
+        : prev
+          ? prev.cels.map((c) => ({ ...c }))
+          : [];
       const track: TimelineTrack = {
         id: prev?.id ?? `trk_${layer.id}`,
         nodeId: layer.id,
-        mode: prev?.mode ?? "static",
+        mode: migratedCels ? "animated" : (prev?.mode ?? (cels.length > 0 ? "animated" : "static")),
         collapsed: false,
-        cels: [],
+        cels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
         opacityKeyframes: prev ? prev.opacityKeyframes.map((k) => ({ ...k })) : [],
       };
@@ -296,7 +412,12 @@ export function syncTimelineWithDocument(
     nextData.currentFrame = Math.max(0, nextData.totalFrames - 1);
   }
 
-  return { data: nextData, rows, changed };
+  return {
+    data: nextData,
+    rows,
+    changed: changed || promotedLayerIds.length > 0,
+    promotedLayerIds,
+  };
 }
 
 export function findNextFreeFrame(cels: TimelineCel[]): number {
@@ -746,6 +867,91 @@ export function staggerTimeline(
     }
   }
 
+  next.totalFrames = computeTimelineMaxFrame(next);
+  return next;
+}
+
+/**
+ * Reorders original cels in an animated folder's track to match the folder's
+ * top-to-bottom layer order. Cells before the first changed index stay untouched
+ * (position and duration preserved); subsequent cells are packed sequentially
+ * right after the preceding cell, keeping their own durations.
+ */
+export function reorderTrackCelsToMatchFolder(
+  data: TimelineData,
+  folder: FolderNode
+): TimelineData | null {
+  const track = data.tracks.find((t) => t.nodeId === folder.id);
+  if (!track || track.cels.length === 0) return null;
+
+  const celLayers: LayerNode[] = [];
+  for (let i = folder.children.length - 1; i >= 0; i--) {
+    const ch = folder.children[i];
+    if (ch.kind === "layer" && (ch.timelineRole ?? "cel") === "cel") {
+      celLayers.push(ch);
+    }
+  }
+  if (celLayers.length === 0) return null;
+
+  const currentOrig = track.cels
+    .filter((c) => !c.isClone)
+    .sort((a, b) => a.startFrame - b.startFrame);
+  const origByLayerId = new Map<string, TimelineCel>();
+  for (const cel of currentOrig) {
+    if (!origByLayerId.has(cel.layerId)) {
+      origByLayerId.set(cel.layerId, cel);
+    }
+  }
+
+  const desiredOrig: TimelineCel[] = [];
+  for (const layer of celLayers) {
+    const cel = origByLayerId.get(layer.id);
+    if (cel) desiredOrig.push({ ...cel });
+  }
+  if (desiredOrig.length !== currentOrig.length) return null;
+
+  let firstChangedIdx = -1;
+  for (let i = 0; i < desiredOrig.length; i++) {
+    if (desiredOrig[i].layerId !== currentOrig[i].layerId) {
+      firstChangedIdx = i;
+      break;
+    }
+  }
+  if (firstChangedIdx === -1) return null;
+
+  const next = cloneTimelineData(data);
+  const nextTrack = next.tracks.find((t) => t.id === track.id);
+  if (!nextTrack) return null;
+
+  let cursor =
+    firstChangedIdx === 0
+      ? currentOrig[0].startFrame
+      : desiredOrig[firstChangedIdx - 1].startFrame +
+        Math.max(1, desiredOrig[firstChangedIdx - 1].duration);
+
+  for (let i = firstChangedIdx; i < desiredOrig.length; i++) {
+    desiredOrig[i].startFrame = cursor;
+    cursor += Math.max(1, desiredOrig[i].duration);
+  }
+
+  const clones = nextTrack.cels
+    .filter((c) => c.isClone)
+    .map((c) => ({ ...c }));
+
+  const merged = [...desiredOrig, ...clones].sort((a, b) => {
+    if (a.startFrame !== b.startFrame) return a.startFrame - b.startFrame;
+    return a.isClone === b.isClone ? 0 : a.isClone ? 1 : -1;
+  });
+
+  // Ensure no overlap with any clones
+  for (let i = 1; i < merged.length; i++) {
+    const prevEnd = merged[i - 1].startFrame + Math.max(1, merged[i - 1].duration);
+    if (merged[i].startFrame < prevEnd) {
+      merged[i].startFrame = prevEnd;
+    }
+  }
+
+  nextTrack.cels = merged;
   next.totalFrames = computeTimelineMaxFrame(next);
   return next;
 }

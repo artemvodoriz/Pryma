@@ -65,9 +65,6 @@ const EYE_CLOSED_SVG =
 const EYE_DOTTED_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
 
-const ANIM_BADGE_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></svg>';
-
 const OPACITY_CIRCLE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
 
@@ -148,6 +145,14 @@ export class LayersModule implements PrymaModule {
 
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
+    this.treeEl.addEventListener("click", (e) => {
+      if (e.target !== this.treeEl) return;
+      this.selectedIds.clear();
+      this.lastClickedId = null;
+      this.hub.doc.setSelectedNodeIds([]);
+      this.hub.doc.setActiveNode(null);
+      this.renderTree();
+    });
 
     const footer = document.createElement("div");
     footer.className = "pryma-layers-footer";
@@ -289,7 +294,7 @@ export class LayersModule implements PrymaModule {
       parentId = loc ? loc.parentId : null;
       insertIndex = loc ? loc.index + 1 : state.nodes.length;
     } else {
-      insertIndex = state.nodes.length;
+      insertIndex = 0;
     }
 
     const node =
@@ -625,24 +630,8 @@ export class LayersModule implements PrymaModule {
     nameSpan.textContent = node.name;
     row.appendChild(nameSpan);
 
-    if (node.kind === "folder" && node.isAnimated) {
-      const animBadge = document.createElement("span");
-      animBadge.className = "pryma-layer-anim-badge";
-      animBadge.innerHTML = ANIM_BADGE_SVG;
-      animBadge.title = "Animated folder in Timeline";
-      row.appendChild(animBadge);
-    } else if (
-      node.kind === "layer" &&
-      (node.timelineRole === "track" || node.timelineRole === "ignore")
-    ) {
-      const roleBadge = document.createElement("span");
-      roleBadge.className = `pryma-layer-role-badge is-${node.timelineRole}`;
-      roleBadge.textContent = node.timelineRole === "track" ? "TRK" : "IGN";
-      roleBadge.title =
-        node.timelineRole === "track"
-          ? "Independent timeline track"
-          : "Ignored by timeline";
-      row.appendChild(roleBadge);
+    for (const badge of this.hub.getLayerBadges(node)) {
+      row.appendChild(badge);
     }
 
     const fxBtn = document.createElement("button");
@@ -881,7 +870,11 @@ export class LayersModule implements PrymaModule {
     let destParentId = meta.parentId;
     let destIndex = meta.index;
 
-    if (drag.dropPos === "inside" && meta.node.kind === "folder") {
+    if (
+      meta.node.kind === "folder" &&
+      (drag.dropPos === "inside" ||
+        (drag.dropPos === "below" && meta.node.expanded))
+    ) {
       destParentId = meta.node.id;
       destIndex = meta.node.children.length;
       if (!meta.node.expanded) {
@@ -923,15 +916,37 @@ export class LayersModule implements PrymaModule {
     }
 
     const rows = Array.from(this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row"));
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
       const rect = row.getBoundingClientRect();
-      if (clientY >= rect.top && clientY <= rect.bottom) {
-        const meta = this.rowMeta.get(row);
-        if (!meta || meta.node.id === drag.sourceId) return;
-        const pos = this.computeDropPosition(clientY, rect, meta.node.kind === "folder");
-        drag.targetRow = row;
+      if (clientY >= rect.top - 2 && clientY <= rect.bottom + 2) {
+        let targetRow = row;
+        let meta = this.rowMeta.get(targetRow);
+        if (!meta) return;
+
+        let pos = this.computeDropPosition(
+          clientY,
+          rect,
+          meta.node.kind === "folder",
+          meta.node.kind === "folder" && meta.node.expanded
+        );
+
+        // Canonicalize "below" on a row to "above" on the next sibling row at the same parent level
+        // so every boundary between two rows has a single unified drop zone.
+        if (pos === "below" && i + 1 < rows.length) {
+          const nextRow = rows[i + 1];
+          const nextMeta = this.rowMeta.get(nextRow);
+          if (nextMeta && nextMeta.parentId === meta.parentId) {
+            targetRow = nextRow;
+            meta = nextMeta;
+            pos = "above";
+          }
+        }
+
+        if (meta.node.id === drag.sourceId) return;
+        drag.targetRow = targetRow;
         drag.dropPos = pos;
-        row.classList.add(`drop-${pos}`);
+        targetRow.classList.add(`drop-${pos}`);
         return;
       }
     }
@@ -946,11 +961,14 @@ export class LayersModule implements PrymaModule {
   private computeDropPosition(
     clientY: number,
     rect: DOMRect,
-    isFolder: boolean
+    isFolder: boolean,
+    isExpandedFolder: boolean
   ): DropPosition {
     const relY = (clientY - rect.top) / Math.max(1, rect.height);
-    if (isFolder && relY > 0.28 && relY < 0.72) {
-      return "inside";
+    if (isFolder) {
+      if (relY < 0.28) return "above";
+      if (isExpandedFolder || relY < 0.72) return "inside";
+      return "below";
     }
     return relY < 0.5 ? "above" : "below";
   }
@@ -1147,10 +1165,34 @@ export class LayersModule implements PrymaModule {
       menu.appendChild(div);
     };
 
-    addItem("New Layer", () => this.handleAddNode("layer"));
-    addItem("New Group", () => this.handleAddNode("folder"));
+    if (!node || !nameSpan) {
+      addItem("New Layer", () => this.handleAddNode("layer"));
+      addItem("New Folder", () => this.handleAddNode("folder"));
+    }
 
     if (node && nameSpan) {
+      const secLayers = document.createElement("div");
+      secLayers.className = "pryma-context-section-title";
+      secLayers.textContent = "Layers";
+      menu.appendChild(secLayers);
+
+      addItem("Duplicate", () => this.handleDuplicateNode(node));
+      if (node.kind === "layer") {
+        addItem("Clone Layer", () => this.handleCloneLayer(node));
+      }
+      addItem("New Layer Above", () =>
+        this.handleInsertAdjacent(node, "layer", "above")
+      );
+      addItem("New Layer Below", () =>
+        this.handleInsertAdjacent(node, "layer", "below")
+      );
+      addItem("New Folder Above", () =>
+        this.handleInsertAdjacent(node, "folder", "above")
+      );
+      addItem("New Folder Below", () =>
+        this.handleInsertAdjacent(node, "folder", "below")
+      );
+
       addDivider();
       addItem("Copy", () => this.handleCopy());
       addItem("Paste", () => this.handlePaste(), !this.clipboard);
@@ -1162,63 +1204,28 @@ export class LayersModule implements PrymaModule {
         () => this.handleGroupSelected()
       );
       if (node.kind === "folder") {
-        addItem(
-          node.isAnimated ? "Remove from Timeline" : "Animate Folder",
-          () => {
-            const next = !node.isAnimated;
-            this.hub.history.execute(
-              createUpdateNodePropCommand(
-                this.hub.doc,
-                node.id,
-                next ? "Animate Folder" : "Remove Folder from Timeline",
-                { isAnimated: Boolean(node.isAnimated) },
-                { isAnimated: next }
-              )
+        addItem("Ungroup", () => this.handleUngroupFolder(node));
+      }
+
+      const submenus = this.hub.getLayerContextSubmenus(node);
+      if (submenus.length > 0) {
+        for (const sub of submenus) {
+          addDivider();
+          const secLabel = document.createElement("div");
+          secLabel.className = "pryma-context-section-title";
+          secLabel.textContent = sub.label;
+          menu.appendChild(secLabel);
+
+          for (const item of sub.items) {
+            addItem(
+              `${item.checked ? "✓ " : "   "}${item.label}`,
+              item.onClick
             );
           }
-        );
-        addItem("Ungroup", () => this.handleUngroupFolder(node));
-      } else if (node.parentId !== null) {
-        const curRole = node.timelineRole ?? "cel";
-        const roles: Array<{
-          role: "cel" | "track" | "ignore";
-          label: string;
-        }> = [
-          { role: "cel", label: "Timeline: Cel (Frame)" },
-          { role: "track", label: "Timeline: Independent Track" },
-          { role: "ignore", label: "Timeline: Ignore (Draft)" },
-        ];
-        for (const r of roles) {
-          addItem(
-            `${curRole === r.role ? "✓ " : "   "}${r.label}`,
-            () => {
-              if (curRole === r.role) return;
-              this.hub.history.execute(
-                createUpdateNodePropCommand(
-                  this.hub.doc,
-                  node.id,
-                  "Set Timeline Role",
-                  { timelineRole: curRole },
-                  { timelineRole: r.role }
-                )
-              );
-            }
-          );
         }
       }
       addDivider();
       addItem("Rename", () => this.startInlineRename(nameSpan, node));
-
-      const state = this.hub.doc.getState();
-      const canDelete = !(state.nodes.length <= 1 && node.parentId === null);
-      addItem(
-        "Delete",
-        () => {
-          this.hub.doc.setActiveNode(node.id);
-          this.handleDeleteActive();
-        },
-        !canDelete
-      );
 
       addDivider();
       const colorSection = document.createElement("div");
@@ -1251,6 +1258,21 @@ export class LayersModule implements PrymaModule {
 
       colorSection.append(colorGrid, resetBtn);
       menu.appendChild(colorSection);
+
+      addDivider();
+      if (node.kind === "layer") {
+        addItem("Clear Layer", () => this.handleClearLayer(node));
+      }
+      const state = this.hub.doc.getState();
+      const canDelete = !(state.nodes.length <= 1 && node.parentId === null);
+      addItem(
+        "Delete",
+        () => {
+          this.hub.doc.setActiveNode(node.id);
+          this.handleDeleteActive();
+        },
+        !canDelete
+      );
     }
 
     document.body.appendChild(menu);
@@ -1279,6 +1301,87 @@ export class LayersModule implements PrymaModule {
     window.addEventListener("pointerdown", onOutside, true);
     window.addEventListener("keydown", onEsc);
     this.contextMenuEl = menu;
+  }
+
+  private handleDuplicateNode(node: DocumentNode): void {
+    const state = this.hub.doc.getState();
+    const loc = this.findLocation(state.nodes, node.id, null);
+    if (!loc) return;
+    const parent = loc.parentId ? this.hub.doc.findNode(loc.parentId) : null;
+    const inAnimatedFolder =
+      parent?.kind === "folder" && Boolean(parent.isAnimated);
+    const insertIndex = inAnimatedFolder ? loc.index : loc.index + 1;
+    const copy = this.cloneNode(node, loc.parentId, true, `${node.name} copy`);
+    this.hub.history.execute(
+      createAddNodeCommand(
+        this.hub.doc,
+        copy,
+        loc.parentId,
+        insertIndex,
+        state.activeNodeId
+      )
+    );
+  }
+
+  private handleCloneLayer(node: DocumentNode): void {
+    if (node.kind !== "layer") return;
+    const parent = node.parentId ? this.hub.doc.findNode(node.parentId) : null;
+    if (
+      parent &&
+      parent.kind === "folder" &&
+      parent.isAnimated &&
+      (node.timelineRole ?? "cel") === "cel"
+    ) {
+      this.hub.events.emit("timeline:clone-layer", { layerId: node.id });
+      return;
+    }
+    this.handleDuplicateNode(node);
+  }
+
+  private handleInsertAdjacent(
+    refNode: DocumentNode,
+    kind: "layer" | "folder",
+    pos: "above" | "below"
+  ): void {
+    const state = this.hub.doc.getState();
+    const loc = this.findLocation(state.nodes, refNode.id, null);
+    if (!loc) return;
+    const destIndex = pos === "above" ? loc.index + 1 : loc.index;
+    const created =
+      kind === "folder"
+        ? this.hub.doc.createFolderNode(undefined, loc.parentId)
+        : this.hub.doc.createLayerNode(undefined, loc.parentId);
+    this.hub.history.execute(
+      createAddNodeCommand(
+        this.hub.doc,
+        created,
+        loc.parentId,
+        destIndex,
+        state.activeNodeId
+      )
+    );
+  }
+
+  private handleClearLayer(node: DocumentNode): void {
+    if (node.kind !== "layer") return;
+    const before = new Uint32Array(node.pixels);
+    const hasPixels = before.some((px) => px !== 0);
+    if (!hasPixels) return;
+
+    this.hub.history.execute({
+      id: crypto.randomUUID(),
+      label: "Clear Layer",
+      execute: () => {
+        node.pixels.fill(0);
+        this.hub.events.emit("layer:updated", { nodeId: node.id });
+        this.hub.events.emit("document:dirty", {});
+      },
+      undo: () => {
+        node.pixels.set(before);
+        this.hub.events.emit("layer:updated", { nodeId: node.id });
+        this.hub.events.emit("document:dirty", {});
+      },
+    });
   }
 
   private closeContextMenu(): void {
@@ -1340,7 +1443,7 @@ export class LayersModule implements PrymaModule {
       parentId = loc ? loc.parentId : null;
       insertIndex = loc ? loc.index + 1 : state.nodes.length;
     } else {
-      insertIndex = state.nodes.length;
+      insertIndex = 0;
     }
 
     if (this.clipboard.kind === "pixels") {
