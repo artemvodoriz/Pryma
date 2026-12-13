@@ -2,9 +2,11 @@ import {
   packRgba,
   type BlendMode,
   type DocumentNode,
+  type LayerNode,
   type MaskMode,
   type PackedColor,
 } from "./types";
+import { buildUnifiedLayerBuffer } from "./layerOverscan";
 import type { TimelineNodeOverride } from "./timelineEval";
 
 export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
@@ -99,7 +101,7 @@ export function compositeNodeTree(
         }
       } else if (dx !== 0 || dy !== 0) {
         const shiftedBuf = new Uint32Array(total);
-        shiftBufferInto(base.pixels, shiftedBuf, width, height, dx, dy);
+        shiftLayerInto(base, shiftedBuf, width, height, dx, dy);
         blendBufferOnto(out, shiftedBuf, base.blendMode, effOpacity);
       } else {
         blendBufferOnto(out, base.pixels, base.blendMode, effOpacity);
@@ -129,6 +131,35 @@ export function compositeNodeTree(
 
     blendBufferOnto(out, baseBuf, base.blendMode, effOpacity);
     i = j;
+  }
+}
+
+function shiftLayerInto(
+  layer: LayerNode,
+  dst: Uint32Array,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number
+): void {
+  if (!layer.overscan) {
+    shiftBufferInto(layer.pixels, dst, width, height, dx, dy);
+    return;
+  }
+  const u = buildUnifiedLayerBuffer(layer.pixels, layer.overscan, width, height);
+  const startX = u.minX + dx;
+  const startY = u.minY + dy;
+  for (let y = 0; y < height; y++) {
+    const uy = y - startY;
+    if (uy < 0 || uy >= u.height) continue;
+    const srcRow = uy * u.width;
+    const dstRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const ux = x - startX;
+      if (ux >= 0 && ux < u.width) {
+        dst[dstRow + x] = u.pixels[srcRow + ux];
+      }
+    }
   }
 }
 
@@ -171,7 +202,7 @@ function renderNodeRaw(
       dx !== 0 || dy !== 0
         ? (() => {
             const shifted = new Uint32Array(width * height);
-            shiftBufferInto(node.pixels, shifted, width, height, dx, dy);
+            shiftLayerInto(node, shifted, width, height, dx, dy);
             return shifted;
           })()
         : node.pixels;

@@ -3181,3 +3181,46 @@ body,
   text-align: center;
 }
 
+/* Crop Tool Options */
+.pryma-crop-options {
+  gap: 8px;
+}
+
+.pryma-crop-anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 8px);
+  grid-template-rows: repeat(3, 8px);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+}
+
+.pryma-crop-anchor-btn {
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: none;
+  border-radius: 1px;
+  background-color: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+}
+
+.pryma-crop-anchor-btn:hover {
+  background-color: rgba(255, 255, 255, 0.45);
+}
+
+.pryma-crop-anchor-btn.is-active {
+  background-color: var(--accent);
+}
+
+.pryma-crop-num-input {
+  width: 52px;
+}
+
+.pryma-scrub-label {
+  cursor: ew-resize;
+  user-select: none;
+}
+

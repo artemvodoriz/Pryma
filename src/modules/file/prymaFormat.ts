@@ -25,6 +25,13 @@ interface SerializedLayer {
   timelineRole?: TimelineLayerRole;
   parentId: string | null;
   pixelsBase64: string;
+  overscan?: {
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    pixelsBase64: string;
+  };
 }
 
 interface SerializedFolder {
@@ -239,6 +246,17 @@ function serializeNode(node: DocumentNode): SerializedNode {
       timelineRole: node.timelineRole ?? "cel",
       parentId: node.parentId,
       pixelsBase64: uint32ToBase64(node.pixels),
+      ...(node.overscan
+        ? {
+            overscan: {
+              offsetX: node.overscan.offsetX,
+              offsetY: node.overscan.offsetY,
+              width: node.overscan.width,
+              height: node.overscan.height,
+              pixelsBase64: uint32ToBase64(node.overscan.pixels),
+            },
+          }
+        : {}),
     };
   }
   return {
@@ -282,6 +300,25 @@ function deserializeNode(
       timelineRole,
       parentId: node.parentId,
       pixels,
+      ...(node.overscan &&
+      typeof node.overscan.width === "number" &&
+      typeof node.overscan.height === "number" &&
+      node.overscan.width > 0 &&
+      node.overscan.height > 0 &&
+      typeof node.overscan.pixelsBase64 === "string"
+        ? {
+            overscan: {
+              offsetX: Math.round(node.overscan.offsetX || 0),
+              offsetY: Math.round(node.overscan.offsetY || 0),
+              width: Math.round(node.overscan.width),
+              height: Math.round(node.overscan.height),
+              pixels: base64ToUint32(
+                node.overscan.pixelsBase64,
+                Math.round(node.overscan.width) * Math.round(node.overscan.height)
+              ),
+            },
+          }
+        : {}),
     };
     return layer;
   }

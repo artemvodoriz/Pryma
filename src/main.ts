@@ -2,6 +2,7 @@ import "./styles/main.css";
 import moduleConfig from "../pryma.modules.json";
 import { PrymaHub } from "./core";
 import { ColorModule } from "./modules/color";
+import { CropModule } from "./modules/crop";
 import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
 import { HistoryModule } from "./modules/history";
@@ -24,6 +25,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new ViewportModule());
   hub.registry.register(new RulersModule());
   hub.registry.register(new ToolsModule());
+  hub.registry.register(new CropModule());
   hub.registry.register(new TransformModule());
   hub.registry.register(new ColorModule());
   hub.registry.register(new LayersModule());

@@ -17,6 +17,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   move: "Move (V)",
   marquee: "Marquee (M)",
   lasso: "Lasso (L)",
+  crop: "Crop (C)",
   zoom: "Zoom (Z)",
   hand: "Hand (Space)",
 };

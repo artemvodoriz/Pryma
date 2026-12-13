@@ -1,4 +1,4 @@
-import { GUIDE_COLORS } from "../../core";
+import { attachLabelScrub, GUIDE_COLORS } from "../../core";
 import type {
   GuideLine,
   GuideLineStyle,
@@ -356,6 +356,7 @@ export class RulersModule implements PrymaModule {
     this.guideOpacityInput.max = "100";
     this.guideOpacityInput.value = String(this.guideOpacity);
     this.guideOpacityInput.className = "pryma-opacity-slider";
+    attachLabelScrub(opLabel, this.guideOpacityInput);
 
     this.guideOpacityValue = document.createElement("span");
     this.guideOpacityValue.className = "pryma-opacity-value";

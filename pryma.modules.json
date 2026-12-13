@@ -6,6 +6,7 @@
     "mod-layers": true,
     "mod-timeline": true,
     "mod-tools": true,
+    "mod-crop": true,
     "mod-transform": true,
     "mod-color": true,
     "mod-history": true,

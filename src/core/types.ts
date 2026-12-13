@@ -20,6 +20,7 @@ export type ToolId =
   | "move"
   | "marquee"
   | "lasso"
+  | "crop"
   | "zoom"
   | "hand";
 
@@ -143,10 +144,22 @@ export const GUIDE_COLORS = [
 ] as const;
 export const DEFAULT_GUIDE_COLOR = GUIDE_GRAY;
 
+export interface LayerOverscan {
+  /** X coordinate of `layer.pixels[0,0]` inside this overscan buffer */
+  offsetX: number;
+  /** Y coordinate of `layer.pixels[0,0]` inside this overscan buffer */
+  offsetY: number;
+  width: number;
+  height: number;
+  pixels: Uint32Array;
+}
+
 export interface LayerNode extends BaseNode {
   kind: "layer";
   /** Pixel buffer of size width * height (packed ABGR uint32) */
   pixels: Uint32Array;
+  /** Non-destructive off-canvas pixel storage preserved across crops */
+  overscan?: LayerOverscan;
 }
 
 export interface FolderNode extends BaseNode {
@@ -338,6 +351,13 @@ export interface ViewportTransform {
   viewHeight: number;
 }
 
+export interface CropOverlayState {
+  active: boolean;
+  rect: Rect | null;
+  drawing: boolean;
+  cursor: string;
+}
+
 export interface TransformOverlayState {
   x: number;
   y: number;
@@ -367,6 +387,7 @@ export interface CoreEventMap {
   "color:changed": { primary: PackedColor; secondary: PackedColor };
   "color:used": { color: PackedColor };
   "tool:changed": { toolId: ToolId; temporary: boolean };
+  "tool:select": { toolId: ToolId };
   "tool:brush-size": { size: number };
   "tool:brush-shape": { shape: BrushShape };
   "tool:airbrush-params": AirbrushParams;
@@ -388,6 +409,7 @@ export interface CoreEventMap {
   "viewport:pointerdown": ViewportPointerPayload;
   "viewport:pointermove": ViewportPointerPayload;
   "viewport:pointerup": ViewportPointerPayload;
+  "viewport:draw-off-canvas": { enabled: boolean };
   "guides:changed": {
     guides: GuideLine[];
     preview: GuideLine | null;
@@ -417,6 +439,7 @@ export interface CoreEventMap {
     active: boolean;
     overlay: TransformOverlayState | null;
   };
+  "crop:state": CropOverlayState;
 }
 
 /**

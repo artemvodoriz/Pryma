@@ -11,6 +11,7 @@ const KEY_TO_TOOL: Record<string, ToolId> = {
   KeyV: "move",
   KeyM: "marquee",
   KeyL: "lasso",
+  KeyC: "crop",
   KeyZ: "zoom",
 };
 

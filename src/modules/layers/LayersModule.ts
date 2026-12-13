@@ -217,7 +217,32 @@ export class LayersModule implements PrymaModule {
           this.selectedIds.add(nodeId);
           this.lastClickedId = nodeId;
         }
-        this.updateSelectionClasses();
+        let expandedChanged = false;
+        if (nodeId) {
+          let cur = this.hub.doc.findNode(nodeId);
+          while (cur && cur.parentId) {
+            const parent = this.hub.doc.findNode(cur.parentId);
+            if (!parent) break;
+            if (parent.kind === "folder" && !parent.expanded) {
+              parent.expanded = true;
+              expandedChanged = true;
+            }
+            cur = parent;
+          }
+        }
+        if (expandedChanged) {
+          this.renderTree();
+        } else {
+          this.updateSelectionClasses();
+        }
+        if (nodeId) {
+          for (const [el, meta] of this.rowMeta) {
+            if (meta.node.id === nodeId) {
+              el.scrollIntoView({ block: "nearest" });
+              break;
+            }
+          }
+        }
         this.syncDeleteButton();
       })
     );

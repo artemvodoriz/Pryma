@@ -1,5 +1,19 @@
 export { AppShell } from "./AppShell";
 export {
+  buildUnifiedLayerBuffer,
+  cloneLayerOverscan,
+  ensureUnifiedBounds,
+  extractWindowFromUnified,
+  shiftLayerNonDestructive,
+  syncUnifiedToLayer,
+  type UnifiedLayerBuffer,
+} from "./layerOverscan";
+export {
+  attachLabelScrub,
+  createAnchorPicker,
+  type AnchorPickerHandle,
+} from "./uiWidgets";
+export {
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
@@ -46,6 +60,7 @@ export {
   type BrushShape,
   type Command,
   type CoreEventMap,
+  type CropOverlayState,
   type DocumentNode,
   type DocumentState,
   type DocumentTabInfo,
@@ -58,6 +73,7 @@ export {
   type LayerContextMenuItem,
   type LayerContextSubmenu,
   type LayerNode,
+  type LayerOverscan,
   type LayoutSlots,
   type MaskMode,
   type PackedColor,

@@ -1,17 +1,27 @@
 import {
+  attachLabelScrub,
+  buildUnifiedLayerBuffer,
+  cloneLayerOverscan,
+  ensureUnifiedBounds,
+  extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
   packRgba,
+  shiftLayerNonDestructive,
+  syncUnifiedToLayer,
   unpackRgba,
   type AirbrushShape,
   type BrushShape,
+  type Command,
   type LayerNode,
+  type LayerOverscan,
   type PackedColor,
   type PixelPatch,
   type PrymaHub,
   type PrymaModule,
   type Rect,
   type ToolId,
+  type UnifiedLayerBuffer,
   type ViewportPointerPayload,
 } from "../../core";
 import { HotkeyController } from "./HotkeyController";
@@ -33,7 +43,6 @@ import {
   createSelectionCommand,
   normalizeRect,
   shiftMask,
-  shiftPixels,
   type LayerBufferPatch,
   type SelectionMode,
 } from "./selectionOps";
@@ -53,6 +62,7 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "move", badge: "V", title: "Move (V)" },
   { id: "marquee", badge: "M", title: "Rectangular Marquee (M)" },
   { id: "lasso", badge: "L", title: "Lasso (L)" },
+  { id: "crop", badge: "C", title: "Crop (C)" },
   { id: "zoom", badge: "Z", title: "Zoom (Z)" },
 ];
 
@@ -75,6 +85,7 @@ export class ToolsModule implements PrymaModule {
   private airbrushSize = 16;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
+  private bucketOpacity = 100;
   private airbrushShape: AirbrushShape = "circle";
   private airbrushSoftness = 80;
   private airbrushAngle = 0;
@@ -96,10 +107,8 @@ export class ToolsModule implements PrymaModule {
   private angleInput!: HTMLInputElement;
   private softnessGroup!: HTMLElement;
   private softnessInput!: HTMLInputElement;
-  private softnessLabelVal!: HTMLElement;
   private opacityGroup!: HTMLElement;
   private opacityInput!: HTMLInputElement;
-  private opacityLabelVal!: HTMLElement;
   private buildUpLabel!: HTMLLabelElement;
   private buildUpCheckbox!: HTMLInputElement;
   private ppLabel!: HTMLLabelElement;
@@ -133,10 +142,14 @@ export class ToolsModule implements PrymaModule {
 
   // Active stroke state
   private isDrawing = false;
+  private strokeOffCanvas = false;
   private pendingPickedColor: PackedColor | null = null;
   private strokeTargets: Array<{
     layerId: string;
     startBuffer: Uint32Array;
+    startOverscan: LayerOverscan | undefined;
+    startUnified: UnifiedLayerBuffer | null;
+    unified: UnifiedLayerBuffer | null;
     touched: Uint8Array | null;
   }> = [];
   private strokeColor: PackedColor = 0;
@@ -173,7 +186,11 @@ export class ToolsModule implements PrymaModule {
   private moveStart: Point = { x: 0, y: 0 };
   private moveDelta: Point = { x: 0, y: 0 };
   private moveMode: "selection" | "node" = "node";
-  private moveLayers: Array<{ layer: LayerNode; before: Uint32Array }> = [];
+  private moveLayers: Array<{
+    layer: LayerNode;
+    before: Uint32Array;
+    beforeOverscan?: LayerOverscan;
+  }> = [];
   private moveStaticBase: Uint32Array | null = null;
   private moveFloating: Uint32Array | null = null;
   private moveMaskBefore: Uint8Array | null = null;
@@ -248,7 +265,8 @@ export class ToolsModule implements PrymaModule {
 
     this.sizeGroup = document.createElement("label");
     this.sizeGroup.className = "pryma-option-group";
-    this.sizeGroup.textContent = "Size:";
+    const sizeLbl = document.createElement("span");
+    sizeLbl.textContent = "Size:";
 
     this.sizeInput = document.createElement("input");
     this.sizeInput.type = "number";
@@ -261,7 +279,8 @@ export class ToolsModule implements PrymaModule {
       const parsed = Number.parseInt(this.sizeInput.value, 10);
       this.setBrushSize(Number.isNaN(parsed) ? 1 : parsed);
     });
-    this.sizeGroup.appendChild(this.sizeInput);
+    attachLabelScrub(sizeLbl, this.sizeInput, { dispatchChangeLive: true });
+    this.sizeGroup.append(sizeLbl, this.sizeInput);
 
     this.shapeGroup = document.createElement("div");
     this.shapeGroup.className = "pryma-option-group";
@@ -303,7 +322,8 @@ export class ToolsModule implements PrymaModule {
 
     this.angleGroup = document.createElement("label");
     this.angleGroup.className = "pryma-option-group";
-    this.angleGroup.textContent = "Angle:";
+    const angleLbl = document.createElement("span");
+    angleLbl.textContent = "Angle:";
     this.angleInput = document.createElement("input");
     this.angleInput.type = "number";
     this.angleInput.min = "0";
@@ -315,48 +335,46 @@ export class ToolsModule implements PrymaModule {
       const parsed = Number.parseInt(this.angleInput.value, 10);
       this.setAirbrushAngle(Number.isNaN(parsed) ? 0 : parsed);
     });
-    this.angleGroup.appendChild(this.angleInput);
+    attachLabelScrub(angleLbl, this.angleInput, { dispatchChangeLive: true });
+    this.angleGroup.append(angleLbl, this.angleInput);
 
     this.softnessGroup = document.createElement("label");
     this.softnessGroup.className = "pryma-option-group";
-    this.softnessGroup.textContent = "Soft:";
+    const softLbl = document.createElement("span");
+    softLbl.textContent = "Soft:";
     this.softnessInput = document.createElement("input");
-    this.softnessInput.type = "range";
+    this.softnessInput.type = "number";
     this.softnessInput.min = "0";
     this.softnessInput.max = "100";
     this.softnessInput.value = String(this.airbrushSoftness);
-    this.softnessInput.className = "pryma-option-range";
+    this.softnessInput.className = "pryma-option-input";
     this.softnessInput.title = "Airbrush edge softness (0–100%)";
-    this.softnessLabelVal = document.createElement("span");
-    this.softnessLabelVal.className = "pryma-option-val";
-    this.softnessLabelVal.textContent = `${this.airbrushSoftness}%`;
-    this.softnessInput.addEventListener("input", () => {
+    this.softnessInput.addEventListener("change", () => {
       const parsed = Number.parseInt(this.softnessInput.value, 10);
       this.setAirbrushSoftness(Number.isNaN(parsed) ? 80 : parsed);
     });
-    this.softnessGroup.append(this.softnessInput, this.softnessLabelVal);
+    attachLabelScrub(softLbl, this.softnessInput, { dispatchChangeLive: true });
+    this.softnessGroup.append(softLbl, this.softnessInput, document.createTextNode("%"));
 
     this.opacityGroup = document.createElement("label");
     this.opacityGroup.className = "pryma-option-group";
-    this.opacityGroup.textContent = "Opacity:";
+    const opLbl = document.createElement("span");
+    opLbl.textContent = "Opacity:";
 
     this.opacityInput = document.createElement("input");
-    this.opacityInput.type = "range";
+    this.opacityInput.type = "number";
     this.opacityInput.min = "1";
     this.opacityInput.max = "100";
     this.opacityInput.value = String(this.brushOpacity);
-    this.opacityInput.className = "pryma-option-range";
-    this.opacityInput.title = "Brush opacity (1–100%)";
+    this.opacityInput.className = "pryma-option-input";
+    this.opacityInput.title = "Opacity (1–100%)";
+    attachLabelScrub(opLbl, this.opacityInput, { dispatchChangeLive: true });
 
-    this.opacityLabelVal = document.createElement("span");
-    this.opacityLabelVal.className = "pryma-option-val";
-    this.opacityLabelVal.textContent = `${this.brushOpacity}%`;
-
-    this.opacityInput.addEventListener("input", () => {
+    this.opacityInput.addEventListener("change", () => {
       const parsed = Number.parseInt(this.opacityInput.value, 10);
       this.setBrushOpacity(Number.isNaN(parsed) ? 100 : parsed);
     });
-    this.opacityGroup.append(this.opacityInput, this.opacityLabelVal);
+    this.opacityGroup.append(opLbl, this.opacityInput, document.createTextNode("%"));
 
     this.ppLabel = document.createElement("label");
     this.ppLabel.className = "pryma-option-check";
@@ -409,7 +427,8 @@ export class ToolsModule implements PrymaModule {
 
     this.moveStepGroup = document.createElement("label");
     this.moveStepGroup.className = "pryma-option-group";
-    this.moveStepGroup.textContent = "Shift Step:";
+    const stepLbl = document.createElement("span");
+    stepLbl.textContent = "Shift Step:";
     this.moveStepInput = document.createElement("input");
     this.moveStepInput.type = "number";
     this.moveStepInput.min = "1";
@@ -425,7 +444,8 @@ export class ToolsModule implements PrymaModule {
       this.moveShiftStep = clamped;
       this.moveStepInput.value = String(clamped);
     });
-    this.moveStepGroup.append(this.moveStepInput, document.createTextNode("px"));
+    attachLabelScrub(stepLbl, this.moveStepInput, { dispatchChangeLive: true });
+    this.moveStepGroup.append(stepLbl, this.moveStepInput, document.createTextNode("px"));
 
     this.optionsWrap.append(
       this.sizeGroup,
@@ -479,7 +499,6 @@ export class ToolsModule implements PrymaModule {
     const clamped = Math.max(0, Math.min(100, Math.round(next)));
     this.airbrushSoftness = clamped;
     this.softnessInput.value = String(clamped);
-    this.softnessLabelVal.textContent = `${clamped}%`;
     this.emitAirbrushParams();
   }
 
@@ -487,10 +506,13 @@ export class ToolsModule implements PrymaModule {
     const targetTool =
       this.activeTool === "pencil" ||
       this.activeTool === "eraser" ||
-      this.activeTool === "airbrush"
+      this.activeTool === "airbrush" ||
+      this.activeTool === "bucket"
         ? this.activeTool
         : this.primaryTool;
-    return targetTool === "airbrush" ? this.airbrushOpacity : this.brushOpacity;
+    if (targetTool === "airbrush") return this.airbrushOpacity;
+    if (targetTool === "bucket") return this.bucketOpacity;
+    return this.brushOpacity;
   }
 
   private setBrushOpacity(next: number): void {
@@ -498,17 +520,19 @@ export class ToolsModule implements PrymaModule {
     const targetTool =
       this.activeTool === "pencil" ||
       this.activeTool === "eraser" ||
-      this.activeTool === "airbrush"
+      this.activeTool === "airbrush" ||
+      this.activeTool === "bucket"
         ? this.activeTool
         : this.primaryTool;
     if (targetTool === "airbrush") {
       this.airbrushOpacity = clamped;
       this.emitAirbrushParams();
+    } else if (targetTool === "bucket") {
+      this.bucketOpacity = clamped;
     } else {
       this.brushOpacity = clamped;
     }
     this.opacityInput.value = String(clamped);
-    this.opacityLabelVal.textContent = `${clamped}%`;
     this.updateShiftLinePreview();
   }
 
@@ -753,6 +777,9 @@ export class ToolsModule implements PrymaModule {
           this.clearShiftLinePreview();
         }
       }),
+      this.hub.events.on("tool:select", ({ toolId }) => {
+        this.setTool(toolId, false);
+      }),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e)),
@@ -801,7 +828,8 @@ export class ToolsModule implements PrymaModule {
     this.angleGroup.style.display =
       showAirbrush && this.airbrushShape !== "circle" ? "flex" : "none";
     this.softnessGroup.style.display = showAirbrush ? "flex" : "none";
-    this.opacityGroup.style.display = showAnyBrush ? "flex" : "none";
+    this.opacityGroup.style.display =
+      showAnyBrush || optionsTool === "bucket" ? "flex" : "none";
     this.buildUpLabel.style.display = showAirbrush ? "flex" : "none";
     this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
@@ -809,10 +837,15 @@ export class ToolsModule implements PrymaModule {
 
     if (showAnyBrush) {
       this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
+    }
+    if (showAnyBrush || optionsTool === "bucket") {
       const op =
-        optionsTool === "airbrush" ? this.airbrushOpacity : this.brushOpacity;
+        optionsTool === "airbrush"
+          ? this.airbrushOpacity
+          : optionsTool === "bucket"
+            ? this.bucketOpacity
+            : this.brushOpacity;
       this.opacityInput.value = String(op);
-      this.opacityLabelVal.textContent = `${op}%`;
     }
     if (toolId === "pencil" || toolId === "eraser" || toolId === "airbrush") {
       this.hub.events.emit("tool:brush-size", {
@@ -908,7 +941,10 @@ export class ToolsModule implements PrymaModule {
         return;
       }
       if (e.button === 2) {
-        this.openBrushContextMenu(e.clientX, e.clientY);
+        const { width, height } = this.hub.doc.getState();
+        if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
+          this.openBrushContextMenu(e.clientX, e.clientY);
+        }
         return;
       }
       if (e.button !== 0) return;
@@ -1060,7 +1096,8 @@ export class ToolsModule implements PrymaModule {
         y,
         fillColor,
         state.hasSelection,
-        state.selectionMask
+        state.selectionMask,
+        this.bucketOpacity
       );
 
       if (!dirtyRect) continue;
@@ -1109,15 +1146,38 @@ export class ToolsModule implements PrymaModule {
     }
 
     this.isDrawing = true;
+    const offCanvas = this.hub.drawOffCanvas;
+    this.strokeOffCanvas = offCanvas;
     this.clearShiftLinePreview();
     const isAirbrush = this.activeTool === "airbrush";
     const needTouched =
       isAirbrush ? !this.airbrushBuildUp : this.brushOpacity < 100;
-    this.strokeTargets = layers.map((layer) => ({
-      layerId: layer.id,
-      startBuffer: new Uint32Array(layer.pixels),
-      touched: needTouched ? new Uint8Array(state.width * state.height) : null,
-    }));
+    this.strokeTargets = layers.map((layer) => {
+      const startUnified = offCanvas
+        ? buildUnifiedLayerBuffer(
+            layer.pixels,
+            layer.overscan,
+            state.width,
+            state.height
+          )
+        : null;
+      const unified = startUnified
+        ? { ...startUnified, pixels: new Uint32Array(startUnified.pixels) }
+        : null;
+      const touchedLen = needTouched
+        ? unified
+          ? unified.width * unified.height
+          : state.width * state.height
+        : 0;
+      return {
+        layerId: layer.id,
+        startBuffer: new Uint32Array(layer.pixels),
+        startOverscan: offCanvas ? cloneLayerOverscan(layer.overscan) : undefined,
+        startUnified,
+        unified,
+        touched: needTouched ? new Uint8Array(touchedLen) : null,
+      };
+    });
     this.strokeColor = color;
     this.strokeOrigin = { x: e.x, y: e.y };
     this.strokeLastPoint = { x: e.x, y: e.y };
@@ -1146,6 +1206,14 @@ export class ToolsModule implements PrymaModule {
       this.strokeRawPath = linePts;
       for (let i = 0; i < layers.length; i++) {
         this.stampPoints(layers[i].pixels, linePts, this.strokeTargets[i]);
+        if (offCanvas && this.strokeTargets[i].unified) {
+          syncUnifiedToLayer(
+            this.strokeTargets[i].unified!,
+            layers[i],
+            state.width,
+            state.height
+          );
+        }
       }
       if (linePts.length > 0) {
         this.strokeLastPoint = { ...linePts[linePts.length - 1] };
@@ -1158,6 +1226,14 @@ export class ToolsModule implements PrymaModule {
         } else {
           this.stampBrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
         }
+        if (offCanvas && this.strokeTargets[i].unified) {
+          syncUnifiedToLayer(
+            this.strokeTargets[i].unified!,
+            layers[i],
+            state.width,
+            state.height
+          );
+        }
       }
     }
 
@@ -1165,7 +1241,7 @@ export class ToolsModule implements PrymaModule {
       this.startAirbrushTimer();
     }
 
-    this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+    this.hub.doc.markDirty(offCanvas ? undefined : (this.getDirtyRect() ?? undefined));
   }
 
   private continueStroke(e: ViewportPointerPayload): void {
@@ -1191,12 +1267,15 @@ export class ToolsModule implements PrymaModule {
             );
           })();
       this.strokeRawPath = linePts;
+      const state = this.hub.doc.getState();
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
-        layer.pixels.set(target.startBuffer);
-        target.touched?.fill(0);
+        this.resetStrokeTargetToStart(target, layer);
         this.stampPoints(layer.pixels, linePts, target);
+        if (this.strokeOffCanvas && target.unified) {
+          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+        }
       }
       this.strokeLastPoint =
         linePts.length > 0 ? { ...linePts[linePts.length - 1] } : { x: e.x, y: e.y };
@@ -1214,6 +1293,7 @@ export class ToolsModule implements PrymaModule {
       e.x,
       e.y
     );
+    const state = this.hub.doc.getState();
 
     if (
       this.activeTool === "pencil" &&
@@ -1228,9 +1308,11 @@ export class ToolsModule implements PrymaModule {
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
-        layer.pixels.set(target.startBuffer);
-        target.touched?.fill(0);
+        this.resetStrokeTargetToStart(target, layer);
         this.stampPoints(layer.pixels, filtered, target);
+        if (this.strokeOffCanvas && target.unified) {
+          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+        }
       }
       this.hub.doc.markDirty();
     } else {
@@ -1246,8 +1328,13 @@ export class ToolsModule implements PrymaModule {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
         this.stampPoints(layer.pixels, sampledSegment, target);
+        if (this.strokeOffCanvas && target.unified) {
+          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+        }
       }
-      this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+      this.hub.doc.markDirty(
+        this.strokeOffCanvas ? undefined : (this.getDirtyRect() ?? undefined)
+      );
     }
 
     this.strokeLastPoint = { x: e.x, y: e.y };
@@ -1263,26 +1350,82 @@ export class ToolsModule implements PrymaModule {
     const state = this.hub.doc.getState();
 
     if (dirtyRect) {
-      const patches: PixelPatch[] = [];
-      for (const target of this.strokeTargets) {
-        const before = this.extractRect(target.startBuffer, state.width, dirtyRect);
-        const after = this.hub.doc.readPixelRect(target.layerId, dirtyRect);
-        patches.push({
-          layerId: target.layerId,
-          rect: dirtyRect,
-          before,
-          after,
-        });
-      }
       const label =
         this.activeTool === "eraser"
           ? "Eraser"
           : this.activeTool === "airbrush"
             ? "Airbrush"
             : "Pencil";
-      this.hub.history.pushExecuted(
-        createMoveCommand(this.hub.doc, label, patches)
-      );
+
+      if (this.strokeOffCanvas) {
+        const snaps: Array<{
+          layer: LayerNode;
+          beforePixels: Uint32Array;
+          beforeOverscan: LayerOverscan | undefined;
+          afterPixels: Uint32Array;
+          afterOverscan: LayerOverscan | undefined;
+        }> = [];
+        for (const target of this.strokeTargets) {
+          const layer = this.hub.doc.findNode(target.layerId);
+          if (!layer || layer.kind !== "layer" || !target.unified) continue;
+          const finalWin = extractWindowFromUnified(target.unified, {
+            x: 0,
+            y: 0,
+            w: state.width,
+            h: state.height,
+          });
+          layer.pixels = finalWin.pixels;
+          layer.overscan = finalWin.overscan;
+          snaps.push({
+            layer,
+            beforePixels: target.startBuffer,
+            beforeOverscan: target.startOverscan,
+            afterPixels: new Uint32Array(finalWin.pixels),
+            afterOverscan: cloneLayerOverscan(finalWin.overscan),
+          });
+        }
+        if (snaps.length > 0) {
+          const cmd: Command = {
+            id: crypto.randomUUID(),
+            label,
+            execute: () => {
+              for (const s of snaps) {
+                s.layer.pixels = new Uint32Array(s.afterPixels);
+                s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+              }
+              this.hub.doc.markDirty();
+            },
+            undo: () => {
+              for (const s of snaps) {
+                s.layer.pixels = new Uint32Array(s.beforePixels);
+                s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+              }
+              this.hub.doc.markDirty();
+            },
+          };
+          this.hub.history.pushExecuted(cmd);
+        }
+        this.hub.doc.markDirty();
+      } else {
+        const patches: PixelPatch[] = [];
+        for (const target of this.strokeTargets) {
+          const before = this.extractRect(
+            target.startBuffer,
+            state.width,
+            dirtyRect
+          );
+          const after = this.hub.doc.readPixelRect(target.layerId, dirtyRect);
+          patches.push({
+            layerId: target.layerId,
+            rect: dirtyRect,
+            before,
+            after,
+          });
+        }
+        this.hub.history.pushExecuted(
+          createMoveCommand(this.hub.doc, label, patches)
+        );
+      }
     }
 
     this.lastStrokeEnd = {
@@ -1360,6 +1503,7 @@ export class ToolsModule implements PrymaModule {
         this.stopAirbrushTimer();
         return;
       }
+      const state = this.hub.doc.getState();
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
@@ -1369,8 +1513,13 @@ export class ToolsModule implements PrymaModule {
           this.strokeLastPoint.y,
           target
         );
+        if (this.strokeOffCanvas && target.unified) {
+          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+        }
       }
-      this.hub.doc.markDirty(this.getDirtyRect() ?? undefined);
+      this.hub.doc.markDirty(
+        this.strokeOffCanvas ? undefined : (this.getDirtyRect() ?? undefined)
+      );
     }, 45);
   }
 
@@ -1384,9 +1533,73 @@ export class ToolsModule implements PrymaModule {
   private cancelStroke(): void {
     this.stopAirbrushTimer();
     this.isDrawing = false;
+    this.strokeOffCanvas = false;
     this.strokeTargets = [];
     this.strokeRawPath = [];
     this.strokeDirty = null;
+  }
+
+  private resetStrokeTargetToStart(
+    target: ToolsModule["strokeTargets"][number],
+    layer: LayerNode
+  ): void {
+    if (this.strokeOffCanvas && target.startUnified && target.unified) {
+      target.unified.minX = target.startUnified.minX;
+      target.unified.minY = target.startUnified.minY;
+      target.unified.width = target.startUnified.width;
+      target.unified.height = target.startUnified.height;
+      target.unified.pixels = new Uint32Array(target.startUnified.pixels);
+      if (target.touched) {
+        target.touched = new Uint8Array(
+          target.unified.width * target.unified.height
+        );
+      }
+      return;
+    }
+    layer.pixels.set(target.startBuffer);
+    target.touched?.fill(0);
+  }
+
+  private ensureTargetUnified(
+    target: ToolsModule["strokeTargets"][number],
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number
+  ): void {
+    const u = target.unified;
+    if (!u) return;
+    const res = ensureUnifiedBounds(u, x0, y0, x1 + 1, y1 + 1);
+    if (res.expanded && target.touched) {
+      const nextTouched = new Uint8Array(u.width * u.height);
+      const offX = res.oldMinX - u.minX;
+      const offY = res.oldMinY - u.minY;
+      for (let y = 0; y < res.oldHeight; y++) {
+        const srcRow = y * res.oldWidth;
+        const dstRow = (offY + y) * u.width + offX;
+        nextTouched.set(
+          target.touched.subarray(srcRow, srcRow + res.oldWidth),
+          dstRow
+        );
+      }
+      target.touched = nextTouched;
+    }
+  }
+
+  private readTargetStartPixel(
+    target: ToolsModule["strokeTargets"][number],
+    x: number,
+    y: number,
+    docWidth: number
+  ): PackedColor {
+    if (this.strokeOffCanvas && target.startUnified) {
+      const su = target.startUnified;
+      const sx = x - su.minX;
+      const sy = y - su.minY;
+      if (sx < 0 || sy < 0 || sx >= su.width || sy >= su.height) return 0;
+      return su.pixels[sy * su.width + sx];
+    }
+    return target.startBuffer[y * docWidth + x];
   }
 
   private openBrushContextMenu(clientX: number, clientY: number): void {
@@ -1416,6 +1629,7 @@ export class ToolsModule implements PrymaModule {
     sizeSlider.min = "1";
     sizeSlider.max = String(MAX_BRUSH_SIZE);
     sizeSlider.value = String(this.brushSize);
+    attachLabelScrub(sizeLbl, sizeSlider);
     sizeSlider.className = "pryma-opacity-slider";
     const sizeVal = document.createElement("span");
     sizeVal.className = "pryma-opacity-value";
@@ -1506,6 +1720,7 @@ export class ToolsModule implements PrymaModule {
     opSlider.min = "1";
     opSlider.max = "100";
     opSlider.value = String(activeOp);
+    attachLabelScrub(opLbl, opSlider);
     opSlider.className = "pryma-opacity-slider";
     const opVal = document.createElement("span");
     opVal.className = "pryma-opacity-value";
@@ -1526,6 +1741,7 @@ export class ToolsModule implements PrymaModule {
       angleSlider.min = "0";
       angleSlider.max = "180";
       angleSlider.value = String(this.airbrushAngle);
+      attachLabelScrub(angleLbl, angleSlider);
       angleSlider.className = "pryma-opacity-slider";
       const angleVal = document.createElement("span");
       angleVal.className = "pryma-opacity-value";
@@ -1548,6 +1764,7 @@ export class ToolsModule implements PrymaModule {
       softSlider.min = "0";
       softSlider.max = "100";
       softSlider.value = String(this.airbrushSoftness);
+      attachLabelScrub(softLbl, softSlider);
       softSlider.className = "pryma-opacity-slider";
       const softVal = document.createElement("span");
       softVal.className = "pryma-opacity-value";
@@ -1606,7 +1823,7 @@ export class ToolsModule implements PrymaModule {
   private stampPoints(
     pixels: Uint32Array,
     points: Point[],
-    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+    target: ToolsModule["strokeTargets"][number]
   ): void {
     const isAirbrush = this.activeTool === "airbrush";
     for (let i = 0; i < points.length; i++) {
@@ -1622,7 +1839,7 @@ export class ToolsModule implements PrymaModule {
     pixels: Uint32Array,
     cx: number,
     cy: number,
-    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+    target: ToolsModule["strokeTargets"][number]
   ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
@@ -1637,23 +1854,36 @@ export class ToolsModule implements PrymaModule {
       this.airbrushAngle
     );
 
-    const x0 = Math.max(0, xBase);
-    const y0 = Math.max(0, yBase);
-    const x1 = Math.min(width - 1, xBase + s - 1);
-    const y1 = Math.min(height - 1, yBase + s - 1);
+    const offCanvas = this.strokeOffCanvas && target.unified !== null;
+    if (offCanvas) {
+      this.ensureTargetUnified(target, xBase, yBase, xBase + s - 1, yBase + s - 1);
+    }
+
+    const x0 = offCanvas ? xBase : Math.max(0, xBase);
+    const y0 = offCanvas ? yBase : Math.max(0, yBase);
+    const x1 = offCanvas ? xBase + s - 1 : Math.min(width - 1, xBase + s - 1);
+    const y1 = offCanvas ? yBase + s - 1 : Math.min(height - 1, yBase + s - 1);
     if (x0 > x1 || y0 > y1) return;
+
+    const buf = offCanvas ? target.unified!.pixels : pixels;
+    const bufMinX = offCanvas ? target.unified!.minX : 0;
+    const bufMinY = offCanvas ? target.unified!.minY : 0;
+    const bufW = offCanvas ? target.unified!.width : width;
 
     const opacityScale = this.airbrushOpacity / 100;
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
 
     for (let y = y0; y <= y1; y++) {
-      const rowOffset = y * width;
+      const rowOffset = (y - bufMinY) * bufW;
       const maskRow = (y - yBase) * s;
       for (let x = x0; x <= x1; x++) {
         const m = mask[maskRow + (x - xBase)];
         if (m === 0) continue;
-        const idx = rowOffset + x;
-        if (hasSelection && selectionMask[idx] === 0) continue;
+        if (hasSelection) {
+          if (x < 0 || y < 0 || x >= width || y >= height) continue;
+          if (selectionMask[y * width + x] === 0) continue;
+        }
+        const idx = rowOffset + (x - bufMinX);
 
         const sa = (m / 255) * opacityScale;
         if (sa <= 0) continue;
@@ -1662,9 +1892,10 @@ export class ToolsModule implements PrymaModule {
           const alphaByte = Math.max(1, Math.round(sa * 255));
           if (alphaByte <= target.touched[idx]) continue;
           target.touched[idx] = alphaByte;
-          pixels[idx] = this.alphaOverPixel(target.startBuffer[idx], sr, sg, sb, sa);
+          const base = this.readTargetStartPixel(target, x, y, width);
+          buf[idx] = this.alphaOverPixel(base, sr, sg, sb, sa);
         } else {
-          pixels[idx] = this.alphaOverPixel(pixels[idx], sr, sg, sb, sa);
+          buf[idx] = this.alphaOverPixel(buf[idx], sr, sg, sb, sa);
         }
 
         this.expandDirty(x, y);
@@ -1699,7 +1930,7 @@ export class ToolsModule implements PrymaModule {
     pixels: Uint32Array,
     cx: number,
     cy: number,
-    target: { startBuffer: Uint32Array; touched: Uint8Array | null }
+    target: ToolsModule["strokeTargets"][number]
   ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
@@ -1709,12 +1940,22 @@ export class ToolsModule implements PrymaModule {
     const yBase = cy - half;
     const mask = getBrushMask(s, this.brushShape);
 
-    const x0 = Math.max(0, xBase);
-    const y0 = Math.max(0, yBase);
-    const x1 = Math.min(width - 1, xBase + s - 1);
-    const y1 = Math.min(height - 1, yBase + s - 1);
+    const offCanvas = this.strokeOffCanvas && target.unified !== null;
+    if (offCanvas) {
+      this.ensureTargetUnified(target, xBase, yBase, xBase + s - 1, yBase + s - 1);
+    }
+
+    const x0 = offCanvas ? xBase : Math.max(0, xBase);
+    const y0 = offCanvas ? yBase : Math.max(0, yBase);
+    const x1 = offCanvas ? xBase + s - 1 : Math.min(width - 1, xBase + s - 1);
+    const y1 = offCanvas ? yBase + s - 1 : Math.min(height - 1, yBase + s - 1);
 
     if (x0 > x1 || y0 > y1) return;
+
+    const buf = offCanvas ? target.unified!.pixels : pixels;
+    const bufMinX = offCanvas ? target.unified!.minX : 0;
+    const bufMinY = offCanvas ? target.unified!.minY : 0;
+    const bufW = offCanvas ? target.unified!.width : width;
 
     const fullOpacity = this.brushOpacity >= 100;
     const opacityScale = this.brushOpacity / 100;
@@ -1722,27 +1963,30 @@ export class ToolsModule implements PrymaModule {
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
 
     for (let y = y0; y <= y1; y++) {
-      const rowOffset = y * width;
+      const rowOffset = (y - bufMinY) * bufW;
       const maskRow = (y - yBase) * s;
       for (let x = x0; x <= x1; x++) {
         if (mask[maskRow + (x - xBase)] === 0) continue;
-        const idx = rowOffset + x;
-        if (hasSelection && selectionMask[idx] === 0) continue;
+        if (hasSelection) {
+          if (x < 0 || y < 0 || x >= width || y >= height) continue;
+          if (selectionMask[y * width + x] === 0) continue;
+        }
+        const idx = rowOffset + (x - bufMinX);
 
         if (fullOpacity) {
-          pixels[idx] = this.strokeColor;
+          buf[idx] = this.strokeColor;
         } else if (target.touched) {
           if (target.touched[idx] !== 0) continue;
           target.touched[idx] = 1;
 
-          const base = target.startBuffer[idx];
+          const base = this.readTargetStartPixel(target, x, y, width);
           if (isEraser) {
             const baseA = (base >>> 24) & 0xff;
             const nextA = Math.round(baseA * (1 - opacityScale));
-            pixels[idx] =
+            buf[idx] =
               nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
           } else {
-            pixels[idx] = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
+            buf[idx] = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
           }
         }
         this.expandDirty(x, y);
@@ -1953,6 +2197,9 @@ export class ToolsModule implements PrymaModule {
     this.moveLayers = layers.map((layer) => ({
       layer,
       before: new Uint32Array(layer.pixels),
+      beforeOverscan: layer.overscan
+        ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
+        : undefined,
     }));
   }
 
@@ -1997,7 +2244,15 @@ export class ToolsModule implements PrymaModule {
     }
 
     for (const item of this.moveLayers) {
-      shiftPixels(item.before, item.layer.pixels, width, height, dx, dy);
+      const shifted = shiftLayerNonDestructive(
+        { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
+        width,
+        height,
+        dx,
+        dy
+      );
+      item.layer.pixels = shifted.pixels;
+      item.layer.overscan = shifted.overscan;
     }
     this.hub.doc.markDirty();
   }
@@ -2010,39 +2265,63 @@ export class ToolsModule implements PrymaModule {
     const moved = this.moveDelta.x !== 0 || this.moveDelta.y !== 0;
 
     if (moved && this.moveLayers.length > 0) {
-      const patches: LayerBufferPatch[] = [];
-      for (const item of this.moveLayers) {
-        const diffRect = this.computeDiffRect(
-          item.before,
-          item.layer.pixels,
-          width,
-          height
-        );
-        if (!diffRect) continue;
-        patches.push({
-          layerId: item.layer.id,
-          rect: diffRect,
-          before: this.extractRect(item.before, width, diffRect),
-          after: this.extractRect(item.layer.pixels, width, diffRect),
-        });
-      }
+      if (this.moveMode === "node") {
+        const snaps = this.moveLayers.map((item) => ({
+          layer: item.layer,
+          beforePixels: item.before,
+          beforeOverscan: item.beforeOverscan,
+          afterPixels: new Uint32Array(item.layer.pixels),
+          afterOverscan: cloneLayerOverscan(item.layer.overscan),
+        }));
+        const cmd: Command = {
+          id: crypto.randomUUID(),
+          label: "Move Layer",
+          execute: () => {
+            for (const s of snaps) {
+              s.layer.pixels = new Uint32Array(s.afterPixels);
+              s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+            }
+            this.hub.doc.markDirty();
+          },
+          undo: () => {
+            for (const s of snaps) {
+              s.layer.pixels = new Uint32Array(s.beforePixels);
+              s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+            }
+            this.hub.doc.markDirty();
+          },
+        };
+        this.hub.history.pushExecuted(cmd);
+      } else {
+        const patches: LayerBufferPatch[] = [];
+        for (const item of this.moveLayers) {
+          const diffRect = this.computeDiffRect(
+            item.before,
+            item.layer.pixels,
+            width,
+            height
+          );
+          if (!diffRect) continue;
+          patches.push({
+            layerId: item.layer.id,
+            rect: diffRect,
+            before: this.extractRect(item.before, width, diffRect),
+            after: this.extractRect(item.layer.pixels, width, diffRect),
+          });
+        }
 
-      if (patches.length > 0 || this.moveMode === "selection") {
-        const label =
-          this.moveMode === "selection" ? "Move Selection" : "Move Layer";
-        const afterMask =
-          this.moveMode === "selection"
-            ? new Uint8Array(state.selectionMask)
-            : undefined;
-        this.hub.history.pushExecuted(
-          createMoveCommand(
-            this.hub.doc,
-            label,
-            patches,
-            this.moveMaskBefore ?? undefined,
-            afterMask
-          )
-        );
+        if (patches.length > 0 || this.moveMode === "selection") {
+          const afterMask = new Uint8Array(state.selectionMask);
+          this.hub.history.pushExecuted(
+            createMoveCommand(
+              this.hub.doc,
+              "Move Selection",
+              patches,
+              this.moveMaskBefore ?? undefined,
+              afterMask
+            )
+          );
+        }
       }
     }
 

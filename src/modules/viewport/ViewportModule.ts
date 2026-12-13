@@ -1,4 +1,6 @@
 import {
+  buildUnifiedLayerBuffer,
+  compositeNodeTree,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
   getAirbrushMask,
@@ -8,17 +10,31 @@ import {
   type AirbrushParams,
   type BrushResizePreview,
   type BrushShape,
+  type CropOverlayState,
+  type DocumentNode,
+  type DocumentState,
+  type FolderNode,
   type GuideLine,
   type GuideLineStyle,
+  type LayerNode,
   type PixelGridMode,
   type PrymaHub,
   type PrymaModule,
   type SelectionPreview,
+  type TimelineNodeOverride,
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,
 } from "../../core";
 import { DocumentCompositor } from "./compositor";
+
+type PasteboardColorId = "black" | "dark-gray" | "gray";
+const STORAGE_PASTEBOARD_KEY = "pryma:pasteboard-prefs";
+const PASTEBOARD_RGB: Record<PasteboardColorId, [number, number, number]> = {
+  black: [0, 0, 0],
+  "dark-gray": [22, 22, 25],
+  gray: [58, 58, 68],
+};
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
@@ -127,6 +143,7 @@ export class ViewportModule implements PrymaModule {
   private pixelPreview: ToolPixelPreview | null = null;
   private resizePreview: BrushResizePreview | null = null;
   private transformOverlay: TransformOverlayState | null = null;
+  private cropOverlay: CropOverlayState | null = null;
   private guides: GuideLine[] = [];
   private guidePreview: GuideLine | null = null;
   private guidesVisible = true;
@@ -136,6 +153,13 @@ export class ViewportModule implements PrymaModule {
   private lastTransformKey = "";
   private antOffset = 0;
   private antTimerId: number | null = null;
+  private pasteboardColor: PasteboardColorId = "dark-gray";
+  private pasteboardReveal50 = false;
+  private drawOffCanvas = false;
+  private pasteboardMenuEl: HTMLElement | null = null;
+  private pasteboardOutsideHandler: ((e: PointerEvent) => void) | null = null;
+  private overscanCanvas!: HTMLCanvasElement;
+  private overscanCtx!: CanvasRenderingContext2D;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -161,6 +185,12 @@ export class ViewportModule implements PrymaModule {
     }
     this.offscreenCtx = offCtx;
 
+    this.overscanCanvas = document.createElement("canvas");
+    const ovCtx = this.overscanCanvas.getContext("2d");
+    if (!ovCtx) throw new Error("Failed to acquire overscan 2D context");
+    this.overscanCtx = ovCtx;
+    this.loadPasteboardPrefs();
+
     this.checkerPattern = this.buildCheckerPattern();
 
     hub.ui.viewport.appendChild(this.canvas);
@@ -177,6 +207,7 @@ export class ViewportModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.closePasteboardMenu();
     if (this.rafId !== 0) {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
@@ -298,7 +329,13 @@ export class ViewportModule implements PrymaModule {
       this.fitToViewport();
     }
 
-    this.scheduleRender();
+    if (this.rafId !== 0) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.hub.doc.hasActiveDocument()) {
+      this.render();
+    }
   }
 
   private fitToViewport(): void {
@@ -394,6 +431,11 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("transform:state", ({ overlay }) => {
         this.transformOverlay = overlay;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("crop:state", (state) => {
+        this.cropOverlay = state.active ? state : null;
         this.updateCursorStyle();
         this.scheduleRender();
       }),
@@ -585,6 +627,13 @@ export class ViewportModule implements PrymaModule {
 
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
+      if (!this.hub.doc.hasActiveDocument()) return;
+      const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+      const { width: docW, height: docH } = this.hub.doc.getState();
+      if (px < 0 || py < 0 || px >= docW || py >= docH) {
+        e.stopPropagation();
+        this.openPasteboardMenu(e.clientX, e.clientY);
+      }
     };
 
     const onSpaceKeyDown = (e: KeyboardEvent) => {
@@ -733,6 +782,8 @@ export class ViewportModule implements PrymaModule {
       this.canvas.style.cursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
       this.canvas.style.cursor = this.transformOverlay.cursor;
+    } else if (this.cropOverlay?.active) {
+      this.canvas.style.cursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
       this.canvas.style.cursor = "not-allowed";
     } else {
@@ -807,14 +858,29 @@ export class ViewportModule implements PrymaModule {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. Background
-    ctx.fillStyle = "#161619";
-    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
-
     const drawX = Math.round(this.panX);
     const drawY = Math.round(this.panY);
     const drawW = docW * this.zoom;
     const drawH = docH * this.zoom;
+
+    // 1. Pasteboard Background (+ optional 50% off-canvas pixel reveal)
+    const [pr, pg, pb] = PASTEBOARD_RGB[this.pasteboardColor];
+    ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
+    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
+
+    if (this.pasteboardReveal50) {
+      this.renderOffCanvasReveal(
+        ctx,
+        state,
+        docW,
+        docH,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        [pr, pg, pb]
+      );
+    }
 
     const txKey = `${drawX},${drawY},${this.zoom},${this.viewWidth},${this.viewHeight}`;
     if (txKey !== this.lastTransformKey) {
@@ -901,9 +967,11 @@ export class ViewportModule implements PrymaModule {
       this.renderGuides(ctx, drawX, drawY);
     }
 
-    // 7. Transform bounding box OR live brush resize preview OR active pixel cursor
+    // 7. Transform bounding box OR Crop frame OR live brush resize preview OR active pixel cursor
     if (this.transformOverlay) {
       this.renderTransformBox(ctx, drawX, drawY, this.transformOverlay);
+    } else if (this.cropOverlay?.active && this.cropOverlay.rect) {
+      this.renderCropOverlay(ctx, drawX, drawY, this.cropOverlay.rect);
     } else if (this.resizePreview) {
       if (this.activeTool === "airbrush") {
         this.renderAirbrushPreview(
@@ -952,6 +1020,12 @@ export class ViewportModule implements PrymaModule {
         (showBrush && this.cursorInViewport) ||
         (!showBrush && this.showActivePixelIndicator && this.cursorInside)
       ) {
+        ctx.save();
+        if (!this.drawOffCanvas) {
+          ctx.beginPath();
+          ctx.rect(drawX, drawY, docW * this.zoom, docH * this.zoom);
+          ctx.clip();
+        }
         if (this.activeTool === "airbrush") {
           this.renderAirbrushPreview(
             ctx,
@@ -984,6 +1058,7 @@ export class ViewportModule implements PrymaModule {
             state.primaryColor
           );
         }
+        ctx.restore();
       }
     }
 
@@ -1202,7 +1277,10 @@ export class ViewportModule implements PrymaModule {
         ctx.fill();
         ctx.restore();
       }
-    } else {
+    }
+
+    if (mode === "outline" || mode === "erase") {
+      ctx.beginPath();
       if (shape === "square" || s <= 2) {
         const px = Math.round(drawX + xBase * z) + 0.5;
         const py = Math.round(drawY + yBase * z) + 0.5;
@@ -1354,31 +1432,34 @@ export class ViewportModule implements PrymaModule {
     const half = Math.floor((s - 1) / 2);
     const mask = getBrushMask(s, preview.shape);
     const uniquePixels = new Set<number>();
+    const STRIDE = 65536;
+    const OFFSET = 32768;
 
     for (let i = 0; i < preview.points.length; i++) {
       const pt = preview.points[i];
       const xBase = pt.x - half;
       const yBase = pt.y - half;
-      const x0 = Math.max(0, xBase);
-      const y0 = Math.max(0, yBase);
-      const x1 = Math.min(docW - 1, xBase + s - 1);
-      const y1 = Math.min(docH - 1, yBase + s - 1);
+      const x0 = this.drawOffCanvas ? xBase : Math.max(0, xBase);
+      const y0 = this.drawOffCanvas ? yBase : Math.max(0, yBase);
+      const x1 = this.drawOffCanvas ? xBase + s - 1 : Math.min(docW - 1, xBase + s - 1);
+      const y1 = this.drawOffCanvas ? yBase + s - 1 : Math.min(docH - 1, yBase + s - 1);
 
       for (let y = y0; y <= y1; y++) {
-        const rowOffset = y * docW;
         const maskRow = (y - yBase) * s;
         for (let x = x0; x <= x1; x++) {
           if (mask[maskRow + (x - xBase)] === 0) continue;
-          const idx = rowOffset + x;
-          if (hasSelection && selectionMask[idx] === 0) continue;
-          uniquePixels.add(idx);
+          if (hasSelection) {
+            if (x < 0 || y < 0 || x >= docW || y >= docH) continue;
+            if (selectionMask[y * docW + x] === 0) continue;
+          }
+          uniquePixels.add((y + OFFSET) * STRIDE + (x + OFFSET));
         }
       }
     }
 
     if (uniquePixels.size === 0) return;
 
-    // Sort pixel indices to merge contiguous horizontal spans into a single path,
+    // Sort pixel keys to merge contiguous horizontal spans into a single path,
     // eliminating subpixel seams and alpha overlap between individual pixel rects.
     const sorted = Array.from(uniquePixels);
     sorted.sort((a, b) => a - b);
@@ -1389,12 +1470,13 @@ export class ViewportModule implements PrymaModule {
 
     let i = 0;
     while (i < sorted.length) {
-      const startIdx = sorted[i];
-      const y = Math.floor(startIdx / docW);
-      const xStart = startIdx - y * docW;
+      const startKey = sorted[i];
+      const y = Math.floor(startKey / STRIDE) - OFFSET;
+      const xStart = (startKey % STRIDE) - OFFSET;
       let xEnd = xStart;
 
-      while (i + 1 < sorted.length && sorted[i + 1] === y * docW + xEnd + 1) {
+      const rowBase = (y + OFFSET) * STRIDE + OFFSET;
+      while (i + 1 < sorted.length && sorted[i + 1] === rowBase + xEnd + 1) {
         i++;
         xEnd++;
       }
@@ -1506,6 +1588,307 @@ export class ViewportModule implements PrymaModule {
       drawLine(this.guidePreview, true);
     }
 
+    ctx.restore();
+  }
+
+  private renderCropOverlay(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    rect: { x: number; y: number; w: number; h: number }
+  ): void {
+    const left = Math.round(drawX + rect.x * this.zoom);
+    const top = Math.round(drawY + rect.y * this.zoom);
+    const w = Math.max(1, Math.round(rect.w * this.zoom));
+    const h = Math.max(1, Math.round(rect.h * this.zoom));
+    const right = left + w;
+    const bottom = top + h;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+    if (top > 0) ctx.fillRect(0, 0, this.viewWidth, top);
+    if (bottom < this.viewHeight) {
+      ctx.fillRect(0, bottom, this.viewWidth, this.viewHeight - bottom);
+    }
+    if (left > 0) ctx.fillRect(0, top, left, h);
+    if (right < this.viewWidth) {
+      ctx.fillRect(right, top, this.viewWidth - right, h);
+    }
+
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(left - 0.5, top - 0.5, w + 1, h + 1);
+
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+    ctx.setLineDash([4, 4]);
+    ctx.strokeRect(left + 0.5, top + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+    ctx.setLineDash([]);
+
+    const midX = left + w * 0.5;
+    const midY = top + h * 0.5;
+    const handles = [
+      { x: left, y: top },
+      { x: midX, y: top },
+      { x: right, y: top },
+      { x: right, y: midY },
+      { x: right, y: bottom },
+      { x: midX, y: bottom },
+      { x: left, y: bottom },
+      { x: left, y: midY },
+    ];
+    for (const pt of handles) {
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#18181c";
+      ctx.lineWidth = 1;
+      ctx.fillRect(Math.round(pt.x) - 3.5, Math.round(pt.y) - 3.5, 7, 7);
+      ctx.strokeRect(Math.round(pt.x) - 3.5, Math.round(pt.y) - 3.5, 7, 7);
+    }
+    ctx.restore();
+  }
+
+  private loadPasteboardPrefs(): void {
+    try {
+      const raw = localStorage.getItem(STORAGE_PASTEBOARD_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        color?: PasteboardColorId;
+        reveal50?: boolean;
+        drawOffCanvas?: boolean;
+      };
+      if (
+        parsed.color === "black" ||
+        parsed.color === "dark-gray" ||
+        parsed.color === "gray"
+      ) {
+        this.pasteboardColor = parsed.color;
+      }
+      this.pasteboardReveal50 = Boolean(parsed.reveal50);
+      this.drawOffCanvas = Boolean(parsed.drawOffCanvas);
+      this.hub.drawOffCanvas = this.drawOffCanvas;
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private savePasteboardPrefs(): void {
+    try {
+      localStorage.setItem(
+        STORAGE_PASTEBOARD_KEY,
+        JSON.stringify({
+          color: this.pasteboardColor,
+          reveal50: this.pasteboardReveal50,
+          drawOffCanvas: this.drawOffCanvas,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private openPasteboardMenu(clientX: number, clientY: number): void {
+    this.closePasteboardMenu();
+    const menu = document.createElement("div");
+    menu.className = "pryma-context-menu";
+
+    const addItem = (label: string, onClick: () => void) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-context-item";
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        this.closePasteboardMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    const colors: Array<{ id: PasteboardColorId; label: string }> = [
+      { id: "black", label: "Black" },
+      { id: "dark-gray", label: "Dark Gray" },
+      { id: "gray", label: "Gray" },
+    ];
+    for (const c of colors) {
+      addItem(`${this.pasteboardColor === c.id ? "✓ " : "   "}${c.label}`, () => {
+        this.pasteboardColor = c.id;
+        this.savePasteboardPrefs();
+        this.scheduleRender();
+      });
+    }
+
+    const div = document.createElement("div");
+    div.className = "pryma-context-divider";
+    menu.appendChild(div);
+
+    addItem(
+      `${this.pasteboardReveal50 ? "✓ " : "   "}Show Off-Canvas (50%)`,
+      () => {
+        this.pasteboardReveal50 = !this.pasteboardReveal50;
+        this.savePasteboardPrefs();
+        this.scheduleRender();
+      }
+    );
+
+    addItem(
+      `${this.drawOffCanvas ? "✓ " : "   "}Draw Off-Canvas`,
+      () => {
+        this.drawOffCanvas = !this.drawOffCanvas;
+        this.hub.drawOffCanvas = this.drawOffCanvas;
+        this.savePasteboardPrefs();
+        this.hub.events.emit("viewport:draw-off-canvas", {
+          enabled: this.drawOffCanvas,
+        });
+        this.scheduleRender();
+      }
+    );
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+
+    const onOutside = (ev: PointerEvent) => {
+      if (ev.target instanceof Node && !menu.contains(ev.target)) {
+        this.closePasteboardMenu();
+      }
+    };
+    this.pasteboardOutsideHandler = onOutside;
+    window.addEventListener("pointerdown", onOutside, true);
+    this.pasteboardMenuEl = menu;
+  }
+
+  private closePasteboardMenu(): void {
+    if (this.pasteboardOutsideHandler) {
+      window.removeEventListener(
+        "pointerdown",
+        this.pasteboardOutsideHandler,
+        true
+      );
+      this.pasteboardOutsideHandler = null;
+    }
+    if (this.pasteboardMenuEl) {
+      this.pasteboardMenuEl.remove();
+      this.pasteboardMenuEl = null;
+    }
+  }
+
+  private renderOffCanvasReveal(
+    ctx: CanvasRenderingContext2D,
+    state: DocumentState,
+    docW: number,
+    docH: number,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number,
+    bgRgb: [number, number, number]
+  ): void {
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const viewMinX = Math.floor(-drawX / this.zoom) - 1;
+    const viewMinY = Math.floor(-drawY / this.zoom) - 1;
+    const viewMaxX = Math.ceil((this.viewWidth - drawX) / this.zoom) + 1;
+    const viewMaxY = Math.ceil((this.viewHeight - drawY) / this.zoom) + 1;
+
+    let minX = 0;
+    let minY = 0;
+    let maxX = docW;
+    let maxY = docH;
+
+    const scanBounds = (
+      nodes: DocumentNode[],
+      parentDx: number,
+      parentDy: number
+    ) => {
+      for (const n of nodes) {
+        const ov = overrides.get(n.id);
+        if (ov?.hiddenByTimeline || !n.visible) continue;
+        const dx = parentDx + (ov?.dx ?? 0);
+        const dy = parentDy + (ov?.dy ?? 0);
+        if (n.kind === "folder") {
+          scanBounds(n.children, dx, dy);
+        } else {
+          const lx0 = (n.overscan ? -n.overscan.offsetX : 0) + dx;
+          const ly0 = (n.overscan ? -n.overscan.offsetY : 0) + dy;
+          const lx1 = lx0 + (n.overscan ? n.overscan.width : docW);
+          const ly1 = ly0 + (n.overscan ? n.overscan.height : docH);
+          if (lx0 < minX) minX = lx0;
+          if (ly0 < minY) minY = ly0;
+          if (lx1 > maxX) maxX = lx1;
+          if (ly1 > maxY) maxY = ly1;
+        }
+      }
+    };
+    scanBounds(state.nodes, 0, 0);
+
+    const rMinX = Math.max(viewMinX, minX);
+    const rMinY = Math.max(viewMinY, minY);
+    const rMaxX = Math.min(viewMaxX, maxX);
+    const rMaxY = Math.min(viewMaxY, maxY);
+    const rW = rMaxX - rMinX;
+    const rH = rMaxY - rMinY;
+    if (rW <= 0 || rH <= 0 || rW * rH > 2048 * 2048) return;
+
+    const shiftedOverrides = new Map<string, TimelineNodeOverride>();
+    const mapTree = (nodes: DocumentNode[]): DocumentNode[] =>
+      nodes.map((n): DocumentNode => {
+        const ov = overrides.get(n.id);
+        if (ov) {
+          shiftedOverrides.set(n.id, { ...ov, dx: 0, dy: 0 });
+        }
+        if (n.kind === "folder") {
+          const f: FolderNode = { ...n, children: mapTree(n.children) };
+          return f;
+        }
+        const layerOv = overrides.get(n.id);
+        const ldx = layerOv?.dx ?? 0;
+        const ldy = layerOv?.dy ?? 0;
+        const u = buildUnifiedLayerBuffer(n.pixels, n.overscan, docW, docH);
+        const buf = new Uint32Array(rW * rH);
+        for (let y = 0; y < rH; y++) {
+          const uy = rMinY + y - ldy - u.minY;
+          if (uy < 0 || uy >= u.height) continue;
+          const srcRow = uy * u.width;
+          const dstRow = y * rW;
+          for (let x = 0; x < rW; x++) {
+            const ux = rMinX + x - ldx - u.minX;
+            if (ux >= 0 && ux < u.width) {
+              buf[dstRow + x] = u.pixels[srcRow + ux];
+            }
+          }
+        }
+        const l: LayerNode = { ...n, pixels: buf, overscan: undefined };
+        return l;
+      });
+
+    const tempNodes = mapTree(state.nodes);
+    const outBuf = new Uint32Array(rW * rH);
+    compositeNodeTree(tempNodes, outBuf, rW, rH, 1, shiftedOverrides);
+
+    if (this.overscanCanvas.width !== rW || this.overscanCanvas.height !== rH) {
+      this.overscanCanvas.width = rW;
+      this.overscanCanvas.height = rH;
+    }
+    const imgData = new ImageData(new Uint8ClampedArray(outBuf.buffer), rW, rH);
+    this.overscanCtx.putImageData(imgData, 0, 0);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      this.overscanCanvas,
+      Math.round(drawX + rMinX * this.zoom),
+      Math.round(drawY + rMinY * this.zoom),
+      Math.round(rW * this.zoom),
+      Math.round(rH * this.zoom)
+    );
+
+    ctx.fillStyle = `rgba(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]}, 0.5)`;
+    if (drawY > 0) ctx.fillRect(0, 0, this.viewWidth, drawY);
+    if (drawY + drawH < this.viewHeight) {
+      ctx.fillRect(0, drawY + drawH, this.viewWidth, this.viewHeight - (drawY + drawH));
+    }
+    if (drawX > 0) ctx.fillRect(0, drawY, drawX, drawH);
+    if (drawX + drawW < this.viewWidth) {
+      ctx.fillRect(drawX + drawW, drawY, this.viewWidth - (drawX + drawW), drawH);
+    }
     ctx.restore();
   }
 

@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import {
+  attachLabelScrub,
   packRgba,
   type Command,
   type GuideLine,
@@ -179,7 +180,8 @@ export class TransformModule implements PrymaModule {
 
     const wGroup = document.createElement("label");
     wGroup.className = "pryma-option-group";
-    wGroup.textContent = "W:";
+    const wLbl = document.createElement("span");
+    wLbl.textContent = "W:";
     this.widthInput = document.createElement("input");
     this.widthInput.type = "number";
     this.widthInput.min = "1";
@@ -192,11 +194,13 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
-    wGroup.append(this.widthInput, document.createTextNode("px"));
+    attachLabelScrub(wLbl, this.widthInput, { dispatchChangeLive: true });
+    wGroup.append(wLbl, this.widthInput, document.createTextNode("px"));
 
     const hGroup = document.createElement("label");
     hGroup.className = "pryma-option-group";
-    hGroup.textContent = "H:";
+    const hLbl = document.createElement("span");
+    hLbl.textContent = "H:";
     this.heightInput = document.createElement("input");
     this.heightInput.type = "number";
     this.heightInput.min = "1";
@@ -209,11 +213,13 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
-    hGroup.append(this.heightInput, document.createTextNode("px"));
+    attachLabelScrub(hLbl, this.heightInput, { dispatchChangeLive: true });
+    hGroup.append(hLbl, this.heightInput, document.createTextNode("px"));
 
     const aGroup = document.createElement("label");
     aGroup.className = "pryma-option-group";
-    aGroup.textContent = "Angle:";
+    const aLbl = document.createElement("span");
+    aLbl.textContent = "Angle:";
     this.angleInput = document.createElement("input");
     this.angleInput.type = "number";
     this.angleInput.min = "-360";
@@ -228,11 +234,13 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
-    aGroup.append(this.angleInput);
+    attachLabelScrub(aLbl, this.angleInput, { dispatchChangeLive: true });
+    aGroup.append(aLbl, this.angleInput);
 
     const sxGroup = document.createElement("label");
     sxGroup.className = "pryma-option-group";
-    sxGroup.textContent = "SX:";
+    const sxLbl = document.createElement("span");
+    sxLbl.textContent = "SX:";
     this.skewXInput = document.createElement("input");
     this.skewXInput.type = "number";
     this.skewXInput.min = "-75";
@@ -247,11 +255,13 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
-    sxGroup.append(this.skewXInput);
+    attachLabelScrub(sxLbl, this.skewXInput, { dispatchChangeLive: true });
+    sxGroup.append(sxLbl, this.skewXInput);
 
     const syGroup = document.createElement("label");
     syGroup.className = "pryma-option-group";
-    syGroup.textContent = "SY:";
+    const syLbl = document.createElement("span");
+    syLbl.textContent = "SY:";
     this.skewYInput = document.createElement("input");
     this.skewYInput.type = "number";
     this.skewYInput.min = "-75";
@@ -266,7 +276,8 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
-    syGroup.append(this.skewYInput);
+    attachLabelScrub(syLbl, this.skewYInput, { dispatchChangeLive: true });
+    syGroup.append(syLbl, this.skewYInput);
 
     const methodGroup = document.createElement("div");
     methodGroup.className = "pryma-option-group";

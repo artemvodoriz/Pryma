@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  attachLabelScrub,
   packRgba,
   type PrymaHub,
   type PrymaModule,
@@ -300,8 +301,10 @@ export class FileModule implements PrymaModule {
 
     const widthField = this.createField("Width (px)", widthInput);
     const heightField = this.createField("Height (px)", heightInput);
-    this.attachLabelScrub(widthField, widthInput);
-    this.attachLabelScrub(heightField, heightInput);
+    const wSpan = widthField.querySelector("span");
+    const hSpan = heightField.querySelector("span");
+    if (wSpan) attachLabelScrub(wSpan, widthInput, { pixelsPerStep: 1 });
+    if (hSpan) attachLabelScrub(hSpan, heightInput, { pixelsPerStep: 1 });
 
     const dimsRow = document.createElement("div");
     dimsRow.className = "pryma-modal-dims-row";
@@ -450,44 +453,6 @@ export class FileModule implements PrymaModule {
       this.modalOverlay.remove();
       this.modalOverlay = null;
     }
-  }
-
-  private attachLabelScrub(
-    fieldEl: HTMLElement,
-    inputEl: HTMLInputElement
-  ): void {
-    const labelSpan = fieldEl.querySelector("span");
-    if (!labelSpan) return;
-
-    labelSpan.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const startX = e.clientX;
-      const startVal = Math.max(
-        1,
-        Math.min(2048, Number.parseInt(inputEl.value, 10) || 32)
-      );
-
-      const onMove = (ev: PointerEvent) => {
-        const multiplier = ev.shiftKey ? 4 : 1;
-        const delta = Math.round((ev.clientX - startX) * multiplier);
-        const next = Math.max(1, Math.min(2048, startVal + delta));
-        if (String(next) !== inputEl.value) {
-          inputEl.value = String(next);
-          inputEl.dispatchEvent(new Event("input"));
-        }
-      };
-
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-      };
-
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    });
   }
 
   private createField(

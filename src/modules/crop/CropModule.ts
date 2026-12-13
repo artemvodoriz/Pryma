@@ -1,0 +1,792 @@
+import {
+  attachLabelScrub,
+  createAnchorPicker,
+  type AnchorPickerHandle,
+  type Command,
+  type CropOverlayState,
+  type DocumentNode,
+  type GuideLine,
+  type LayerNode,
+  type LayerOverscan,
+  type PrymaHub,
+  type PrymaModule,
+  type Rect,
+  type ToolId,
+  type ViewportPointerPayload,
+  type ViewportTransform,
+} from "../../core";
+
+type CropHandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+type CropDragMode =
+  | { kind: "move"; startX: number; startY: number; origRect: Rect }
+  | { kind: "resize"; handle: CropHandleId; origRect: Rect }
+  | { kind: "draw"; startX: number; startY: number };
+
+interface LayerCropSnapshot {
+  layer: LayerNode;
+  prevPixels: Uint32Array;
+  prevOverscan: LayerOverscan | undefined;
+  nextPixels: Uint32Array;
+  nextOverscan: LayerOverscan | undefined;
+}
+
+/**
+ * Non-destructive Crop module (`C`):
+ * - Activating Crop (`C`) immediately opens the editable crop frame (from current selection bounds if any, or full canvas).
+ * - Pressing `Escape` clears the frame to allow drawing a custom crop rectangle; a second `Escape` exits Crop.
+ * - Cropping smaller preserves off-canvas pixels in `layer.overscan` so expanding later restores them non-destructively.
+ */
+export class CropModule implements PrymaModule {
+  readonly id = "mod-crop";
+
+  private hub!: PrymaHub;
+  private active = false;
+  private rect: Rect | null = null;
+  private drag: CropDragMode | null = null;
+  private prevTool: ToolId = "pencil";
+  private activeTool: ToolId = "pencil";
+  private anchorX = 0.5;
+  private anchorY = 0.5;
+  private localHistory: Array<Rect | null> = [];
+  private localHistoryIndex = -1;
+  private transform: ViewportTransform = {
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    viewWidth: 0,
+    viewHeight: 0,
+  };
+
+  private optionsEl!: HTMLElement;
+  private widthInput!: HTMLInputElement;
+  private heightInput!: HTMLInputElement;
+  private anchorPicker!: AnchorPickerHandle;
+
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+    this.mountOptionsUI();
+    this.bindEvents();
+  }
+
+  dispose(): void {
+    this.deactivate(false);
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.optionsEl.remove();
+  }
+
+  private mountOptionsUI(): void {
+    this.optionsEl = document.createElement("div");
+    this.optionsEl.className = "pryma-transform-hud pryma-crop-options";
+    this.optionsEl.style.display = "none";
+    this.optionsEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.optionsEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    this.anchorPicker = createAnchorPicker({
+      initialX: this.anchorX,
+      initialY: this.anchorY,
+      title: "Crop anchor preset",
+      onChange: (ax, ay) => {
+        this.anchorX = ax;
+        this.anchorY = ay;
+      },
+    });
+
+    const wLabel = document.createElement("label");
+    wLabel.className = "pryma-option-group";
+    const wSpan = document.createElement("span");
+    wSpan.textContent = "W:";
+    this.widthInput = document.createElement("input");
+    this.widthInput.type = "number";
+    this.widthInput.min = "1";
+    this.widthInput.max = "4096";
+    this.widthInput.className = "pryma-input-compact pryma-crop-num-input";
+    this.widthInput.addEventListener("change", () => this.onSizeInputChange());
+    attachLabelScrub(wSpan, this.widthInput, { dispatchChangeLive: true });
+    wLabel.append(wSpan, this.widthInput);
+
+    const hLabel = document.createElement("label");
+    hLabel.className = "pryma-option-group";
+    const hSpan = document.createElement("span");
+    hSpan.textContent = "H:";
+    this.heightInput = document.createElement("input");
+    this.heightInput.type = "number";
+    this.heightInput.min = "1";
+    this.heightInput.max = "4096";
+    this.heightInput.className = "pryma-input-compact pryma-crop-num-input";
+    this.heightInput.addEventListener("change", () => this.onSizeInputChange());
+    attachLabelScrub(hSpan, this.heightInput, { dispatchChangeLive: true });
+    hLabel.append(hSpan, this.heightInput);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "pryma-option-btn is-active";
+    applyBtn.textContent = "✓ Apply";
+    applyBtn.title = "Apply Non-Destructive Crop (Enter)";
+    applyBtn.addEventListener("click", () => this.commitCrop());
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "pryma-option-btn";
+    cancelBtn.textContent = "✕ Cancel";
+    cancelBtn.title = "Cancel Crop (Esc)";
+    cancelBtn.addEventListener("click", () => this.cancelAndExit());
+
+    this.optionsEl.append(
+      this.anchorPicker.element,
+      wLabel,
+      hLabel,
+      applyBtn,
+      cancelBtn
+    );
+    this.hub.ui.viewport.appendChild(this.optionsEl);
+  }
+
+  private bindEvents(): void {
+    this.unsubscribers.push(
+      this.hub.events.on("viewport:transform", (t) => {
+        this.transform = t;
+      }),
+      this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
+        if (temporary) return;
+        if (toolId === "crop") {
+          if (this.activeTool !== "crop") {
+            this.prevTool = this.activeTool;
+          }
+          this.activeTool = "crop";
+          this.activate();
+        } else {
+          this.activeTool = toolId;
+          if (this.active) {
+            this.deactivate(false);
+          }
+        }
+      }),
+      this.hub.events.on("document:created", () => {
+        if (this.active) {
+          this.initCropRectFromDoc();
+          this.syncOptionsUI();
+          this.emitState();
+        }
+      }),
+      this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
+      this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
+      this.hub.events.on("viewport:pointerup", () => this.onPointerUp())
+    );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!this.active || !this.hub.doc.hasActiveDocument()) return;
+      if (this.isInputFocused(e.target)) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          (e.target as HTMLElement).blur();
+          this.commitCrop();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          (e.target as HTMLElement).blur();
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === "KeyZ") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          this.redoLocal();
+        } else {
+          this.undoLocal();
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.commitCrop();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (this.rect !== null) {
+          // Clear frame so user can drag-draw a custom crop rectangle
+          this.rect = null;
+          this.drag = null;
+          this.pushLocalHistory();
+          this.syncOptionsUI();
+          this.emitState("crosshair");
+        } else {
+          this.cancelAndExit();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    this.unsubscribers.push(() => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    });
+  }
+
+  private activate(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    this.active = true;
+    this.drag = null;
+    this.initCropRectFromDoc();
+    this.localHistory = [this.rect ? { ...this.rect } : null];
+    this.localHistoryIndex = 0;
+    this.optionsEl.style.display = "flex";
+    this.syncOptionsUI();
+    this.emitState();
+  }
+
+  private deactivate(switchTool: boolean): void {
+    this.active = false;
+    this.rect = null;
+    this.drag = null;
+    this.localHistory = [];
+    this.localHistoryIndex = -1;
+    this.anchorPicker.close();
+    this.optionsEl.style.display = "none";
+    this.emitState();
+    if (switchTool && this.activeTool === "crop") {
+      const target = this.prevTool === "crop" ? "pencil" : this.prevTool;
+      this.hub.events.emit("tool:select", { toolId: target });
+    }
+  }
+
+  private cancelAndExit(): void {
+    this.deactivate(true);
+  }
+
+  private initCropRectFromDoc(): void {
+    const state = this.hub.doc.getState();
+    if (state.hasSelection && state.selectionBounds) {
+      this.rect = { ...state.selectionBounds };
+    } else {
+      this.rect = { x: 0, y: 0, w: state.width, h: state.height };
+    }
+  }
+
+  private onSizeInputChange(): void {
+    if (!this.active) return;
+    const base = this.rect ?? {
+      x: 0,
+      y: 0,
+      w: this.hub.doc.getState().width,
+      h: this.hub.doc.getState().height,
+    };
+    const nextW = Math.max(
+      1,
+      Math.min(4096, Number.parseInt(this.widthInput.value, 10) || base.w)
+    );
+    const nextH = Math.max(
+      1,
+      Math.min(4096, Number.parseInt(this.heightInput.value, 10) || base.h)
+    );
+    const nextX = Math.round(base.x + (base.w - nextW) * this.anchorX);
+    const nextY = Math.round(base.y + (base.h - nextH) * this.anchorY);
+    this.rect = { x: nextX, y: nextY, w: nextW, h: nextH };
+    this.pushLocalHistory();
+    this.syncOptionsUI();
+    this.emitState();
+  }
+
+  private syncOptionsUI(): void {
+    this.anchorPicker.setAnchor(this.anchorX, this.anchorY);
+    if (this.rect) {
+      this.widthInput.value = String(this.rect.w);
+      this.heightInput.value = String(this.rect.h);
+    } else {
+      this.widthInput.value = "";
+      this.heightInput.value = "";
+    }
+  }
+
+  private onPointerDown(e: ViewportPointerPayload): void {
+    if (!this.active || e.button !== 0 || !this.hub.doc.hasActiveDocument()) return;
+
+    const px = Math.floor(e.x);
+    const py = Math.floor(e.y);
+
+    if (!this.rect) {
+      this.drag = { kind: "draw", startX: px, startY: py };
+      this.rect = { x: px, y: py, w: 1, h: 1 };
+      this.syncOptionsUI();
+      this.emitState("crosshair");
+      return;
+    }
+
+    const handle = this.hitTestHandle(e.clientX, e.clientY, this.rect);
+    if (handle) {
+      this.drag = {
+        kind: "resize",
+        handle,
+        origRect: { ...this.rect },
+      };
+      this.emitState(this.cursorForHandle(handle));
+      return;
+    }
+
+    if (this.isInsideRect(e.x, e.y, this.rect)) {
+      this.drag = {
+        kind: "move",
+        startX: px,
+        startY: py,
+        origRect: { ...this.rect },
+      };
+      this.emitState("move");
+      return;
+    }
+
+    // Dragging outside existing crop rect starts drawing a new crop rectangle
+    this.drag = { kind: "draw", startX: px, startY: py };
+    this.rect = { x: px, y: py, w: 1, h: 1 };
+    this.syncOptionsUI();
+    this.emitState("crosshair");
+  }
+
+  private onPointerMove(e: ViewportPointerPayload): void {
+    if (!this.active || !this.hub.doc.hasActiveDocument()) return;
+
+    if (!this.drag) {
+      if (!this.rect) {
+        this.emitState("crosshair");
+        return;
+      }
+      const handle = this.hitTestHandle(e.clientX, e.clientY, this.rect);
+      if (handle) {
+        this.emitState(this.cursorForHandle(handle));
+      } else if (this.isInsideRect(e.x, e.y, this.rect)) {
+        this.emitState("move");
+      } else {
+        this.emitState("crosshair");
+      }
+      return;
+    }
+
+    const px = Math.floor(e.x);
+    const py = Math.floor(e.y);
+
+    if (this.drag.kind === "draw") {
+      const x0 = Math.min(this.drag.startX, px);
+      const y0 = Math.min(this.drag.startY, py);
+      const x1 = Math.max(this.drag.startX, px) + 1;
+      const y1 = Math.max(this.drag.startY, py) + 1;
+      this.rect = {
+        x: x0,
+        y: y0,
+        w: Math.max(1, x1 - x0),
+        h: Math.max(1, y1 - y0),
+      };
+      this.syncOptionsUI();
+      this.emitState("crosshair");
+      return;
+    }
+
+    if (this.drag.kind === "move") {
+      const dx = px - this.drag.startX;
+      const dy = py - this.drag.startY;
+      this.rect = {
+        ...this.drag.origRect,
+        x: this.drag.origRect.x + dx,
+        y: this.drag.origRect.y + dy,
+      };
+      this.syncOptionsUI();
+      this.emitState("move");
+      return;
+    }
+
+    if (this.drag.kind === "resize") {
+      const r = { ...this.drag.origRect };
+      const right = r.x + r.w;
+      const bottom = r.y + r.h;
+      const h = this.drag.handle;
+
+      if (h.includes("w")) {
+        const nextX = Math.min(right - 1, Math.round(e.x));
+        r.w = right - nextX;
+        r.x = nextX;
+      } else if (h.includes("e")) {
+        r.w = Math.max(1, Math.round(e.x) - r.x);
+      }
+
+      if (h.includes("n")) {
+        const nextY = Math.min(bottom - 1, Math.round(e.y));
+        r.h = bottom - nextY;
+        r.y = nextY;
+      } else if (h.includes("s")) {
+        r.h = Math.max(1, Math.round(e.y) - r.y);
+      }
+
+      this.rect = r;
+      this.syncOptionsUI();
+      this.emitState(this.cursorForHandle(h));
+    }
+  }
+
+  private onPointerUp(): void {
+    if (!this.active || !this.drag) return;
+    this.drag = null;
+    this.pushLocalHistory();
+    this.emitState();
+  }
+
+  private pushLocalHistory(): void {
+    const snap = this.rect ? { ...this.rect } : null;
+    const cur = this.localHistory[this.localHistoryIndex];
+    const same =
+      (cur === null && snap === null) ||
+      (cur !== null &&
+        snap !== null &&
+        cur.x === snap.x &&
+        cur.y === snap.y &&
+        cur.w === snap.w &&
+        cur.h === snap.h);
+    if (same) return;
+
+    this.localHistory = this.localHistory.slice(0, this.localHistoryIndex + 1);
+    this.localHistory.push(snap);
+    this.localHistoryIndex = this.localHistory.length - 1;
+  }
+
+  private undoLocal(): void {
+    if (this.localHistoryIndex <= 0) return;
+    this.localHistoryIndex--;
+    const snap = this.localHistory[this.localHistoryIndex];
+    this.rect = snap ? { ...snap } : null;
+    this.syncOptionsUI();
+    this.emitState();
+  }
+
+  private redoLocal(): void {
+    if (this.localHistoryIndex >= this.localHistory.length - 1) return;
+    this.localHistoryIndex++;
+    const snap = this.localHistory[this.localHistoryIndex];
+    this.rect = snap ? { ...snap } : null;
+    this.syncOptionsUI();
+    this.emitState();
+  }
+
+  private commitCrop(): void {
+    if (!this.active || !this.rect || !this.hub.doc.hasActiveDocument()) {
+      this.deactivate(true);
+      return;
+    }
+
+    const state = this.hub.doc.getState();
+    const crop = {
+      x: Math.round(this.rect.x),
+      y: Math.round(this.rect.y),
+      w: Math.max(1, Math.round(this.rect.w)),
+      h: Math.max(1, Math.round(this.rect.h)),
+    };
+
+    if (
+      crop.x === 0 &&
+      crop.y === 0 &&
+      crop.w === state.width &&
+      crop.h === state.height
+    ) {
+      this.deactivate(true);
+      return;
+    }
+
+    const oldW = state.width;
+    const oldH = state.height;
+    const newW = crop.w;
+    const newH = crop.h;
+
+    const layerSnapshots: LayerCropSnapshot[] = [];
+    this.collectLayerSnapshots(state.nodes, oldW, oldH, crop, layerSnapshots);
+
+    const prevMask = new Uint8Array(state.selectionMask);
+    const prevHasSelection = state.hasSelection;
+    const prevSelectionBounds = state.selectionBounds
+      ? { ...state.selectionBounds }
+      : null;
+
+    const nextMask = new Uint8Array(newW * newH);
+    let nextHasSel = false;
+    let minX = newW;
+    let minY = newH;
+    let maxX = -1;
+    let maxY = -1;
+    if (prevHasSelection) {
+      for (let ny = 0; ny < newH; ny++) {
+        const oy = ny + crop.y;
+        if (oy < 0 || oy >= oldH) continue;
+        for (let nx = 0; nx < newW; nx++) {
+          const ox = nx + crop.x;
+          if (ox < 0 || ox >= oldW) continue;
+          const v = prevMask[oy * oldW + ox];
+          if (v) {
+            nextMask[ny * newW + nx] = v;
+            nextHasSel = true;
+            if (nx < minX) minX = nx;
+            if (ny < minY) minY = ny;
+            if (nx > maxX) maxX = nx;
+            if (ny > maxY) maxY = ny;
+          }
+        }
+      }
+    }
+    const nextSelectionBounds: Rect | null = nextHasSel
+      ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
+      : null;
+
+    const prevGuides = state.rulers.guides.map((g) => ({ ...g }));
+    const nextGuides: GuideLine[] = state.rulers.guides.map((g) => {
+      if (g.angleDeg !== undefined) {
+        return {
+          ...g,
+          pos: g.pos - crop.x,
+          anchorY: (g.anchorY ?? 0) - crop.y,
+        };
+      }
+      return {
+        ...g,
+        pos: g.axis === "x" ? g.pos - crop.x : g.pos - crop.y,
+      };
+    });
+
+    const applySnapshot = (forward: boolean) => {
+      const s = this.hub.doc.getState();
+      const targetW = forward ? newW : oldW;
+      const targetH = forward ? newH : oldH;
+      const dx = forward ? crop.x : -crop.x;
+      const dy = forward ? crop.y : -crop.y;
+
+      s.width = targetW;
+      s.height = targetH;
+      for (const snap of layerSnapshots) {
+        snap.layer.pixels = new Uint32Array(
+          forward ? snap.nextPixels : snap.prevPixels
+        );
+        const ov = forward ? snap.nextOverscan : snap.prevOverscan;
+        snap.layer.overscan = ov
+          ? { ...ov, pixels: new Uint32Array(ov.pixels) }
+          : undefined;
+      }
+
+      s.selectionMask = new Uint8Array(forward ? nextMask : prevMask);
+      s.hasSelection = forward ? nextHasSel : prevHasSelection;
+      s.selectionBounds = forward
+        ? nextSelectionBounds
+          ? { ...nextSelectionBounds }
+          : null
+        : prevSelectionBounds
+          ? { ...prevSelectionBounds }
+          : null;
+
+      s.rulers.guides = (forward ? nextGuides : prevGuides).map((g) => ({
+        ...g,
+      }));
+      if (s.camera) {
+        s.camera.panX += dx * s.camera.zoom;
+        s.camera.panY += dy * s.camera.zoom;
+      }
+
+      this.hub.events.emit("document:created", {
+        documentId: s.id,
+        width: targetW,
+        height: targetH,
+      });
+      this.hub.events.emit("selection:changed", {
+        hasSelection: s.hasSelection,
+        bounds: s.selectionBounds,
+      });
+      this.hub.events.emit("guides:changed", {
+        guides: s.rulers.guides,
+        preview: null,
+        visible: s.rulers.guidesVisible,
+        color: s.rulers.guideColor,
+        style: s.rulers.guideStyle,
+        opacity: s.rulers.guideOpacity,
+      });
+      this.hub.events.emit("document:dirty", {});
+    };
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: `Crop (${newW}×${newH})`,
+      execute: () => applySnapshot(true),
+      undo: () => applySnapshot(false),
+    };
+
+    this.deactivate(true);
+    this.hub.history.execute(cmd);
+  }
+
+  private collectLayerSnapshots(
+    nodes: DocumentNode[],
+    oldW: number,
+    oldH: number,
+    crop: Rect,
+    out: LayerCropSnapshot[]
+  ): void {
+    for (const node of nodes) {
+      if (node.kind === "folder") {
+        this.collectLayerSnapshots(node.children, oldW, oldH, crop, out);
+        continue;
+      }
+
+      const prevPixels = new Uint32Array(node.pixels);
+      const prevOverscan = node.overscan
+        ? { ...node.overscan, pixels: new Uint32Array(node.overscan.pixels) }
+        : undefined;
+
+      // 1. Build unified buffer combining previous overscan + current visible layer pixels
+      const ovMinX = prevOverscan ? -prevOverscan.offsetX : 0;
+      const ovMinY = prevOverscan ? -prevOverscan.offsetY : 0;
+      const ovMaxX = prevOverscan ? ovMinX + prevOverscan.width : oldW;
+      const ovMaxY = prevOverscan ? ovMinY + prevOverscan.height : oldH;
+
+      const uMinX = Math.min(0, ovMinX);
+      const uMinY = Math.min(0, ovMinY);
+      const uMaxX = Math.max(oldW, ovMaxX);
+      const uMaxY = Math.max(oldH, ovMaxY);
+      const uW = uMaxX - uMinX;
+      const uH = uMaxY - uMinY;
+      const unified = new Uint32Array(uW * uH);
+
+      if (prevOverscan) {
+        for (let y = 0; y < prevOverscan.height; y++) {
+          const dstY = ovMinY - uMinY + y;
+          const srcRow = y * prevOverscan.width;
+          const dstRow = dstY * uW + (ovMinX - uMinX);
+          unified.set(
+            prevOverscan.pixels.subarray(srcRow, srcRow + prevOverscan.width),
+            dstRow
+          );
+        }
+      }
+
+      for (let y = 0; y < oldH; y++) {
+        const dstY = -uMinY + y;
+        const srcRow = y * oldW;
+        const dstRow = dstY * uW + -uMinX;
+        unified.set(prevPixels.subarray(srcRow, srcRow + oldW), dstRow);
+      }
+
+      // 2. Sample new canvas pixels
+      const nextPixels = new Uint32Array(crop.w * crop.h);
+      for (let ny = 0; ny < crop.h; ny++) {
+        const uy = crop.y - uMinY + ny;
+        if (uy < 0 || uy >= uH) continue;
+        for (let nx = 0; nx < crop.w; nx++) {
+          const ux = crop.x - uMinX + nx;
+          if (ux < 0 || ux >= uW) continue;
+          nextPixels[ny * crop.w + nx] = unified[uy * uW + ux];
+        }
+      }
+
+      // 3. Check if any non-zero pixels fall outside the new canvas bounds
+      let hasOutside = false;
+      for (let uy = 0; uy < uH && !hasOutside; uy++) {
+        const worldY = uMinY + uy;
+        const outsideY = worldY < crop.y || worldY >= crop.y + crop.h;
+        for (let ux = 0; ux < uW; ux++) {
+          if (unified[uy * uW + ux] === 0) continue;
+          const worldX = uMinX + ux;
+          if (outsideY || worldX < crop.x || worldX >= crop.x + crop.w) {
+            hasOutside = true;
+            break;
+          }
+        }
+      }
+
+      const nextOverscan: LayerOverscan | undefined = hasOutside
+        ? {
+            offsetX: crop.x - uMinX,
+            offsetY: crop.y - uMinY,
+            width: uW,
+            height: uH,
+            pixels: unified,
+          }
+        : undefined;
+
+      out.push({
+        layer: node,
+        prevPixels,
+        prevOverscan,
+        nextPixels,
+        nextOverscan,
+      });
+    }
+  }
+
+  private hitTestHandle(
+    clientX: number,
+    clientY: number,
+    rect: Rect
+  ): CropHandleId | null {
+    const viewEl = this.hub.ui.viewport.querySelector("canvas");
+    if (!viewEl) return null;
+    const canvasRect = viewEl.getBoundingClientRect();
+    const sx = clientX - canvasRect.left;
+    const sy = clientY - canvasRect.top;
+
+    const { panX, panY, zoom } = this.transform;
+    const left = panX + rect.x * zoom;
+    const top = panY + rect.y * zoom;
+    const right = left + rect.w * zoom;
+    const bottom = top + rect.h * zoom;
+    const midX = (left + right) * 0.5;
+    const midY = (top + bottom) * 0.5;
+
+    const handles: Array<{ id: CropHandleId; x: number; y: number }> = [
+      { id: "nw", x: left, y: top },
+      { id: "n", x: midX, y: top },
+      { id: "ne", x: right, y: top },
+      { id: "e", x: right, y: midY },
+      { id: "se", x: right, y: bottom },
+      { id: "s", x: midX, y: bottom },
+      { id: "sw", x: left, y: bottom },
+      { id: "w", x: left, y: midY },
+    ];
+
+    const hitRadius = 8;
+    for (const h of handles) {
+      if (Math.abs(sx - h.x) <= hitRadius && Math.abs(sy - h.y) <= hitRadius) {
+        return h.id;
+      }
+    }
+    return null;
+  }
+
+  private isInsideRect(x: number, y: number, r: Rect): boolean {
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+  }
+
+  private cursorForHandle(h: CropHandleId): string {
+    if (h === "nw" || h === "se") return "nwse-resize";
+    if (h === "ne" || h === "sw") return "nesw-resize";
+    if (h === "n" || h === "s") return "ns-resize";
+    return "ew-resize";
+  }
+
+  private emitState(cursor = "default"): void {
+    const state: CropOverlayState = {
+      active: this.active,
+      rect: this.rect ? { ...this.rect } : null,
+      drawing: this.drag?.kind === "draw",
+      cursor,
+    };
+    this.hub.events.emit("crop:state", state);
+  }
+
+  private isInputFocused(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target.isContentEditable
+    );
+  }
+}

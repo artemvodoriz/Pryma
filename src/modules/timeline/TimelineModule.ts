@@ -149,6 +149,7 @@ export class TimelineModule implements PrymaModule {
   private isTransforming = false;
   private isSyncingOrder = false;
   private isSyncingNames = false;
+  private isSyncingSelection = false;
   private dragEdit: DragEditMode | null = null;
 
   private readonly unsubscribers: Array<() => void> = [];
@@ -749,7 +750,12 @@ export class TimelineModule implements PrymaModule {
       this.hub.events.on("layer:reordered", ({ parentId }) =>
         this.handleLayerReordered(parentId)
       ),
-      this.hub.events.on("layer:selected", () => this.renderTracksAndGrid()),
+      this.hub.events.on("layer:selected", ({ nodeId }) => {
+        if (!this.isSyncingSelection && !this.isPlaying && nodeId) {
+          this.jumpToClosestFrameForLayer(nodeId);
+        }
+        this.renderTracksAndGrid();
+      }),
       this.hub.events.on("timeline:changed", () => this.syncAndRender()),
       this.hub.events.on("timeline:frame-changed", () => this.render()),
       this.hub.events.on("timeline:toggle-play", () => this.togglePlayback()),
@@ -1135,7 +1141,58 @@ export class TimelineModule implements PrymaModule {
         frame < c.startFrame + Math.max(1, c.duration)
     );
     if (celAtFrame && celAtFrame.layerId !== activeId) {
-      this.hub.doc.setActiveNode(celAtFrame.layerId);
+      this.isSyncingSelection = true;
+      try {
+        this.hub.doc.setActiveNode(celAtFrame.layerId);
+      } finally {
+        this.isSyncingSelection = false;
+      }
+    }
+  }
+
+  private jumpToClosestFrameForLayer(layerId: string): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const tl = this.getTimelineData();
+    const cur = tl.currentFrame;
+
+    const matchingCels: TimelineCel[] = [];
+    for (const track of tl.tracks) {
+      if (track.mode !== "animated") continue;
+      for (const cel of track.cels) {
+        if (cel.layerId === layerId) {
+          matchingCels.push(cel);
+        }
+      }
+    }
+    if (matchingCels.length === 0) return;
+
+    // Already visible at current frame?
+    for (const cel of matchingCels) {
+      const dur = Math.max(1, cel.duration);
+      if (cur >= cel.startFrame && cur < cel.startFrame + dur) {
+        return;
+      }
+    }
+
+    // Find closest frame among all cels referencing this layer
+    let bestFrame = matchingCels[0].startFrame;
+    let bestDist = Infinity;
+    for (const cel of matchingCels) {
+      const start = cel.startFrame;
+      const end = cel.startFrame + Math.max(1, cel.duration) - 1;
+      const candidate = Math.max(start, Math.min(end, cur));
+      const dist = Math.abs(candidate - cur);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestFrame = candidate;
+      }
+    }
+
+    this.isSyncingSelection = true;
+    try {
+      this.goToFrame(bestFrame);
+    } finally {
+      this.isSyncingSelection = false;
     }
   }
 

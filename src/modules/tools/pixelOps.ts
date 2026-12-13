@@ -1,4 +1,11 @@
-import { packRgba, type DocumentNode, type PackedColor, type Rect } from "../../core";
+import {
+  blendPackedPixel,
+  packRgba,
+  unpackRgba,
+  type DocumentNode,
+  type PackedColor,
+  type Rect,
+} from "../../core";
 
 export interface Point {
   x: number;
@@ -230,7 +237,8 @@ export function floodFill(
   startY: number,
   fillColor: PackedColor,
   hasSelection: boolean,
-  selectionMask: Uint8Array
+  selectionMask: Uint8Array,
+  opacity = 100
 ): Rect | null {
   if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
     return null;
@@ -242,7 +250,13 @@ export function floodFill(
   }
 
   const targetColor = pixels[startIdx];
-  if (targetColor === fillColor) return null;
+  let outColor = fillColor;
+  if (opacity < 100) {
+    const [r, g, b, a] = unpackRgba(fillColor);
+    const scaled = packRgba(r, g, b, Math.round(a * (opacity / 100)));
+    outColor = blendPackedPixel(targetColor, scaled, "normal");
+  }
+  if (targetColor === outColor) return null;
 
   const visited = new Uint8Array(width * height);
   const stack = new Int32Array(width * height);
@@ -259,7 +273,7 @@ export function floodFill(
 
   while (sp > 0) {
     const idx = stack[--sp];
-    pixels[idx] = fillColor;
+    pixels[idx] = outColor;
     changed = true;
 
     const x = idx % width;

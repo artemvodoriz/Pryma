@@ -1,4 +1,5 @@
 import {
+  attachLabelScrub,
   hexToPacked,
   packedToHex,
   packRgba,
@@ -329,6 +330,7 @@ export class ColorModule implements PrymaModule {
       const numberEl = document.createElement("input");
       numberEl.type = "number";
       numberEl.className = "pryma-color-slider-num";
+      attachLabelScrub(labelEl, rangeEl);
 
       rangeEl.addEventListener("pointerdown", () => {
         this.activeSliderDrag = true;

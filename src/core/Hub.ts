@@ -22,6 +22,9 @@ export class PrymaHub {
   readonly shell: AppShell;
   readonly ui: LayoutSlots;
 
+  /** Whether drawing tools are allowed to paint into off-canvas overscan. */
+  drawOffCanvas = false;
+
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
 
