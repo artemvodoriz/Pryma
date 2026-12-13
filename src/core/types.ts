@@ -99,6 +99,16 @@ export interface TimelineTrack {
   opacityKeyframes: TimelineOpacityKey[];
 }
 
+export interface TimelinePlayRange {
+  id: string;
+  name: string;
+  /** 0-based inclusive start frame */
+  startFrame: number;
+  /** 0-based inclusive end frame */
+  endFrame: number;
+  color: string;
+}
+
 export interface TimelineData {
   version: number;
   fps: number;
@@ -106,6 +116,8 @@ export interface TimelineData {
   totalFrames: number;
   panelOpen?: boolean;
   tracks: TimelineTrack[];
+  playRanges?: TimelinePlayRange[];
+  activeRangeId?: string | null;
 }
 
 /**
@@ -215,6 +227,83 @@ export interface DocumentState {
   rulers: RulerSettings;
   timeline: TimelineData;
   references: ReferenceItem[];
+  /** Populated when loading a .pryma file that contains saved history */
+  savedHistory?: SerializedHistoryData;
+}
+
+export interface SerializedPixelDiff {
+  layerId: string;
+  rect: Rect;
+  beforeBase64: string;
+  afterBase64: string;
+}
+
+export interface SerializedOverscanData {
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+  pixelsBase64: string;
+}
+
+export interface SerializedOverscanDiff {
+  layerId: string;
+  before: SerializedOverscanData | null;
+  after: SerializedOverscanData | null;
+}
+
+export interface SerializedNodeMeta {
+  id: string;
+  kind: "layer" | "folder";
+  name: string;
+  visible: boolean;
+  opacity: number;
+  blendMode: BlendMode;
+  maskMode: MaskMode;
+  color: string | null;
+  isAnimated?: boolean;
+  timelineRole?: TimelineLayerRole;
+  parentId: string | null;
+  expanded?: boolean;
+  children?: SerializedNodeMeta[];
+}
+
+export interface SerializedFullLayer {
+  id: string;
+  pixelsBase64: string;
+  overscan?: SerializedOverscanData | null;
+}
+
+export interface SerializedHistoryStep {
+  id: string;
+  label: string;
+  pixelDiffs?: SerializedPixelDiff[];
+  overscanDiffs?: SerializedOverscanDiff[];
+  structure?: {
+    before: {
+      width: number;
+      height: number;
+      activeNodeId: string | null;
+      tree: SerializedNodeMeta[];
+      layers: SerializedFullLayer[];
+    };
+    after: {
+      width: number;
+      height: number;
+      activeNodeId: string | null;
+      tree: SerializedNodeMeta[];
+      layers: SerializedFullLayer[];
+    };
+  };
+  timeline?: {
+    before: TimelineData;
+    after: TimelineData;
+  };
+}
+
+export interface SerializedHistoryData {
+  index: number;
+  steps: SerializedHistoryStep[];
 }
 
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
@@ -296,6 +385,8 @@ export interface Command {
   label: string;
   execute(): void;
   undo(): void;
+  /** Optional serialized delta captured automatically by DocumentStore */
+  serializedDelta?: SerializedHistoryStep;
 }
 
 export type BrushShape = "circle" | "square";

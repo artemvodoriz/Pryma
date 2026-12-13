@@ -750,6 +750,7 @@ export class RefBoardModule implements PrymaModule {
         const docX = (ev.clientX - vpRect.left - panX) / zoom;
         const docY = (ev.clientY - vpRect.top - panY) / zoom;
 
+        const snapshotBeforeDrop: ReferenceItem = { ...ref };
         if (!ref.placed) {
           // Place at a compact initial size so the user can scale up as desired
           const targetScreenMax = 176;
@@ -763,7 +764,7 @@ export class RefBoardModule implements PrymaModule {
         ref.x = docX - ref.width / 2;
         ref.y = docY - ref.height / 2;
         this.hub.events.emit("refboard:changed", {});
-        this.startEdit(ref.id);
+        this.startEdit(ref.id, snapshotBeforeDrop);
       }
     };
 
@@ -942,7 +943,7 @@ export class RefBoardModule implements PrymaModule {
       .references.find((r) => r.id === this.editingRefId);
   }
 
-  private startEdit(refId: string): void {
+  private startEdit(refId: string, overrideSnapshot?: ReferenceItem): void {
     if (this.editingRefId && this.editingRefId !== refId) {
       this.commitEdit();
     }
@@ -950,7 +951,7 @@ export class RefBoardModule implements PrymaModule {
     if (!ref || !ref.placed) return;
 
     this.editingRefId = refId;
-    this.editSnapshot = { ...ref };
+    this.editSnapshot = overrideSnapshot ? { ...overrideSnapshot } : { ...ref };
     this.localHistory = [{ ...ref }];
     this.localHistoryIdx = 0;
     this.hoverCursor = "default";

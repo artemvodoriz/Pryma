@@ -2,6 +2,12 @@ import { compositeNodeTree } from "./blendOps";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
+  computeHistoryStep,
+  reconstructCommand,
+  snapshotStateCache,
+  type HistoryStateCache,
+} from "./historySerializer";
+import {
   DEFAULT_GUIDE_COLOR,
   packRgba,
   type BlendMode,
@@ -42,12 +48,33 @@ export class DocumentStore {
   private layerCounter = 1;
   private folderCounter = 1;
   private isActivatingDocument = false;
+  private historyCache: HistoryStateCache | null = null;
 
   constructor(
     private readonly events: EventBus,
     private readonly history: CommandManager
   ) {
     this.state = this.buildNewDocument(32, 32, "Untitled");
+    this.history.bindDocumentHooks(
+      (id, label) => {
+        if (!this.activeTabId || !this.historyCache) return null;
+        const { step, nextCache } = computeHistoryStep(
+          id,
+          label,
+          this.historyCache,
+          this.state
+        );
+        this.historyCache = nextCache;
+        return step;
+      },
+      () => {
+        if (this.activeTabId) {
+          this.historyCache = snapshotStateCache(this.state);
+        } else {
+          this.historyCache = null;
+        }
+      }
+    );
     this.events.on("document:dirty", () => {
       this.markActiveDirty();
     });
@@ -141,6 +168,7 @@ export class DocumentStore {
     this.tabs.push(tab);
     this.activeTabId = tab.id;
     this.state = nextState;
+    this.historyCache = snapshotStateCache(this.state);
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -173,6 +201,19 @@ export class DocumentStore {
     this.tabs.push(tab);
     this.activeTabId = tab.id;
     this.state = nextState;
+    this.historyCache = snapshotStateCache(this.state);
+
+    if (nextState.savedHistory && nextState.savedHistory.steps.length > 0) {
+      const stack = nextState.savedHistory.steps.map((s) =>
+        reconstructCommand(this, s)
+      );
+      this.history.restore({
+        stack,
+        currentIndex: nextState.savedHistory.index,
+      });
+      tab.history = this.history.snapshot();
+      delete nextState.savedHistory;
+    }
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -194,6 +235,7 @@ export class DocumentStore {
     this.activeTabId = target.id;
     this.state = target.state;
     this.history.restore(target.history);
+    this.historyCache = snapshotStateCache(this.state);
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -225,6 +267,7 @@ export class DocumentStore {
     this.activeTabId = nextTab.id;
     this.state = nextTab.state;
     this.history.restore(nextTab.history);
+    this.historyCache = snapshotStateCache(this.state);
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -682,6 +725,32 @@ export class DocumentStore {
     }
   }
 
+  applySerializedStructure(
+    width: number,
+    height: number,
+    activeNodeId: string | null,
+    nodes: DocumentNode[]
+  ): void {
+    const dimChanged = this.state.width !== width || this.state.height !== height;
+    this.state.width = width;
+    this.state.height = height;
+    this.state.activeNodeId = activeNodeId;
+    this.state.nodes = nodes;
+    this.selectedNodeIds = activeNodeId ? [activeNodeId] : [];
+    if (dimChanged) {
+      this.state.selectionMask = new Uint8Array(width * height);
+      this.state.hasSelection = false;
+      this.state.selectionBounds = null;
+      this.events.emit("document:created", {
+        documentId: this.state.id,
+        width,
+        height,
+      });
+    }
+    this.events.emit("layer:selected", { nodeId: activeNodeId });
+    this.events.emit("document:dirty", {});
+  }
+
   private buildNewDocument(
     width: number,
     height: number,
@@ -730,6 +799,8 @@ export class DocumentStore {
         totalFrames: 24,
         panelOpen: false,
         tracks: [],
+        playRanges: [],
+        activeRangeId: null,
       },
       references: [],
     };

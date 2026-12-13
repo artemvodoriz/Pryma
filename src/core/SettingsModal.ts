@@ -5,7 +5,7 @@ import {
   type HotkeyCategory,
 } from "./HotkeysRegistry";
 import type { PrymaHub } from "./Hub";
-import { createToggleSwitch } from "./uiWidgets";
+import { attachLabelScrub, createToggleSwitch } from "./uiWidgets";
 
 export type SettingsTabId = "general" | "hotkeys" | "modules";
 
@@ -183,7 +183,71 @@ export class SettingsModal {
 
     row.append(lbl, select);
     block.append(header, row);
-    this.contentEl.appendChild(block);
+
+    const historyBlock = document.createElement("div");
+    historyBlock.className = "pryma-modal-field is-stacked";
+    const historyHeader = document.createElement("span");
+    historyHeader.textContent = "History";
+
+    const maxRow = document.createElement("label");
+    maxRow.className = "pryma-modal-field";
+    const maxLbl = document.createElement("span");
+    maxLbl.textContent = "Max History Steps";
+    const maxInput = document.createElement("input");
+    maxInput.type = "number";
+    maxInput.min = "10";
+    maxInput.max = "500";
+    maxInput.value = String(this.hub.maxHistorySteps);
+    maxInput.className = "pryma-option-input";
+    attachLabelScrub(maxLbl, maxInput, { dispatchChangeLive: true });
+    maxInput.addEventListener("change", () => {
+      const val = Number.parseInt(maxInput.value, 10);
+      const clamped = Number.isNaN(val)
+        ? 100
+        : Math.max(10, Math.min(500, val));
+      this.hub.maxHistorySteps = clamped;
+      maxInput.value = String(clamped);
+      this.hub.history.setMaxHistory(clamped);
+      this.hub.saveHistoryPrefs();
+    });
+    maxRow.append(maxLbl, maxInput);
+
+    const savedRow = document.createElement("label");
+    savedRow.className = "pryma-modal-field";
+    const savedLbl = document.createElement("span");
+    savedLbl.textContent = "Saved States Limit";
+    const savedInput = document.createElement("input");
+    savedInput.type = "number";
+    savedInput.min = "1";
+    savedInput.max = "50";
+    savedInput.value = String(this.hub.savedHistoryStates);
+    savedInput.className = "pryma-option-input";
+    savedInput.disabled = !this.hub.saveHistoryInFile;
+    attachLabelScrub(savedLbl, savedInput, { dispatchChangeLive: true });
+    savedInput.addEventListener("change", () => {
+      const val = Number.parseInt(savedInput.value, 10);
+      const clamped = Number.isNaN(val) ? 20 : Math.max(1, Math.min(50, val));
+      this.hub.savedHistoryStates = clamped;
+      savedInput.value = String(clamped);
+      this.hub.saveHistoryPrefs();
+    });
+    savedRow.append(savedLbl, savedInput);
+
+    const saveHistSwitch = createToggleSwitch({
+      label: "Save History in File",
+      checked: this.hub.saveHistoryInFile,
+      title: "Persist recent history states inside .pryma project files",
+      onChange: (checked) => {
+        this.hub.saveHistoryInFile = checked;
+        savedInput.disabled = !checked;
+        savedRow.style.opacity = checked ? "1" : "0.5";
+        this.hub.saveHistoryPrefs();
+      },
+    });
+    savedRow.style.opacity = this.hub.saveHistoryInFile ? "1" : "0.5";
+
+    historyBlock.append(historyHeader, maxRow, saveHistSwitch.row, savedRow);
+    this.contentEl.append(block, historyBlock);
   }
 
   private renderHotkeysTab(): void {

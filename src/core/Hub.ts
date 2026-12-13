@@ -29,6 +29,15 @@ export class PrymaHub {
   /** Active UI language code. */
   language: "en" = "en";
 
+  /** Maximum in-memory history steps (default 100). */
+  maxHistorySteps = 100;
+
+  /** Whether to persist recent history states inside .pryma files. */
+  saveHistoryInFile = true;
+
+  /** Maximum number of history states saved per .pryma file (1..50, default 20). */
+  savedHistoryStates = 20;
+
   /** Whether drawing tools are allowed to paint into off-canvas overscan. */
   drawOffCanvas = false;
 
@@ -39,9 +48,10 @@ export class PrymaHub {
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
 
   constructor(root: HTMLElement) {
+    this.loadHistoryPrefs();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
-    this.history = new CommandManager(this.events);
+    this.history = new CommandManager(this.events, this.maxHistorySteps);
     this.doc = new DocumentStore(this.events, this.history);
     this.registry = new ModuleRegistry();
     this.shell = new AppShell(root, this.events, this.doc);
@@ -126,6 +136,44 @@ export class PrymaHub {
 
     wrap.append(btn, dropdown);
     this.ui.menuBar.prepend(wrap);
+  }
+
+  saveHistoryPrefs(): void {
+    try {
+      localStorage.setItem(
+        "pryma:history-prefs",
+        JSON.stringify({
+          maxHistorySteps: this.maxHistorySteps,
+          saveHistoryInFile: this.saveHistoryInFile,
+          savedHistoryStates: this.savedHistoryStates,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private loadHistoryPrefs(): void {
+    try {
+      const raw = localStorage.getItem("pryma:history-prefs");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        maxHistorySteps?: number;
+        saveHistoryInFile?: boolean;
+        savedHistoryStates?: number;
+      };
+      if (typeof parsed.maxHistorySteps === "number" && Number.isFinite(parsed.maxHistorySteps)) {
+        this.maxHistorySteps = Math.max(10, Math.min(500, Math.round(parsed.maxHistorySteps)));
+      }
+      if (typeof parsed.saveHistoryInFile === "boolean") {
+        this.saveHistoryInFile = parsed.saveHistoryInFile;
+      }
+      if (typeof parsed.savedHistoryStates === "number" && Number.isFinite(parsed.savedHistoryStates)) {
+        this.savedHistoryStates = Math.max(1, Math.min(50, Math.round(parsed.savedHistoryStates)));
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   registerLayerBadgeContributor(fn: LayerBadgeContributor): () => void {

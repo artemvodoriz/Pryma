@@ -479,7 +479,13 @@ export class FileModule implements PrymaModule {
       }
 
       this.hub.doc.setActiveFilePath(targetPath);
-      const bytes = await serializePrymaDocument(this.hub.doc.getState());
+      const savedHistory = this.hub.saveHistoryInFile
+        ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
+        : undefined;
+      const bytes = await serializePrymaDocument(
+        this.hub.doc.getState(),
+        savedHistory
+      );
       await invoke("write_pryma_file", {
         path: targetPath,
         data: Array.from(bytes),
@@ -494,7 +500,10 @@ export class FileModule implements PrymaModule {
     }
 
     // Web fallback
-    const bytes = await serializePrymaDocument(state);
+    const savedHistory = this.hub.saveHistoryInFile
+      ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
+      : undefined;
+    const bytes = await serializePrymaDocument(state, savedHistory);
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     const blob = new Blob([copy], { type: "application/octet-stream" });

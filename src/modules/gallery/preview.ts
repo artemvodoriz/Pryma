@@ -19,14 +19,21 @@ export function renderDocumentPreview(
   compositeNodes(nodes, width * height, out);
   srcCtx.putImageData(imgData, 0, 0);
 
-  const maxSide = 96;
-  const scale = Math.max(1, Math.floor(maxSide / Math.max(width, height)));
-  if (scale === 1 && width <= maxSide && height <= maxSide) {
-    return srcCanvas.toDataURL("image/png");
+  const maxSide = 256;
+  let outW: number;
+  let outH: number;
+  if (width > maxSide || height > maxSide) {
+    const ratio = Math.min(maxSide / width, maxSide / height);
+    outW = Math.max(1, Math.round(width * ratio));
+    outH = Math.max(1, Math.round(height * ratio));
+  } else {
+    const scale = Math.max(1, Math.floor(maxSide / Math.max(width, height)));
+    if (scale === 1) {
+      return srcCanvas.toDataURL("image/png");
+    }
+    outW = width * scale;
+    outH = height * scale;
   }
-
-  const outW = Math.min(maxSide, width * scale);
-  const outH = Math.min(maxSide, height * scale);
   const scaled = document.createElement("canvas");
   scaled.width = outW;
   scaled.height = outH;

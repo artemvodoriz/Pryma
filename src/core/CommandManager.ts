@@ -1,6 +1,12 @@
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
-import type { Command, HistoryEntry, PixelPatch } from "./types";
+import type {
+  Command,
+  HistoryEntry,
+  PixelPatch,
+  SerializedHistoryData,
+  SerializedHistoryStep,
+} from "./types";
 
 const DEFAULT_MAX_HISTORY = 100;
 
@@ -16,11 +22,34 @@ export interface HistorySnapshot {
 export class CommandManager {
   private stack: Command[] = [];
   private currentIndex = -1;
+  private maxHistory: number;
+  private captureStepFn: ((id: string, label: string) => SerializedHistoryStep | null) | null = null;
+  private syncCacheFn: (() => void) | null = null;
 
   constructor(
     private readonly events: EventBus,
-    private readonly maxHistory = DEFAULT_MAX_HISTORY
-  ) {}
+    maxHistory = DEFAULT_MAX_HISTORY
+  ) {
+    this.maxHistory = Math.max(10, Math.min(500, Math.round(maxHistory)));
+  }
+
+  bindDocumentHooks(
+    captureStep: (id: string, label: string) => SerializedHistoryStep | null,
+    syncCache: () => void
+  ): void {
+    this.captureStepFn = captureStep;
+    this.syncCacheFn = syncCache;
+  }
+
+  setMaxHistory(max: number): void {
+    this.maxHistory = Math.max(10, Math.min(500, Math.round(max)));
+    if (this.stack.length > this.maxHistory) {
+      const drop = this.stack.length - this.maxHistory;
+      this.stack = this.stack.slice(drop);
+      this.currentIndex = Math.max(-1, this.currentIndex - drop);
+      this.emitHistoryChanged();
+    }
+  }
 
   execute(command: Command): void {
     command.execute();
@@ -34,6 +63,11 @@ export class CommandManager {
   pushExecuted(command: Command): void {
     if (this.currentIndex < this.stack.length - 1) {
       this.stack = this.stack.slice(0, this.currentIndex + 1);
+    }
+
+    if (!command.serializedDelta && this.captureStepFn) {
+      command.serializedDelta =
+        this.captureStepFn(command.id, command.label) ?? undefined;
     }
 
     this.stack.push(command);
@@ -51,6 +85,7 @@ export class CommandManager {
     const command = this.stack[this.currentIndex];
     command.undo();
     this.currentIndex--;
+    this.syncCacheFn?.();
     this.emitHistoryChanged();
     return true;
   }
@@ -60,6 +95,7 @@ export class CommandManager {
     this.currentIndex++;
     const command = this.stack[this.currentIndex];
     command.execute();
+    this.syncCacheFn?.();
     this.emitHistoryChanged();
     return true;
   }
@@ -77,6 +113,7 @@ export class CommandManager {
       this.currentIndex++;
       this.stack[this.currentIndex].execute();
     }
+    this.syncCacheFn?.();
     this.emitHistoryChanged();
   }
 
@@ -112,7 +149,27 @@ export class CommandManager {
   restore(snap: HistorySnapshot): void {
     this.stack = [...snap.stack];
     this.currentIndex = snap.currentIndex;
+    this.syncCacheFn?.();
     this.emitHistoryChanged();
+  }
+
+  exportSerialized(maxStates: number): SerializedHistoryData | undefined {
+    const limit = Math.max(1, Math.min(50, Math.round(maxStates)));
+    if (this.stack.length === 0) return undefined;
+    const start = Math.max(0, this.stack.length - limit);
+    const slice = this.stack.slice(start);
+    const steps: SerializedHistoryStep[] = [];
+    for (const cmd of slice) {
+      if (cmd.serializedDelta) {
+        steps.push(cmd.serializedDelta);
+      }
+    }
+    if (steps.length === 0) return undefined;
+    const adjustedIdx = Math.max(
+      -1,
+      Math.min(steps.length - 1, this.currentIndex - start)
+    );
+    return { index: adjustedIdx, steps };
   }
 
   private emitHistoryChanged(): void {

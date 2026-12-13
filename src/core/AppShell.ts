@@ -33,6 +33,8 @@ export class AppShell {
   private readonly tabsBar: HTMLElement;
   private readonly toolOptions: HTMLElement;
   private readonly workspace: HTMLElement;
+  private readonly centerCol: HTMLElement;
+  private readonly rightPanels: HTMLElement;
   private readonly galleryHost: HTMLElement;
   private readonly statusBar: HTMLElement;
   private readonly optionsObserver: MutationObserver;
@@ -92,22 +94,22 @@ export class AppShell {
     const timelineHost = document.createElement("section");
     timelineHost.className = "pryma-timeline-dock";
 
-    const centerCol = document.createElement("div");
-    centerCol.className = "pryma-center-col";
-    centerCol.append(viewport, timelineHost);
-
-    const leftCol = document.createElement("div");
-    leftCol.className = "pryma-workspace-left";
-    leftCol.append(this.tabsBar, centerCol);
-
-    const rightPanels = document.createElement("aside");
-    rightPanels.className = "pryma-right-panels";
-    this.rightDock = new RightDockManager(rightPanels, viewport);
-
-    this.workspace.append(leftCol, rightPanels);
+    this.centerCol = document.createElement("div");
+    this.centerCol.className = "pryma-center-col";
+    this.centerCol.append(viewport, timelineHost);
 
     this.galleryHost = document.createElement("section");
     this.galleryHost.className = "pryma-gallery-host";
+
+    const leftCol = document.createElement("div");
+    leftCol.className = "pryma-workspace-left";
+    leftCol.append(this.tabsBar, this.galleryHost, this.centerCol);
+
+    this.rightPanels = document.createElement("aside");
+    this.rightPanels.className = "pryma-right-panels";
+    this.rightDock = new RightDockManager(this.rightPanels, viewport);
+
+    this.workspace.append(leftCol, this.rightPanels);
 
     this.statusBar = document.createElement("footer");
     this.statusBar.className = "pryma-statusbar";
@@ -126,7 +128,6 @@ export class AppShell {
 
     root.append(
       this.menuBar,
-      this.galleryHost,
       this.workspace,
       this.statusBar
     );
@@ -138,7 +139,7 @@ export class AppShell {
       toolsDock,
       viewport,
       timeline: timelineHost,
-      rightPanels,
+      rightPanels: this.rightPanels,
       registerRightPanel: (config) => this.rightDock.register(config),
       gallery: this.galleryHost,
     };
@@ -212,7 +213,8 @@ export class AppShell {
   private syncMode(): void {
     const hasDoc = this.doc.hasActiveDocument();
     this.galleryHost.style.display = hasDoc ? "none" : "flex";
-    this.workspace.style.display = hasDoc ? "flex" : "none";
+    this.centerCol.style.display = hasDoc ? "flex" : "none";
+    this.rightPanels.style.display = hasDoc ? "" : "none";
     this.statusBar.style.display = hasDoc ? "flex" : "none";
   }
 

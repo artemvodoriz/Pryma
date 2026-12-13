@@ -8,6 +8,7 @@ import type {
   MaskMode,
   ReferenceItem,
   RulerSettings,
+  SerializedHistoryData,
   TimelineData,
   TimelineLayerRole,
   ViewportCamera,
@@ -68,10 +69,12 @@ interface PrymaManifestV1 {
   rulers?: RulerSettings;
   timeline?: TimelineData;
   references?: ReferenceItem[];
+  history?: SerializedHistoryData;
 }
 
 export async function serializePrymaDocument(
-  state: DocumentState
+  state: DocumentState,
+  savedHistory?: SerializedHistoryData
 ): Promise<Uint8Array> {
   const manifest: PrymaManifestV1 = {
     prymaVersion: 1,
@@ -97,6 +100,7 @@ export async function serializePrymaDocument(
     },
     timeline: state.timeline,
     references: state.references.map((r) => ({ ...r })),
+    history: savedHistory,
   };
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
@@ -132,6 +136,12 @@ export async function deserializePrymaDocument(
     rulers: normalizeRulerSettings(parsed.rulers),
     timeline: normalizeTimelineData(parsed.timeline),
     references: normalizeReferences(parsed.references),
+    savedHistory:
+      parsed.history &&
+      typeof parsed.history.index === "number" &&
+      Array.isArray(parsed.history.steps)
+        ? parsed.history
+        : undefined,
   };
 }
 
@@ -180,6 +190,16 @@ function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
         : 24,
     panelOpen: Boolean(raw?.panelOpen),
     tracks: Array.isArray(raw?.tracks) ? raw.tracks : [],
+    playRanges: Array.isArray(raw?.playRanges)
+      ? raw.playRanges.map((r) => ({
+          id: typeof r.id === "string" && r.id ? r.id : crypto.randomUUID(),
+          name: typeof r.name === "string" && r.name ? r.name : "Range",
+          startFrame: Math.max(0, Math.round(Number(r.startFrame) || 0)),
+          endFrame: Math.max(0, Math.round(Number(r.endFrame) || 0)),
+          color: typeof r.color === "string" && r.color ? r.color : "#4f8ff7",
+        }))
+      : [],
+    activeRangeId: typeof raw?.activeRangeId === "string" ? raw.activeRangeId : null,
   };
 }
 

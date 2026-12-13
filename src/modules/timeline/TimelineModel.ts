@@ -55,6 +55,10 @@ export function cloneTimelineData(data: TimelineData): TimelineData {
         outEase: { ...k.outEase },
       })),
     })),
+    playRanges: Array.isArray(data.playRanges)
+      ? data.playRanges.map((r) => ({ ...r }))
+      : [],
+    activeRangeId: data.activeRangeId ?? null,
   };
 }
 
