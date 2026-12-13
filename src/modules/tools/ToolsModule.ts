@@ -2,6 +2,7 @@ import {
   attachLabelScrub,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
+  createToggleSwitch,
   ensureUnifiedBounds,
   extractWindowFromUnified,
   getAirbrushMask,
@@ -20,12 +21,13 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type ToggleSwitchHandle,
   type ToolId,
   type UnifiedLayerBuffer,
   type ViewportPointerPayload,
 } from "../../core";
 import { HotkeyController } from "./HotkeyController";
-import { TOOL_ICONS } from "./toolIcons";
+import { POLYGONAL_LASSO_ICON, TOOL_ICONS } from "./toolIcons";
 import {
   bresenhamLine,
   filterPixelPerfect,
@@ -93,6 +95,7 @@ export class ToolsModule implements PrymaModule {
   private airbrushBuildUp = false;
   private airbrushTimer: number | null = null;
   private pixelPerfect = true;
+  private eraserPixelPerfect = true;
   private selectionMode: SelectionMode = "replace";
 
   private readonly buttonMap = new Map<ToolId, HTMLButtonElement>();
@@ -109,10 +112,8 @@ export class ToolsModule implements PrymaModule {
   private softnessInput!: HTMLInputElement;
   private opacityGroup!: HTMLElement;
   private opacityInput!: HTMLInputElement;
-  private buildUpLabel!: HTMLLabelElement;
-  private buildUpCheckbox!: HTMLInputElement;
-  private ppLabel!: HTMLLabelElement;
-  private ppCheckbox!: HTMLInputElement;
+  private buildUpSwitch!: ToggleSwitchHandle;
+  private ppSwitch!: ToggleSwitchHandle;
   private selModeGroup!: HTMLElement;
   private readonly selModeButtons = new Map<SelectionMode, HTMLButtonElement>();
   private moveShiftStep = 10;
@@ -173,13 +174,18 @@ export class ToolsModule implements PrymaModule {
   };
   private hasPixelPreview = false;
 
+  private polygonalLasso = false;
+  private polyLassoSwitch!: ToggleSwitchHandle;
   // Active selection drag state (M / L)
   private isSelecting = false;
+  private isPolygonalSelecting = false;
   private selectKind: "marquee" | "lasso" = "marquee";
   private selectModeEffective: SelectionMode = "replace";
   private selectStart: Point = { x: 0, y: 0 };
   private selectEnd: Point = { x: 0, y: 0 };
   private lassoPoints: Point[] = [];
+  private polyHoverPoint: Point = { x: 0, y: 0 };
+  private lastPolyClickTime = 0;
 
   // Active move state (V)
   private isMoving = false;
@@ -266,7 +272,7 @@ export class ToolsModule implements PrymaModule {
     this.sizeGroup = document.createElement("label");
     this.sizeGroup.className = "pryma-option-group";
     const sizeLbl = document.createElement("span");
-    sizeLbl.textContent = "Size:";
+    sizeLbl.textContent = "Size (px):";
 
     this.sizeInput = document.createElement("input");
     this.sizeInput.type = "number";
@@ -284,6 +290,9 @@ export class ToolsModule implements PrymaModule {
 
     this.shapeGroup = document.createElement("div");
     this.shapeGroup.className = "pryma-option-group";
+    const shapeLbl = document.createElement("span");
+    shapeLbl.textContent = "Shape:";
+    this.shapeGroup.appendChild(shapeLbl);
     const shapes: Array<{ shape: BrushShape; label: string; title: string }> = [
       { shape: "circle", label: "●", title: "Round brush" },
       { shape: "square", label: "■", title: "Square brush" },
@@ -302,6 +311,9 @@ export class ToolsModule implements PrymaModule {
 
     this.airShapeGroup = document.createElement("div");
     this.airShapeGroup.className = "pryma-option-group";
+    const airShapeLbl = document.createElement("span");
+    airShapeLbl.textContent = "Shape:";
+    this.airShapeGroup.appendChild(airShapeLbl);
     const airShapes: Array<{ shape: AirbrushShape; label: string; title: string }> = [
       { shape: "circle", label: "●", title: "Round airbrush" },
       { shape: "oval", label: "⬭", title: "Tilted oval airbrush" },
@@ -323,7 +335,7 @@ export class ToolsModule implements PrymaModule {
     this.angleGroup = document.createElement("label");
     this.angleGroup.className = "pryma-option-group";
     const angleLbl = document.createElement("span");
-    angleLbl.textContent = "Angle:";
+    angleLbl.textContent = "Angle (°):";
     this.angleInput = document.createElement("input");
     this.angleInput.type = "number";
     this.angleInput.min = "0";
@@ -341,7 +353,7 @@ export class ToolsModule implements PrymaModule {
     this.softnessGroup = document.createElement("label");
     this.softnessGroup.className = "pryma-option-group";
     const softLbl = document.createElement("span");
-    softLbl.textContent = "Soft:";
+    softLbl.textContent = "Softness (%):";
     this.softnessInput = document.createElement("input");
     this.softnessInput.type = "number";
     this.softnessInput.min = "0";
@@ -354,12 +366,12 @@ export class ToolsModule implements PrymaModule {
       this.setAirbrushSoftness(Number.isNaN(parsed) ? 80 : parsed);
     });
     attachLabelScrub(softLbl, this.softnessInput, { dispatchChangeLive: true });
-    this.softnessGroup.append(softLbl, this.softnessInput, document.createTextNode("%"));
+    this.softnessGroup.append(softLbl, this.softnessInput);
 
     this.opacityGroup = document.createElement("label");
     this.opacityGroup.className = "pryma-option-group";
     const opLbl = document.createElement("span");
-    opLbl.textContent = "Opacity:";
+    opLbl.textContent = "Opacity (%):";
 
     this.opacityInput = document.createElement("input");
     this.opacityInput.type = "number";
@@ -374,34 +386,29 @@ export class ToolsModule implements PrymaModule {
       const parsed = Number.parseInt(this.opacityInput.value, 10);
       this.setBrushOpacity(Number.isNaN(parsed) ? 100 : parsed);
     });
-    this.opacityGroup.append(opLbl, this.opacityInput, document.createTextNode("%"));
+    this.opacityGroup.append(opLbl, this.opacityInput);
 
-    this.ppLabel = document.createElement("label");
-    this.ppLabel.className = "pryma-option-check";
-    this.ppLabel.title = "Remove redundant L-shaped corners on 1px strokes";
-
-    this.ppCheckbox = document.createElement("input");
-    this.ppCheckbox.type = "checkbox";
-    this.ppCheckbox.checked = this.pixelPerfect;
-    this.ppCheckbox.addEventListener("change", () => {
-      this.pixelPerfect = this.ppCheckbox.checked;
+    this.ppSwitch = createToggleSwitch({
+      label: "Pixel-Perfect",
+      checked: this.pixelPerfect,
+      title: "Remove redundant L-shaped corners on 1px strokes",
+      onChange: (checked) => {
+        if (this.activeTool === "eraser") {
+          this.eraserPixelPerfect = checked;
+        } else {
+          this.pixelPerfect = checked;
+        }
+      },
     });
-    const ppText = document.createElement("span");
-    ppText.textContent = "Pixel-Perfect";
-    this.ppLabel.append(this.ppCheckbox, ppText);
 
-    this.buildUpLabel = document.createElement("label");
-    this.buildUpLabel.className = "pryma-option-check";
-    this.buildUpLabel.title = "Accumulate spray opacity while holding in one spot";
-    this.buildUpCheckbox = document.createElement("input");
-    this.buildUpCheckbox.type = "checkbox";
-    this.buildUpCheckbox.checked = this.airbrushBuildUp;
-    this.buildUpCheckbox.addEventListener("change", () => {
-      this.airbrushBuildUp = this.buildUpCheckbox.checked;
+    this.buildUpSwitch = createToggleSwitch({
+      label: "Airbrush",
+      checked: this.airbrushBuildUp,
+      title: "Accumulate spray opacity while holding in one spot",
+      onChange: (checked) => {
+        this.airbrushBuildUp = checked;
+      },
     });
-    const buildUpText = document.createElement("span");
-    buildUpText.textContent = "Airbrush";
-    this.buildUpLabel.append(this.buildUpCheckbox, buildUpText);
 
     this.selModeGroup = document.createElement("div");
     this.selModeGroup.className = "pryma-option-group";
@@ -419,16 +426,26 @@ export class ToolsModule implements PrymaModule {
       btn.addEventListener("click", () => {
         this.selectionMode = def.mode;
         this.syncSelectionModeButtons();
+        this.emitLassoState();
       });
       this.selModeButtons.set(def.mode, btn);
       this.selModeGroup.appendChild(btn);
     }
     this.syncSelectionModeButtons();
 
+    this.polyLassoSwitch = createToggleSwitch({
+      label: "Polygonal",
+      checked: this.polygonalLasso,
+      title: "Polygonal Lasso mode (or hold Cmd while using Lasso)",
+      onChange: (checked) => {
+        this.setPolygonalLasso(checked);
+      },
+    });
+
     this.moveStepGroup = document.createElement("label");
     this.moveStepGroup.className = "pryma-option-group";
     const stepLbl = document.createElement("span");
-    stepLbl.textContent = "Shift Step:";
+    stepLbl.textContent = "Shift Step (px):";
     this.moveStepInput = document.createElement("input");
     this.moveStepInput.type = "number";
     this.moveStepInput.min = "1";
@@ -445,18 +462,19 @@ export class ToolsModule implements PrymaModule {
       this.moveStepInput.value = String(clamped);
     });
     attachLabelScrub(stepLbl, this.moveStepInput, { dispatchChangeLive: true });
-    this.moveStepGroup.append(stepLbl, this.moveStepInput, document.createTextNode("px"));
+    this.moveStepGroup.append(stepLbl, this.moveStepInput);
 
     this.optionsWrap.append(
-      this.sizeGroup,
       this.shapeGroup,
       this.airShapeGroup,
       this.angleGroup,
-      this.softnessGroup,
+      this.sizeGroup,
       this.opacityGroup,
-      this.buildUpLabel,
-      this.ppLabel,
+      this.softnessGroup,
+      this.buildUpSwitch.row,
+      this.ppSwitch.row,
       this.selModeGroup,
+      this.polyLassoSwitch.row,
       this.moveStepGroup
     );
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
@@ -612,11 +630,62 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
+  private updateLassoToolbarIcon(): void {
+    const lassoBtn = this.buttonMap.get("lasso");
+    if (!lassoBtn) return;
+    const poly =
+      this.polygonalLasso ||
+      (this.activeTool === "lasso" && this.isStepSnapDown);
+    lassoBtn.innerHTML = poly
+      ? POLYGONAL_LASSO_ICON
+      : (TOOL_ICONS.lasso ?? "");
+  }
+
+  private setPolygonalLasso(checked: boolean): void {
+    this.polygonalLasso = checked;
+    this.polyLassoSwitch.setChecked(checked);
+    this.updateLassoToolbarIcon();
+    this.emitLassoState();
+  }
+
+  private emitLassoState(): void {
+    this.hub.events.emit("tool:lasso-state", {
+      polygonal: this.polygonalLasso,
+      mode: this.selectionMode,
+    });
+  }
+
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && this.brushContextMenu) {
         this.closeBrushContextMenu();
         return;
+      }
+
+      if (this.isPolygonalSelecting) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.cancelSelectionDrag();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          this.finishSelection();
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          if (this.lassoPoints.length > 1) {
+            this.lassoPoints.pop();
+            this.hub.events.emit("selection:preview", {
+              kind: "lasso",
+              points: [...this.lassoPoints, this.polyHoverPoint],
+            });
+          } else {
+            this.cancelSelectionDrag();
+          }
+          return;
+        }
       }
 
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
@@ -636,6 +705,7 @@ export class ToolsModule implements PrymaModule {
         if (!this.isStepSnapDown) {
           this.isStepSnapDown = true;
           this.updateShiftLinePreview();
+          this.updateLassoToolbarIcon();
         }
         return;
       }
@@ -736,6 +806,7 @@ export class ToolsModule implements PrymaModule {
       ) {
         this.isStepSnapDown = false;
         this.updateShiftLinePreview();
+        this.updateLassoToolbarIcon();
       }
     };
 
@@ -746,6 +817,7 @@ export class ToolsModule implements PrymaModule {
         this.isShiftDown = false;
         this.isStepSnapDown = false;
         this.updateShiftLinePreview();
+        this.updateLassoToolbarIcon();
       }
     };
 
@@ -808,6 +880,21 @@ export class ToolsModule implements PrymaModule {
       this.primaryTool = toolId;
     }
 
+    if (this.brushContextMenu && !temporary) {
+      const rect = this.brushContextMenu.getBoundingClientRect();
+      if (
+        toolId === "pencil" ||
+        toolId === "eraser" ||
+        toolId === "airbrush"
+      ) {
+        this.openBrushContextMenu(rect.left, rect.top);
+      } else if (toolId === "lasso") {
+        this.openLassoContextMenu(rect.left, rect.top);
+      } else {
+        this.closeBrushContextMenu();
+      }
+    }
+
     for (const [id, btn] of this.buttonMap) {
       btn.classList.toggle("is-active", id === this.primaryTool);
       btn.classList.toggle(
@@ -830,9 +917,16 @@ export class ToolsModule implements PrymaModule {
     this.softnessGroup.style.display = showAirbrush ? "flex" : "none";
     this.opacityGroup.style.display =
       showAnyBrush || optionsTool === "bucket" ? "flex" : "none";
-    this.buildUpLabel.style.display = showAirbrush ? "flex" : "none";
-    this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
+    this.buildUpSwitch.row.style.display = showAirbrush ? "flex" : "none";
+    this.ppSwitch.row.style.display = showSolidBrush ? "flex" : "none";
+    if (showSolidBrush) {
+      this.ppSwitch.setChecked(
+        optionsTool === "eraser" ? this.eraserPixelPerfect : this.pixelPerfect
+      );
+    }
     this.selModeGroup.style.display = showSel ? "flex" : "none";
+    this.polyLassoSwitch.row.style.display =
+      optionsTool === "lasso" ? "flex" : "none";
     this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
 
     if (showAnyBrush) {
@@ -953,6 +1047,24 @@ export class ToolsModule implements PrymaModule {
     }
 
     if (this.activeTool === "marquee" || this.activeTool === "lasso") {
+      if (this.activeTool === "lasso" && this.isPolygonalSelecting) {
+        if (e.button === 2) {
+          this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+          this.finishSelection();
+          return;
+        }
+        if (e.button === 0) {
+          this.addPolygonalPoint(e);
+        }
+        return;
+      }
+      if (this.activeTool === "lasso" && e.button === 2) {
+        const { width, height } = this.hub.doc.getState();
+        if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
+          this.openLassoContextMenu(e.clientX, e.clientY);
+        }
+        return;
+      }
       if (e.button !== 0) return;
       this.beginSelection(e, this.activeTool);
       return;
@@ -1039,7 +1151,9 @@ export class ToolsModule implements PrymaModule {
       return;
     }
     if (this.isSelecting) {
-      this.finishSelection();
+      if (!this.isPolygonalSelecting) {
+        this.finishSelection();
+      }
       return;
     }
     if (this.isMoving) {
@@ -1295,11 +1409,11 @@ export class ToolsModule implements PrymaModule {
     );
     const state = this.hub.doc.getState();
 
-    if (
-      this.activeTool === "pencil" &&
-      this.brushSize === 1 &&
-      this.pixelPerfect
-    ) {
+    const usePixelPerfect =
+      (this.activeTool === "pencil" && this.pixelPerfect) ||
+      (this.activeTool === "eraser" && this.eraserPixelPerfect);
+
+    if (usePixelPerfect && this.brushSize === 1) {
       for (let i = 1; i < segment.length; i++) {
         this.strokeRawPath.push(segment[i]);
       }
@@ -1602,6 +1716,79 @@ export class ToolsModule implements PrymaModule {
     return target.startBuffer[y * docWidth + x];
   }
 
+  private openLassoContextMenu(clientX: number, clientY: number): void {
+    this.closeBrushContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-brush-menu";
+    menu.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const title = document.createElement("div");
+    title.className = "pryma-ruler-popover-title";
+    title.textContent = "Lasso Settings";
+
+    const polySwitch = createToggleSwitch({
+      label: "Polygonal",
+      checked: this.polygonalLasso,
+      title: "Polygonal Lasso mode (or hold Cmd while using Lasso)",
+      onChange: (checked) => {
+        this.setPolygonalLasso(checked);
+      },
+    });
+
+    const modeRow = document.createElement("div");
+    modeRow.className = "pryma-brush-menu-row";
+    const modeLbl = document.createElement("span");
+    modeLbl.className = "pryma-ruler-popover-label";
+    modeLbl.textContent = "Mode";
+    const modeBtnsWrap = document.createElement("div");
+    modeBtnsWrap.className = "pryma-ruler-snap-row";
+
+    const modes: Array<{ mode: SelectionMode; label: string }> = [
+      { mode: "replace", label: "Replace" },
+      { mode: "add", label: "Add" },
+      { mode: "subtract", label: "Sub" },
+    ];
+    const modeBtns: Array<{ mode: SelectionMode; btn: HTMLButtonElement }> = [];
+    for (const def of modes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `pryma-btn-compact ${
+        this.selectionMode === def.mode ? "is-active" : ""
+      }`;
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => {
+        this.selectionMode = def.mode;
+        this.syncSelectionModeButtons();
+        this.emitLassoState();
+        for (const item of modeBtns) {
+          item.btn.classList.toggle("is-active", item.mode === def.mode);
+        }
+      });
+      modeBtns.push({ mode: def.mode, btn });
+      modeBtnsWrap.appendChild(btn);
+    }
+    modeRow.append(modeLbl, modeBtnsWrap);
+
+    menu.append(title, polySwitch.row, modeRow);
+    document.body.appendChild(menu);
+
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const top = Math.min(clientY, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+
+    const onOutside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.contains(e.target)) {
+        this.closeBrushContextMenu();
+      }
+    };
+    this.brushMenuOutsideHandler = onOutside;
+    window.addEventListener("pointerdown", onOutside, true);
+    this.brushContextMenu = menu;
+  }
+
   private openBrushContextMenu(clientX: number, clientY: number): void {
     this.closeBrushContextMenu();
 
@@ -1618,28 +1805,34 @@ export class ToolsModule implements PrymaModule {
         ? "Eraser Settings"
         : "Pencil Settings";
 
-    // Size row
-    const sizeRow = document.createElement("div");
-    sizeRow.className = "pryma-brush-menu-row";
-    const sizeLbl = document.createElement("span");
-    sizeLbl.className = "pryma-ruler-popover-label";
-    sizeLbl.textContent = "Size";
-    const sizeSlider = document.createElement("input");
-    sizeSlider.type = "range";
-    sizeSlider.min = "1";
-    sizeSlider.max = String(MAX_BRUSH_SIZE);
-    sizeSlider.value = String(this.brushSize);
-    attachLabelScrub(sizeLbl, sizeSlider);
-    sizeSlider.className = "pryma-opacity-slider";
-    const sizeVal = document.createElement("span");
-    sizeVal.className = "pryma-opacity-value";
-    sizeVal.textContent = `${this.brushSize}px`;
-    sizeSlider.addEventListener("input", () => {
-      const next = Number.parseInt(sizeSlider.value, 10) || 1;
-      this.setBrushSize(next);
-      sizeVal.textContent = `${this.brushSize}px`;
-    });
-    sizeRow.append(sizeLbl, sizeSlider, sizeVal);
+    const createNumberRow = (
+      labelText: string,
+      value: number,
+      min: number,
+      max: number,
+      fallback: number,
+      onChange: (val: number) => void
+    ) => {
+      const row = document.createElement("label");
+      row.className = "pryma-brush-menu-row";
+      const lbl = document.createElement("span");
+      lbl.className = "pryma-ruler-popover-label";
+      lbl.textContent = labelText;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = String(min);
+      input.max = String(max);
+      input.value = String(value);
+      input.className = "pryma-option-input";
+      attachLabelScrub(lbl, input, { dispatchChangeLive: true });
+      input.addEventListener("change", () => {
+        const parsed = Number.parseInt(input.value, 10);
+        const next = Number.isNaN(parsed) ? fallback : parsed;
+        onChange(next);
+      });
+      row.append(lbl, input);
+      return { row, input };
+    };
 
     // Shape row
     const shapeRow = document.createElement("div");
@@ -1650,8 +1843,17 @@ export class ToolsModule implements PrymaModule {
     const shapeBtnsWrap = document.createElement("div");
     shapeBtnsWrap.className = "pryma-ruler-snap-row";
 
-    const angleRow = document.createElement("div");
-    angleRow.className = "pryma-brush-menu-row";
+    const angleRowObj = createNumberRow(
+      "Angle (°):",
+      this.airbrushAngle,
+      0,
+      180,
+      0,
+      (next) => {
+        this.setAirbrushAngle(next);
+        angleRowObj.input.value = String(this.airbrushAngle);
+      }
+    );
 
     if (isAirbrush) {
       const defs: Array<{ shape: AirbrushShape; label: string }> = [
@@ -1673,7 +1875,7 @@ export class ToolsModule implements PrymaModule {
           for (const item of btns) {
             item.btn.classList.toggle("is-active", item.shape === def.shape);
           }
-          angleRow.style.display = def.shape === "circle" ? "none" : "flex";
+          angleRowObj.row.style.display = def.shape === "circle" ? "none" : "flex";
         });
         btns.push({ shape: def.shape, btn: b });
         shapeBtnsWrap.appendChild(b);
@@ -1708,88 +1910,83 @@ export class ToolsModule implements PrymaModule {
     }
     shapeRow.append(shapeLbl, shapeBtnsWrap);
 
-    // Opacity row
-    const activeOp = this.getActiveOpacity();
-    const opRow = document.createElement("div");
-    opRow.className = "pryma-brush-menu-row";
-    const opLbl = document.createElement("span");
-    opLbl.className = "pryma-ruler-popover-label";
-    opLbl.textContent = "Opacity";
-    const opSlider = document.createElement("input");
-    opSlider.type = "range";
-    opSlider.min = "1";
-    opSlider.max = "100";
-    opSlider.value = String(activeOp);
-    attachLabelScrub(opLbl, opSlider);
-    opSlider.className = "pryma-opacity-slider";
-    const opVal = document.createElement("span");
-    opVal.className = "pryma-opacity-value";
-    opVal.textContent = `${activeOp}%`;
-    opSlider.addEventListener("input", () => {
-      const next = Number.parseInt(opSlider.value, 10) || 100;
-      this.setBrushOpacity(next);
-      opVal.textContent = `${this.getActiveOpacity()}%`;
-    });
-    opRow.append(opLbl, opSlider, opVal);
+    const sizeRowObj = createNumberRow(
+      "Size (px):",
+      this.brushSize,
+      1,
+      MAX_BRUSH_SIZE,
+      1,
+      (next) => {
+        this.setBrushSize(next);
+        sizeRowObj.input.value = String(this.brushSize);
+      }
+    );
+
+    const opRowObj = createNumberRow(
+      "Opacity (%):",
+      this.getActiveOpacity(),
+      1,
+      100,
+      100,
+      (next) => {
+        this.setBrushOpacity(next);
+        opRowObj.input.value = String(this.getActiveOpacity());
+      }
+    );
 
     if (isAirbrush) {
-      const angleLbl = document.createElement("span");
-      angleLbl.className = "pryma-ruler-popover-label";
-      angleLbl.textContent = "Angle";
-      const angleSlider = document.createElement("input");
-      angleSlider.type = "range";
-      angleSlider.min = "0";
-      angleSlider.max = "180";
-      angleSlider.value = String(this.airbrushAngle);
-      attachLabelScrub(angleLbl, angleSlider);
-      angleSlider.className = "pryma-opacity-slider";
-      const angleVal = document.createElement("span");
-      angleVal.className = "pryma-opacity-value";
-      angleVal.textContent = `${this.airbrushAngle}°`;
-      angleSlider.addEventListener("input", () => {
-        const next = Number.parseInt(angleSlider.value, 10) || 0;
-        this.setAirbrushAngle(next);
-        angleVal.textContent = `${this.airbrushAngle}°`;
-      });
-      angleRow.append(angleLbl, angleSlider, angleVal);
-      angleRow.style.display = this.airbrushShape === "circle" ? "none" : "flex";
+      angleRowObj.row.style.display =
+        this.airbrushShape === "circle" ? "none" : "flex";
 
-      const softRow = document.createElement("div");
-      softRow.className = "pryma-brush-menu-row";
-      const softLbl = document.createElement("span");
-      softLbl.className = "pryma-ruler-popover-label";
-      softLbl.textContent = "Softness";
-      const softSlider = document.createElement("input");
-      softSlider.type = "range";
-      softSlider.min = "0";
-      softSlider.max = "100";
-      softSlider.value = String(this.airbrushSoftness);
-      attachLabelScrub(softLbl, softSlider);
-      softSlider.className = "pryma-opacity-slider";
-      const softVal = document.createElement("span");
-      softVal.className = "pryma-opacity-value";
-      softVal.textContent = `${this.airbrushSoftness}%`;
-      softSlider.addEventListener("input", () => {
-        const next = Number.parseInt(softSlider.value, 10) || 0;
-        this.setAirbrushSoftness(next);
-        softVal.textContent = `${this.airbrushSoftness}%`;
-      });
-      softRow.append(softLbl, softSlider, softVal);
+      const softRowObj = createNumberRow(
+        "Softness (%):",
+        this.airbrushSoftness,
+        0,
+        100,
+        80,
+        (next) => {
+          this.setAirbrushSoftness(next);
+          softRowObj.input.value = String(this.airbrushSoftness);
+        }
+      );
 
-      const buildLabel = document.createElement("label");
-      buildLabel.className = "pryma-option-check";
-      const buildCheck = document.createElement("input");
-      buildCheck.type = "checkbox";
-      buildCheck.checked = this.airbrushBuildUp;
-      buildCheck.addEventListener("change", () => {
-        this.airbrushBuildUp = buildCheck.checked;
-        this.buildUpCheckbox.checked = this.airbrushBuildUp;
+      const buildSwitch = createToggleSwitch({
+        label: "Airbrush",
+        checked: this.airbrushBuildUp,
+        title: "Accumulate spray opacity while holding in one spot",
+        onChange: (checked) => {
+          this.airbrushBuildUp = checked;
+          this.buildUpSwitch.setChecked(checked);
+        },
       });
-      buildLabel.append(buildCheck, document.createTextNode("Airbrush Build-up"));
 
-      menu.append(title, sizeRow, shapeRow, angleRow, softRow, opRow, buildLabel);
+      menu.append(
+        title,
+        shapeRow,
+        angleRowObj.row,
+        sizeRowObj.row,
+        opRowObj.row,
+        softRowObj.row,
+        buildSwitch.row
+      );
     } else {
-      menu.append(title, sizeRow, shapeRow, opRow);
+      const ppMenuSwitch = createToggleSwitch({
+        label: "Pixel-Perfect",
+        checked:
+          this.activeTool === "eraser"
+            ? this.eraserPixelPerfect
+            : this.pixelPerfect,
+        title: "Remove redundant L-shaped corners on 1px strokes",
+        onChange: (checked) => {
+          if (this.activeTool === "eraser") {
+            this.eraserPixelPerfect = checked;
+          } else {
+            this.pixelPerfect = checked;
+          }
+          this.ppSwitch.setChecked(checked);
+        },
+      });
+      menu.append(title, shapeRow, sizeRowObj.row, opRowObj.row, ppMenuSwitch.row);
     }
     document.body.appendChild(menu);
 
@@ -2054,17 +2251,52 @@ export class ToolsModule implements PrymaModule {
     this.selectEnd = { x: e.x, y: e.y };
 
     if (kind === "marquee") {
+      this.isPolygonalSelecting = false;
       this.hub.events.emit("selection:preview", {
         kind: "rect",
         rect: normalizeRect(e.x, e.y, e.x, e.y),
       });
     } else {
+      const poly = this.polygonalLasso || e.metaKey || e.ctrlKey;
+      this.isPolygonalSelecting = poly;
       this.lassoPoints = [{ x: e.x, y: e.y }];
+      this.polyHoverPoint = { x: e.x, y: e.y };
+      this.lastPolyClickTime = performance.now();
       this.hub.events.emit("selection:preview", {
         kind: "lasso",
-        points: this.lassoPoints,
+        points: poly ? [this.lassoPoints[0], this.polyHoverPoint] : this.lassoPoints,
       });
     }
+  }
+
+  private addPolygonalPoint(e: ViewportPointerPayload): void {
+    const now = performance.now();
+    const first = this.lassoPoints[0];
+    const last = this.lassoPoints[this.lassoPoints.length - 1];
+    const isCloseToFirst =
+      this.lassoPoints.length >= 3 &&
+      first !== undefined &&
+      Math.hypot(e.x - first.x, e.y - first.y) <= 2;
+    const isDoubleClick =
+      this.lassoPoints.length >= 3 &&
+      last !== undefined &&
+      now - this.lastPolyClickTime < 320 &&
+      Math.hypot(e.x - last.x, e.y - last.y) <= 1;
+
+    if (isCloseToFirst || isDoubleClick) {
+      this.finishSelection();
+      return;
+    }
+
+    this.lastPolyClickTime = now;
+    if (!last || last.x !== e.x || last.y !== e.y) {
+      this.lassoPoints.push({ x: e.x, y: e.y });
+    }
+    this.polyHoverPoint = { x: e.x, y: e.y };
+    this.hub.events.emit("selection:preview", {
+      kind: "lasso",
+      points: [...this.lassoPoints, this.polyHoverPoint],
+    });
   }
 
   private continueSelection(e: ViewportPointerPayload): void {
@@ -2073,6 +2305,12 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.emit("selection:preview", {
         kind: "rect",
         rect: normalizeRect(this.selectStart.x, this.selectStart.y, e.x, e.y),
+      });
+    } else if (this.isPolygonalSelecting) {
+      this.polyHoverPoint = { x: e.x, y: e.y };
+      this.hub.events.emit("selection:preview", {
+        kind: "lasso",
+        points: [...this.lassoPoints, this.polyHoverPoint],
       });
     } else {
       const last = this.lassoPoints[this.lassoPoints.length - 1];
@@ -2125,7 +2363,12 @@ export class ToolsModule implements PrymaModule {
       incomingMask,
       this.selectModeEffective
     );
-    const label = this.selectKind === "marquee" ? "Marquee Select" : "Lasso Select";
+    const label =
+      this.selectKind === "marquee"
+        ? "Marquee Select"
+        : this.isPolygonalSelecting
+          ? "Polygonal Lasso Select"
+          : "Lasso Select";
 
     this.cancelSelectionDrag();
     this.hub.history.execute(
@@ -2135,6 +2378,7 @@ export class ToolsModule implements PrymaModule {
 
   private cancelSelectionDrag(): void {
     this.isSelecting = false;
+    this.isPolygonalSelecting = false;
     this.lassoPoints = [];
     this.hub.events.emit("selection:preview", null);
   }

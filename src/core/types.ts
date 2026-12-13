@@ -393,6 +393,7 @@ export interface CoreEventMap {
   "tool:airbrush-params": AirbrushParams;
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
+  "tool:lasso-state": { polygonal: boolean; mode: "replace" | "add" | "subtract" };
   "history:changed": {
     index: number;
     length: number;

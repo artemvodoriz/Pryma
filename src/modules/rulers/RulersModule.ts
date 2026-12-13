@@ -1,12 +1,15 @@
-import { attachLabelScrub, GUIDE_COLORS } from "../../core";
-import type {
-  GuideLine,
-  GuideLineStyle,
-  PixelGridMode,
-  PrymaHub,
-  PrymaModule,
-  ToolId,
-  ViewportTransform,
+import {
+  attachLabelScrub,
+  createToggleSwitch,
+  GUIDE_COLORS,
+  type GuideLine,
+  type GuideLineStyle,
+  type PixelGridMode,
+  type PrymaHub,
+  type PrymaModule,
+  type ToggleSwitchHandle,
+  type ToolId,
+  type ViewportTransform,
 } from "../../core";
 
 const RULER_SIZE = 18;
@@ -125,8 +128,8 @@ export class RulersModule implements PrymaModule {
 
   private settingsBtn!: HTMLButtonElement;
   private popoverEl!: HTMLElement;
-  private showRulersCheck!: HTMLInputElement;
-  private toggleGuidesBtn!: HTMLButtonElement;
+  private showRulersSwitch!: ToggleSwitchHandle;
+  private showGuidesSwitch!: ToggleSwitchHandle;
   private snapInput!: HTMLInputElement;
   private readonly snapPresetBtns = new Map<number, HTMLButtonElement>();
   private readonly gridModeBtns = new Map<PixelGridMode, HTMLButtonElement>();
@@ -134,7 +137,6 @@ export class RulersModule implements PrymaModule {
   private guideColorSwatches: HTMLButtonElement[] = [];
   private readonly guideStyleBtns = new Map<GuideLineStyle, HTMLButtonElement>();
   private guideOpacityInput!: HTMLInputElement;
-  private guideOpacityValue!: HTMLElement;
   private clearGuidesBtn!: HTMLButtonElement;
   private popoverOpen = false;
 
@@ -237,21 +239,54 @@ export class RulersModule implements PrymaModule {
     title.className = "pryma-ruler-popover-title";
     title.textContent = "Rulers & Guides";
 
-    const visLabel = document.createElement("label");
-    visLabel.className = "pryma-option-check";
-    this.showRulersCheck = document.createElement("input");
-    this.showRulersCheck.type = "checkbox";
-    this.showRulersCheck.checked = this.visible;
-    this.showRulersCheck.addEventListener("change", () => {
-      this.setVisible(this.showRulersCheck.checked);
-    });
-    const visText = document.createElement("span");
-    visText.textContent = "Show Rulers (Ctrl/Cmd+R)";
-    visLabel.append(this.showRulersCheck, visText);
+    const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
+      const block = document.createElement("div");
+      block.className = "pryma-modal-field is-stacked";
+      const header = document.createElement("span");
+      header.textContent = heading;
+      block.append(header, ...children);
+      return block;
+    };
 
-    const snapHeader = document.createElement("div");
-    snapHeader.className = "pryma-ruler-popover-label";
-    snapHeader.textContent = "Shift Snap Step (px)";
+    // Rulers visibility block
+    this.showRulersSwitch = createToggleSwitch({
+      label: "Show Rulers (Ctrl/Cmd+R)",
+      checked: this.visible,
+      onChange: (checked) => this.setVisible(checked),
+    });
+    const rulersBlock = createBlock("Rulers", this.showRulersSwitch.row);
+
+    // Pixel Grid block
+    const gridRow = document.createElement("div");
+    gridRow.className = "pryma-ruler-snap-row";
+    const gridModes: Array<{ mode: PixelGridMode; label: string }> = [
+      { mode: "auto", label: "Auto (≥800%)" },
+      { mode: "on", label: "On" },
+      { mode: "off", label: "Off" },
+    ];
+    for (const def of gridModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.addEventListener("click", () => this.setGridMode(def.mode));
+      this.gridModeBtns.set(def.mode, btn);
+      gridRow.appendChild(btn);
+    }
+    this.syncGridButtons();
+    const gridBlock = createBlock("Pixel Grid", gridRow);
+
+    // Guides block (toggle + shift snap + color + style + opacity + clear)
+    this.showGuidesSwitch = createToggleSwitch({
+      label: "Show Guides (Ctrl/Cmd+H)",
+      checked: this.guidesVisible,
+      title: "Show / Hide Guides (Ctrl/Cmd+H)",
+      onChange: (checked) => this.setGuidesVisible(checked),
+    });
+
+    const snapSubLabel = document.createElement("div");
+    snapSubLabel.className = "pryma-ruler-popover-label";
+    snapSubLabel.textContent = "Shift Snap Step (px)";
 
     const snapRow = document.createElement("div");
     snapRow.className = "pryma-ruler-snap-row";
@@ -279,31 +314,11 @@ export class RulersModule implements PrymaModule {
       this.setSnapStep(Number.isNaN(parsed) ? 5 : parsed);
     });
     snapRow.appendChild(this.snapInput);
+    attachLabelScrub(snapSubLabel, this.snapInput, { dispatchChangeLive: true });
 
-    this.clearGuidesBtn = document.createElement("button");
-    this.clearGuidesBtn.type = "button";
-    this.clearGuidesBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
-    this.clearGuidesBtn.textContent = "Clear All Guides";
-    this.clearGuidesBtn.addEventListener("click", () => {
-      this.guides = [];
-      this.persistToDocument();
-      this.syncClearButton();
-      this.emitGuides();
-      this.scheduleRender();
-    });
-
-    this.toggleGuidesBtn = document.createElement("button");
-    this.toggleGuidesBtn.type = "button";
-    this.toggleGuidesBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
-    this.toggleGuidesBtn.title = "Show / Hide Guides (Ctrl/Cmd+H)";
-    this.toggleGuidesBtn.addEventListener("click", () => {
-      this.setGuidesVisible(!this.guidesVisible);
-    });
-
-    // Guide Color
-    const colorHeader = document.createElement("div");
-    colorHeader.className = "pryma-ruler-popover-label";
-    colorHeader.textContent = "Guide Color";
+    const colorSubLabel = document.createElement("div");
+    colorSubLabel.className = "pryma-ruler-popover-label";
+    colorSubLabel.textContent = "Color";
 
     const colorRow = document.createElement("div");
     colorRow.className = "pryma-ruler-color-grid";
@@ -320,13 +335,12 @@ export class RulersModule implements PrymaModule {
       colorRow.appendChild(swatch);
     }
 
-    // Guide Line Style
-    const styleHeader = document.createElement("div");
-    styleHeader.className = "pryma-ruler-popover-label";
-    styleHeader.textContent = "Guide Style";
+    const styleSubLabel = document.createElement("div");
+    styleSubLabel.className = "pryma-ruler-popover-label";
+    styleSubLabel.textContent = "Style";
 
     const styleRow = document.createElement("div");
-    styleRow.className = "pryma-ruler-snap-row";
+    styleRow.className = "pryma-ruler-style-grid";
     const styles: Array<{ style: GuideLineStyle; label: string }> = [
       { style: "solid", label: "Line" },
       { style: "dotted", label: "Dotted" },
@@ -342,71 +356,58 @@ export class RulersModule implements PrymaModule {
       styleRow.appendChild(btn);
     }
 
-    // Guide Opacity
-    const opacityRow = document.createElement("div");
-    opacityRow.className = "pryma-ruler-opacity-row";
+    const opacityRow = document.createElement("label");
+    opacityRow.className = "pryma-option-group";
 
     const opLabel = document.createElement("span");
-    opLabel.className = "pryma-ruler-popover-label";
-    opLabel.textContent = "Opacity";
+    opLabel.textContent = "Opacity (%):";
 
     this.guideOpacityInput = document.createElement("input");
-    this.guideOpacityInput.type = "range";
+    this.guideOpacityInput.type = "number";
     this.guideOpacityInput.min = "10";
     this.guideOpacityInput.max = "100";
     this.guideOpacityInput.value = String(this.guideOpacity);
-    this.guideOpacityInput.className = "pryma-opacity-slider";
-    attachLabelScrub(opLabel, this.guideOpacityInput);
+    this.guideOpacityInput.className = "pryma-option-input";
+    this.guideOpacityInput.title = "Guide opacity (10–100%)";
+    attachLabelScrub(opLabel, this.guideOpacityInput, { dispatchChangeLive: true });
 
-    this.guideOpacityValue = document.createElement("span");
-    this.guideOpacityValue.className = "pryma-opacity-value";
-    this.guideOpacityValue.textContent = `${this.guideOpacity}%`;
-
-    this.guideOpacityInput.addEventListener("input", () => {
+    this.guideOpacityInput.addEventListener("change", () => {
       const val = Number.parseInt(this.guideOpacityInput.value, 10);
       this.setGuideOpacity(Number.isNaN(val) ? 85 : val);
     });
 
-    opacityRow.append(opLabel, this.guideOpacityInput, this.guideOpacityValue);
+    opacityRow.append(opLabel, this.guideOpacityInput);
 
-    // Pixel Grid mode
-    const gridHeader = document.createElement("div");
-    gridHeader.className = "pryma-ruler-popover-label";
-    gridHeader.textContent = "Pixel Grid";
+    this.clearGuidesBtn = document.createElement("button");
+    this.clearGuidesBtn.type = "button";
+    this.clearGuidesBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
+    this.clearGuidesBtn.textContent = "Clear All Guides";
+    this.clearGuidesBtn.addEventListener("click", () => {
+      this.guides = [];
+      this.persistToDocument();
+      this.syncClearButton();
+      this.emitGuides();
+      this.scheduleRender();
+    });
 
-    const gridRow = document.createElement("div");
-    gridRow.className = "pryma-ruler-snap-row";
-    const gridModes: Array<{ mode: PixelGridMode; label: string }> = [
-      { mode: "auto", label: "Auto (≥800%)" },
-      { mode: "on", label: "On" },
-      { mode: "off", label: "Off" },
-    ];
-    for (const def of gridModes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-btn-compact";
-      btn.textContent = def.label;
-      btn.addEventListener("click", () => this.setGridMode(def.mode));
-      this.gridModeBtns.set(def.mode, btn);
-      gridRow.appendChild(btn);
-    }
-    this.syncGridButtons();
-
-    this.popoverEl.append(
-      title,
-      visLabel,
-      gridHeader,
-      gridRow,
-      snapHeader,
+    const guidesBlock = createBlock(
+      "Guides",
+      this.showGuidesSwitch.row,
+      snapSubLabel,
       snapRow,
-      colorHeader,
+      colorSubLabel,
       colorRow,
-      styleHeader,
+      styleSubLabel,
       styleRow,
       opacityRow,
-      this.toggleGuidesBtn,
       this.clearGuidesBtn
     );
+
+    const form = document.createElement("div");
+    form.className = "pryma-modal-form";
+    form.append(rulersBlock, gridBlock, guidesBlock);
+
+    this.popoverEl.append(title, form);
 
     this.hub.ui.viewport.append(this.settingsBtn, this.popoverEl);
     this.syncSnapButtons();
@@ -468,7 +469,6 @@ export class RulersModule implements PrymaModule {
     const clamped = Math.max(10, Math.min(100, Math.round(next)));
     this.guideOpacity = clamped;
     this.guideOpacityInput.value = String(clamped);
-    this.guideOpacityValue.textContent = `${clamped}%`;
     this.persistToDocument();
     this.emitGuides();
   }
@@ -491,7 +491,6 @@ export class RulersModule implements PrymaModule {
     this.guideStyle = rulers.guideStyle;
     this.guideOpacity = rulers.guideOpacity;
     this.guideOpacityInput.value = String(rulers.guideOpacity);
-    this.guideOpacityValue.textContent = `${rulers.guideOpacity}%`;
     this.guides = rulers.guides.map((g) => ({ ...g }));
     this.syncGridButtons();
     this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
@@ -614,10 +613,14 @@ export class RulersModule implements PrymaModule {
       }
     };
 
+    const isViewportCanvasTarget = (target: EventTarget | null): boolean =>
+      target instanceof HTMLCanvasElement &&
+      target.parentElement === this.hub.ui.viewport &&
+      !target.classList.contains("pryma-ruler");
+
     const onViewportCaptureDown = (e: PointerEvent) => {
       if (!this.guidesVisible || e.button !== 0 || this.activeTool !== "move") return;
-      const target = e.target;
-      if (target === this.topCanvas || target === this.leftCanvas) return;
+      if (!isViewportCanvasTarget(e.target)) return;
 
       const hit = this.findAnyGuideAtScreen(e.clientX, e.clientY);
       if (!hit) return;
@@ -629,6 +632,7 @@ export class RulersModule implements PrymaModule {
 
     const onViewportCaptureContext = (e: MouseEvent) => {
       if (!this.guidesVisible) return;
+      if (!isViewportCanvasTarget(e.target)) return;
       const hit = this.findAnyGuideAtScreen(e.clientX, e.clientY);
       if (!hit) return;
 
@@ -1095,15 +1099,15 @@ export class RulersModule implements PrymaModule {
       renderAnglePicker();
     });
 
-    // Line style
+    // Style
     const styleLabel = document.createElement("div");
     styleLabel.className = "pryma-ruler-popover-label";
-    styleLabel.textContent = "Line Style";
+    styleLabel.textContent = "Style";
 
     const styleRow = document.createElement("div");
-    styleRow.className = "pryma-ruler-snap-row";
+    styleRow.className = "pryma-guide-style-grid";
     const styleOpts: Array<{ value: GuideLineStyle | undefined; label: string }> = [
-      { value: undefined, label: "Auto" },
+      { value: undefined, label: "Default" },
       { value: "solid", label: "Line" },
       { value: "dotted", label: "Dotted" },
       { value: "dashed", label: "Dashed" },
@@ -1130,10 +1134,10 @@ export class RulersModule implements PrymaModule {
       styleRow.appendChild(btn);
     }
 
-    // Line color
+    // Color
     const colorLabel = document.createElement("div");
     colorLabel.className = "pryma-ruler-popover-label";
-    colorLabel.textContent = "Line Color";
+    colorLabel.textContent = "Color";
 
     const colorRow = document.createElement("div");
     colorRow.className = "pryma-ruler-color-grid";
@@ -1159,8 +1163,8 @@ export class RulersModule implements PrymaModule {
     autoColorBtn.type = "button";
     autoColorBtn.className = "pryma-btn-compact";
     autoColorBtn.style.gridColumn = "1 / -1";
-    autoColorBtn.style.justifySelf = "start";
-    autoColorBtn.textContent = "Auto";
+    autoColorBtn.style.width = "100%";
+    autoColorBtn.textContent = "Default Color";
     autoColorBtn.title = "Inherit ruler default color";
     autoColorBtn.addEventListener("click", () => {
       delete guide.color;
@@ -1266,7 +1270,7 @@ export class RulersModule implements PrymaModule {
     this.cornerEl.style.display = this.visible ? "flex" : "none";
     this.topCanvas.style.display = display;
     this.leftCanvas.style.display = display;
-    this.showRulersCheck.checked = this.visible;
+    this.showRulersSwitch.setChecked(this.visible);
     this.hub.ui.viewport.classList.toggle("pryma-has-rulers", this.visible);
 
     const offset = this.visible ? RULER_SIZE + 8 : 8;
@@ -1280,10 +1284,7 @@ export class RulersModule implements PrymaModule {
   }
 
   private syncGuidesButton(): void {
-    this.toggleGuidesBtn.textContent = this.guidesVisible
-      ? "Hide Guides (Ctrl/Cmd+H)"
-      : "Show Guides (Ctrl/Cmd+H)";
-    this.toggleGuidesBtn.classList.toggle("is-active", !this.guidesVisible);
+    this.showGuidesSwitch.setChecked(this.guidesVisible);
   }
 
   private syncClearButton(): void {

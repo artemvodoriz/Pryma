@@ -194,3 +194,57 @@ export function attachLabelScrub(
     window.addEventListener("pointercancel", onUp);
   });
 }
+
+export interface ToggleSwitchHandle {
+  row: HTMLElement;
+  setChecked(checked: boolean): void;
+}
+
+/**
+ * Shared labeled toggle switch row using a standard pill switch control.
+ */
+export function createToggleSwitch(options: {
+  label: string;
+  checked: boolean;
+  title?: string;
+  onChange: (checked: boolean) => void;
+}): ToggleSwitchHandle {
+  let isChecked = options.checked;
+  const row = document.createElement("label");
+  row.className = "pryma-switch-row";
+  if (options.title) row.title = options.title;
+
+  const text = document.createElement("span");
+  text.className = "pryma-switch-label";
+  text.textContent = options.label;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.setAttribute("role", "switch");
+  btn.className = "pryma-switch";
+  const thumb = document.createElement("span");
+  thumb.className = "pryma-switch-thumb";
+  btn.appendChild(thumb);
+
+  const sync = () => {
+    btn.setAttribute("aria-checked", String(isChecked));
+    btn.classList.toggle("is-on", isChecked);
+  };
+  sync();
+
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    isChecked = !isChecked;
+    sync();
+    options.onChange(isChecked);
+  });
+
+  row.append(text, btn);
+  return {
+    row,
+    setChecked(checked: boolean) {
+      isChecked = checked;
+      sync();
+    },
+  };
+}

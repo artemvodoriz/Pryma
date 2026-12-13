@@ -25,6 +25,9 @@ export class PrymaHub {
   /** Whether drawing tools are allowed to paint into off-canvas overscan. */
   drawOffCanvas = false;
 
+  /** Timestamp until which the pasteboard context menu should be suppressed. */
+  suppressPasteboardMenuUntil = 0;
+
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
 

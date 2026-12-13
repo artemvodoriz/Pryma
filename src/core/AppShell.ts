@@ -62,7 +62,10 @@ export class AppShell {
     this.toolOptions = document.createElement("div");
     this.toolOptions.className = "pryma-tool-options-pill";
     this.toolOptions.addEventListener("pointerdown", (e) => e.stopPropagation());
-    this.toolOptions.addEventListener("contextmenu", (e) => e.stopPropagation());
+    this.toolOptions.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
 
     this.tabsBar = document.createElement("nav");
     this.tabsBar.className = "pryma-tabs-bar";
@@ -73,7 +76,10 @@ export class AppShell {
     const toolsDock = document.createElement("div");
     toolsDock.className = "pryma-tools-dock";
     toolsDock.addEventListener("pointerdown", (e) => e.stopPropagation());
-    toolsDock.addEventListener("contextmenu", (e) => e.stopPropagation());
+    toolsDock.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
 
     const topRightFloating = document.createElement("div");
     topRightFloating.className = "pryma-floating-top-right";

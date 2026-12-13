@@ -45,7 +45,8 @@ const STORAGE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 
 const DEFAULT_HEIGHT = 220;
 const MIN_HEIGHT = 120;
-const MAX_HEIGHT = 460;
+const FALLBACK_MAX_HEIGHT = 800;
+const TOOLBAR_CLEARANCE_PX = 10;
 const DEFAULT_TRACKS_WIDTH = 190;
 const MIN_TRACKS_WIDTH = 130;
 const MAX_TRACKS_WIDTH = 360;
@@ -178,7 +179,7 @@ export class TimelineModule implements PrymaModule {
   private loadLayoutPrefs(): void {
     try {
       const savedH = Number(localStorage.getItem(STORAGE_HEIGHT_KEY));
-      if (Number.isFinite(savedH) && savedH >= MIN_HEIGHT && savedH <= MAX_HEIGHT) {
+      if (Number.isFinite(savedH) && savedH >= MIN_HEIGHT && savedH <= 4000) {
         this.dockHeight = Math.round(savedH);
       }
       const savedW = Number(localStorage.getItem(STORAGE_TRACKS_WIDTH_KEY));
@@ -446,9 +447,10 @@ export class TimelineModule implements PrymaModule {
       const startH = this.dockHeight;
 
       const onMove = (ev: PointerEvent) => {
+        const maxH = this.getMaxDockHeight();
         const nextH = Math.max(
           MIN_HEIGHT,
-          Math.min(MAX_HEIGHT, Math.round(startH - (ev.clientY - startY)))
+          Math.min(maxH, Math.round(startH - (ev.clientY - startY)))
         );
         this.dockHeight = nextH;
         this.syncDockLayout();
@@ -1513,12 +1515,30 @@ export class TimelineModule implements PrymaModule {
     }
   }
 
+  private getMaxDockHeight(): number {
+    const dockRect = this.hub.ui.timeline.getBoundingClientRect();
+    const toolsDock = this.hub.ui.viewport.querySelector(".pryma-tools-dock");
+    if (toolsDock instanceof HTMLElement && dockRect.bottom > 0) {
+      const toolsRect = toolsDock.getBoundingClientRect();
+      if (toolsRect.height > 0) {
+        return Math.max(
+          MIN_HEIGHT,
+          Math.floor(dockRect.bottom - toolsRect.bottom - TOOLBAR_CLEARANCE_PX)
+        );
+      }
+    }
+    return FALLBACK_MAX_HEIGHT;
+  }
+
   private syncDockLayout(): void {
     this.rootEl.classList.toggle("is-collapsed", this.collapsed);
     this.rootEl.style.display = this.collapsed ? "none" : "flex";
     this.resizerEl.style.display = this.collapsed ? "none" : "block";
     this.workspaceEl.style.display = this.collapsed ? "none" : "flex";
-    this.rootEl.style.height = this.collapsed ? "0px" : `${this.dockHeight}px`;
+    const clampedH = this.collapsed
+      ? 0
+      : Math.max(MIN_HEIGHT, Math.min(this.dockHeight, this.getMaxDockHeight()));
+    this.rootEl.style.height = `${clampedH}px`;
     this.fabBtn.style.display = this.collapsed ? "flex" : "none";
     this.toggleIconEl.innerHTML = this.collapsed ? CHEVRON_UP_SVG : CHEVRON_DOWN_SVG;
   }

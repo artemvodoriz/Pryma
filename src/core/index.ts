@@ -11,7 +11,9 @@ export {
 export {
   attachLabelScrub,
   createAnchorPicker,
+  createToggleSwitch,
   type AnchorPickerHandle,
+  type ToggleSwitchHandle,
 } from "./uiWidgets";
 export {
   createDefaultEaseSide,

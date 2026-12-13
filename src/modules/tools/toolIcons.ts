@@ -4,6 +4,10 @@ function tablerIcon(paths: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 }
 
+export const POLYGONAL_LASSO_ICON = tablerIcon(
+  '<path d="M4.5 14l-1.5 -6l8 -5l9 4l-2 8l-9 2l-2.5 -1.5" /><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M5 17c0 1.42 .316 2.805 1 4" />'
+);
+
 /**
  * Official Tabler Icons (https://tablericons.com/) outline SVG icons for tools.
  */

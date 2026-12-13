@@ -40,11 +40,31 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
 const AUTO_GRID_THRESHOLD = 8;
 
-function buildToolCursor(paths: string): string {
+function buildToolCursor(paths: string, badge?: "add" | "subtract"): string {
   const crosshair = '<path d="M1 20h6M4 17v6"/>';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}</g><g transform="translate(8, 2) scale(0.625)"><g stroke="#000" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
+  const badgePath =
+    badge === "add"
+      ? '<path d="M16 19h6M19 16v6"/>'
+      : badge === "subtract"
+        ? '<path d="M16 19h6"/>'
+        : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}${badgePath}</g><g transform="translate(8, 2) scale(0.625)"><g stroke="#000" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 20, crosshair`;
 }
+
+const FREE_LASSO_PATHS =
+  '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
+const POLY_LASSO_PATHS =
+  '<path d="M4.5 14l-1.5 -6l8 -5l9 4l-2 8l-9 2l-2.5 -1.5"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
+
+const LASSO_CURSORS: Record<string, string> = {
+  "free-replace": buildToolCursor(FREE_LASSO_PATHS),
+  "free-add": buildToolCursor(FREE_LASSO_PATHS, "add"),
+  "free-subtract": buildToolCursor(FREE_LASSO_PATHS, "subtract"),
+  "poly-replace": buildToolCursor(POLY_LASSO_PATHS),
+  "poly-add": buildToolCursor(POLY_LASSO_PATHS, "add"),
+  "poly-subtract": buildToolCursor(POLY_LASSO_PATHS, "subtract"),
+};
 
 const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   pencil: buildToolCursor(
@@ -123,6 +143,11 @@ export class ViewportModule implements PrymaModule {
   private readonly airbrushPreviewCtx = this.airbrushPreviewCanvas.getContext("2d")!;
   private isPanning = false;
   private isSpaceDown = false;
+  private isShiftDown = false;
+  private isAltDown = false;
+  private isCmdDown = false;
+  private lassoPolygonal = false;
+  private lassoMode: "replace" | "add" | "subtract" = "replace";
   private spacePressTime = 0;
   private spaceUsedPan = false;
   private panStartX = 0;
@@ -455,6 +480,11 @@ export class ViewportModule implements PrymaModule {
         this.airbrushParams = params;
         this.scheduleRender();
       }),
+      this.hub.events.on("tool:lasso-state", ({ polygonal, mode }) => {
+        this.lassoPolygonal = polygonal;
+        this.lassoMode = mode;
+        this.updateCursorStyle();
+      }),
       this.hub.events.on("tool:brush-resize-preview", (preview) => {
         this.resizePreview = preview;
         this.scheduleRender();
@@ -627,6 +657,7 @@ export class ViewportModule implements PrymaModule {
 
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
+      if (performance.now() < this.hub.suppressPasteboardMenuUntil) return;
       if (!this.hub.doc.hasActiveDocument()) return;
       const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
       const { width: docW, height: docH } = this.hub.doc.getState();
@@ -676,8 +707,46 @@ export class ViewportModule implements PrymaModule {
       }
     };
 
+    const onModKeyDown = (e: KeyboardEvent) => {
+      let changed = false;
+      if (e.key === "Shift" && !this.isShiftDown) {
+        this.isShiftDown = true;
+        changed = true;
+      } else if (e.key === "Alt" && !this.isAltDown) {
+        this.isAltDown = true;
+        changed = true;
+      } else if ((e.key === "Meta" || e.key === "Control") && !this.isCmdDown) {
+        this.isCmdDown = true;
+        changed = true;
+      }
+      if (changed && this.activeTool === "lasso") {
+        this.updateCursorStyle();
+      }
+    };
+
+    const onModKeyUp = (e: KeyboardEvent) => {
+      let changed = false;
+      if (e.key === "Shift" && this.isShiftDown) {
+        this.isShiftDown = false;
+        changed = true;
+      } else if (e.key === "Alt" && this.isAltDown) {
+        this.isAltDown = false;
+        changed = true;
+      } else if ((e.key === "Meta" || e.key === "Control") && this.isCmdDown) {
+        this.isCmdDown = false;
+        changed = true;
+      }
+      if (changed && this.activeTool === "lasso") {
+        this.updateCursorStyle();
+      }
+    };
+
     const onWindowBlur = () => {
-      if (this.isSpaceDown) {
+      const hadMods = this.isShiftDown || this.isAltDown || this.isCmdDown;
+      this.isShiftDown = false;
+      this.isAltDown = false;
+      this.isCmdDown = false;
+      if (this.isSpaceDown || (hadMods && this.activeTool === "lasso")) {
         this.isSpaceDown = false;
         this.updateCursorStyle();
         this.scheduleRender();
@@ -686,6 +755,8 @@ export class ViewportModule implements PrymaModule {
 
     window.addEventListener("keydown", onSpaceKeyDown);
     window.addEventListener("keyup", onSpaceKeyUp);
+    window.addEventListener("keydown", onModKeyDown);
+    window.addEventListener("keyup", onModKeyUp);
     window.addEventListener("blur", onWindowBlur);
 
     this.canvas.addEventListener("pointerdown", onPointerDown);
@@ -698,6 +769,8 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.push(() => {
       window.removeEventListener("keydown", onSpaceKeyDown);
       window.removeEventListener("keyup", onSpaceKeyUp);
+      window.removeEventListener("keydown", onModKeyDown);
+      window.removeEventListener("keyup", onModKeyUp);
       window.removeEventListener("blur", onWindowBlur);
       this.canvas.removeEventListener("pointerdown", onPointerDown);
       this.canvas.removeEventListener("pointermove", onPointerMove);
@@ -786,6 +859,15 @@ export class ViewportModule implements PrymaModule {
       this.canvas.style.cursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
       this.canvas.style.cursor = "not-allowed";
+    } else if (this.activeTool === "lasso") {
+      const poly = this.lassoPolygonal || this.isCmdDown;
+      const effectiveMode = this.isShiftDown
+        ? "add"
+        : this.isAltDown
+          ? "subtract"
+          : this.lassoMode;
+      const key = `${poly ? "poly" : "free"}-${effectiveMode}`;
+      this.canvas.style.cursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
     } else {
       this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? "crosshair";
     }
