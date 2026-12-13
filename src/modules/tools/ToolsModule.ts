@@ -106,6 +106,9 @@ export class ToolsModule implements PrymaModule {
   private ppCheckbox!: HTMLInputElement;
   private selModeGroup!: HTMLElement;
   private readonly selModeButtons = new Map<SelectionMode, HTMLButtonElement>();
+  private moveShiftStep = 10;
+  private moveStepGroup!: HTMLElement;
+  private moveStepInput!: HTMLInputElement;
   private brushContextMenu: HTMLElement | null = null;
   private brushMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
 
@@ -404,6 +407,26 @@ export class ToolsModule implements PrymaModule {
     }
     this.syncSelectionModeButtons();
 
+    this.moveStepGroup = document.createElement("label");
+    this.moveStepGroup.className = "pryma-option-group";
+    this.moveStepGroup.textContent = "Shift Step:";
+    this.moveStepInput = document.createElement("input");
+    this.moveStepInput.type = "number";
+    this.moveStepInput.min = "1";
+    this.moveStepInput.max = "512";
+    this.moveStepInput.value = String(this.moveShiftStep);
+    this.moveStepInput.className = "pryma-option-input";
+    this.moveStepInput.title = "Step in pixels when moving with Shift + Arrow keys";
+    this.moveStepInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.moveStepInput.value, 10);
+      const clamped = Number.isNaN(parsed)
+        ? 10
+        : Math.max(1, Math.min(512, Math.round(parsed)));
+      this.moveShiftStep = clamped;
+      this.moveStepInput.value = String(clamped);
+    });
+    this.moveStepGroup.append(this.moveStepInput, document.createTextNode("px"));
+
     this.optionsWrap.append(
       this.sizeGroup,
       this.shapeGroup,
@@ -413,7 +436,8 @@ export class ToolsModule implements PrymaModule {
       this.opacityGroup,
       this.buildUpLabel,
       this.ppLabel,
-      this.selModeGroup
+      this.selModeGroup,
+      this.moveStepGroup
     );
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
   }
@@ -627,6 +651,26 @@ export class ToolsModule implements PrymaModule {
           return;
         }
 
+        if (
+          (e.code === "ArrowLeft" ||
+            e.code === "ArrowRight" ||
+            e.code === "ArrowUp" ||
+            e.code === "ArrowDown") &&
+          !isInputFocused &&
+          !this.isTransforming &&
+          this.hub.doc.hasActiveDocument() &&
+          this.activeTool === "move"
+        ) {
+          e.preventDefault();
+          const step = e.shiftKey ? this.moveShiftStep : 1;
+          const dx =
+            e.code === "ArrowLeft" ? -step : e.code === "ArrowRight" ? step : 0;
+          const dy =
+            e.code === "ArrowUp" ? -step : e.code === "ArrowDown" ? step : 0;
+          this.nudgeMove(dx, dy);
+          return;
+        }
+
         if (e.code === "KeyZ" && !isInputFocused) {
           this.isZoomKeyDown = true;
         }
@@ -761,6 +805,7 @@ export class ToolsModule implements PrymaModule {
     this.buildUpLabel.style.display = showAirbrush ? "flex" : "none";
     this.ppLabel.style.display = optionsTool === "pencil" ? "flex" : "none";
     this.selModeGroup.style.display = showSel ? "flex" : "none";
+    this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
 
     if (showAnyBrush) {
       this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
@@ -1848,6 +1893,26 @@ export class ToolsModule implements PrymaModule {
     this.isSelecting = false;
     this.lassoPoints = [];
     this.hub.events.emit("selection:preview", null);
+  }
+
+  private nudgeMove(dx: number, dy: number): void {
+    if (this.isMoving || (dx === 0 && dy === 0)) return;
+    const basePayload: ViewportPointerPayload = {
+      x: 0,
+      y: 0,
+      clientX: 0,
+      clientY: 0,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+    };
+    this.beginMove(basePayload);
+    if (!this.isMoving) return;
+    this.continueMove({ ...basePayload, x: dx, y: dy });
+    this.finishMove();
   }
 
   private beginMove(e: ViewportPointerPayload): void {

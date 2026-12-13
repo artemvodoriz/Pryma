@@ -1,4 +1,8 @@
-import { compositeNodeTree, type DocumentNode } from "../../core";
+import {
+  compositeNodeTree,
+  type DocumentNode,
+  type TimelineNodeOverride,
+} from "../../core";
 
 /**
  * Software compositor for nested LayerNode / FolderNode trees.
@@ -13,9 +17,10 @@ export class DocumentCompositor {
     nodes: DocumentNode[],
     width: number,
     height: number,
-    outBuffer: Uint32Array
+    outBuffer: Uint32Array,
+    overrides?: Map<string, TimelineNodeOverride>
   ): void {
     outBuffer.fill(0);
-    compositeNodeTree(nodes, outBuffer, width, height, 1);
+    compositeNodeTree(nodes, outBuffer, width, height, 1, overrides);
   }
 }

@@ -7,6 +7,8 @@ import type {
   LayerNode,
   MaskMode,
   RulerSettings,
+  TimelineData,
+  TimelineLayerRole,
   ViewportCamera,
 } from "../../core";
 
@@ -19,6 +21,8 @@ interface SerializedLayer {
   blendMode?: BlendMode;
   maskMode?: MaskMode;
   color?: string | null;
+  isAnimated?: boolean;
+  timelineRole?: TimelineLayerRole;
   parentId: string | null;
   pixelsBase64: string;
 }
@@ -32,6 +36,8 @@ interface SerializedFolder {
   blendMode?: BlendMode;
   maskMode?: MaskMode;
   color?: string | null;
+  isAnimated?: boolean;
+  timelineRole?: TimelineLayerRole;
   parentId: string | null;
   expanded: boolean;
   children: SerializedNode[];
@@ -52,6 +58,7 @@ interface PrymaManifestV1 {
   tabColor?: string | null;
   camera?: ViewportCamera | null;
   rulers?: RulerSettings;
+  timeline?: TimelineData;
 }
 
 export async function serializePrymaDocument(
@@ -79,6 +86,7 @@ export async function serializePrymaDocument(
       guideOpacity: state.rulers.guideOpacity,
       guides: state.rulers.guides.map((g) => ({ ...g })),
     },
+    timeline: state.timeline,
   };
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
@@ -112,6 +120,26 @@ export async function deserializePrymaDocument(
     tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
     camera: normalizeCamera(parsed.camera),
     rulers: normalizeRulerSettings(parsed.rulers),
+    timeline: normalizeTimelineData(parsed.timeline),
+  };
+}
+
+function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
+  return {
+    version: 1,
+    fps:
+      typeof raw?.fps === "number" && raw.fps >= 1
+        ? Math.min(120, Math.round(raw.fps))
+        : 12,
+    currentFrame:
+      typeof raw?.currentFrame === "number" && raw.currentFrame >= 0
+        ? Math.round(raw.currentFrame)
+        : 0,
+    totalFrames:
+      typeof raw?.totalFrames === "number" && raw.totalFrames >= 1
+        ? Math.max(24, Math.round(raw.totalFrames))
+        : 24,
+    tracks: Array.isArray(raw?.tracks) ? raw.tracks : [],
   };
 }
 
@@ -206,6 +234,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
       blendMode: node.blendMode,
       maskMode: node.maskMode,
       color: node.color ?? null,
+      isAnimated: node.isAnimated ?? false,
+      timelineRole: node.timelineRole ?? "cel",
       parentId: node.parentId,
       pixelsBase64: uint32ToBase64(node.pixels),
     };
@@ -219,6 +249,7 @@ function serializeNode(node: DocumentNode): SerializedNode {
     blendMode: node.blendMode,
     maskMode: node.maskMode,
     color: node.color ?? null,
+    isAnimated: node.isAnimated ?? false,
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map(serializeNode),
@@ -230,6 +261,11 @@ function deserializeNode(
   expectedPixelLen: number
 ): DocumentNode {
   const color = typeof node.color === "string" ? node.color : null;
+  const isAnimated = Boolean(node.isAnimated);
+  const timelineRole: TimelineLayerRole =
+    node.timelineRole === "track" || node.timelineRole === "ignore"
+      ? node.timelineRole
+      : "cel";
   if (node.kind === "layer") {
     const pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
     const layer: LayerNode = {
@@ -241,6 +277,8 @@ function deserializeNode(
       blendMode: node.blendMode ?? "normal",
       maskMode: node.maskMode ?? "normal",
       color,
+      isAnimated,
+      timelineRole,
       parentId: node.parentId,
       pixels,
     };
@@ -256,6 +294,7 @@ function deserializeNode(
     blendMode: node.blendMode ?? "pass-through",
     maskMode: node.maskMode ?? "normal",
     color,
+    isAnimated,
     parentId: node.parentId,
     expanded: node.expanded,
     children: node.children.map((c) => deserializeNode(c, expectedPixelLen)),

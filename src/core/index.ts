@@ -1,5 +1,14 @@
 export { AppShell } from "./AppShell";
 export {
+  createDefaultEaseSide,
+  evaluateOpacityAtFrame,
+  evaluateTimelineOverrides,
+  evaluateTransformAtFrame,
+  findTrackAtNode,
+  sampleCubicBezierEase,
+  type TimelineNodeOverride,
+} from "./timelineEval";
+export {
   BLEND_MODE_LABELS,
   blendBufferOnto,
   blendPackedPixel,
@@ -53,6 +62,15 @@ export {
   type Rect,
   type RulerSettings,
   type SelectionPreview,
+  type TimelineCel,
+  type TimelineData,
+  type TimelineEaseSide,
+  type TimelineEaseType,
+  type TimelineLayerRole,
+  type TimelineOpacityKey,
+  type TimelineTrack,
+  type TimelineTrackMode,
+  type TimelineTransformKey,
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,

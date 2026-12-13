@@ -5,6 +5,7 @@ import type {
   DocumentStore,
   FolderNode,
   MaskMode,
+  TimelineLayerRole,
 } from "../../core";
 
 export function createAddNodeCommand(
@@ -88,6 +89,8 @@ export interface NodePropPatch {
   blendMode?: BlendMode;
   maskMode?: MaskMode;
   color?: string | null;
+  isAnimated?: boolean;
+  timelineRole?: TimelineLayerRole;
 }
 
 export function createSetNodeColorCommand(

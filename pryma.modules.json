@@ -4,6 +4,7 @@
     "mod-viewport": true,
     "mod-rulers": true,
     "mod-layers": true,
+    "mod-timeline": true,
     "mod-tools": true,
     "mod-transform": true,
     "mod-color": true,

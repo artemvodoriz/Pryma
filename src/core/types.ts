@@ -50,7 +50,60 @@ export interface BaseNode {
   blendMode: BlendMode;
   maskMode: MaskMode;
   color?: string | null;
+  isAnimated?: boolean;
+  timelineRole?: TimelineLayerRole;
   parentId: string | null;
+}
+
+export type TimelineLayerRole = "cel" | "track" | "ignore";
+export type TimelineTrackMode = "animated" | "static";
+export type TimelineEaseType = "linear" | "bezier" | "hold";
+
+export interface TimelineEaseSide {
+  type: TimelineEaseType;
+  x: number;
+  y: number;
+}
+
+export interface TimelineCel {
+  id: string;
+  layerId: string;
+  startFrame: number;
+  duration: number;
+  isClone: boolean;
+}
+
+export interface TimelineTransformKey {
+  frame: number;
+  x: number;
+  y: number;
+  inEase: TimelineEaseSide;
+  outEase: TimelineEaseSide;
+}
+
+export interface TimelineOpacityKey {
+  frame: number;
+  opacity: number;
+  inEase: TimelineEaseSide;
+  outEase: TimelineEaseSide;
+}
+
+export interface TimelineTrack {
+  id: string;
+  nodeId: string;
+  mode: TimelineTrackMode;
+  collapsed: boolean;
+  cels: TimelineCel[];
+  keyframes: TimelineTransformKey[];
+  opacityKeyframes: TimelineOpacityKey[];
+}
+
+export interface TimelineData {
+  version: number;
+  fps: number;
+  currentFrame: number;
+  totalFrames: number;
+  tracks: TimelineTrack[];
 }
 
 /**
@@ -125,6 +178,7 @@ export interface DocumentState {
   tabColor: string | null;
   camera: ViewportCamera | null;
   rulers: RulerSettings;
+  timeline: TimelineData;
 }
 
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
@@ -174,6 +228,7 @@ export interface LayoutSlots {
   toolOptions: HTMLElement;
   toolsDock: HTMLElement;
   viewport: HTMLElement;
+  timeline: HTMLElement;
   rightPanels: HTMLElement;
   registerRightPanel(config: RightPanelConfig): void;
   gallery: HTMLElement;
@@ -323,6 +378,9 @@ export interface CoreEventMap {
     tabs: DocumentTabInfo[];
     activeTabId: string | null;
   };
+  "timeline:changed": Record<string, never>;
+  "timeline:frame-changed": { frame: number };
+  "timeline:toggle-play": Record<string, never>;
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };

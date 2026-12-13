@@ -14,6 +14,8 @@ import {
   type PackedColor,
   type Rect,
   type RulerSettings,
+  type TimelineData,
+  type TimelineLayerRole,
   type ViewportCamera,
 } from "./types";
 
@@ -474,6 +476,8 @@ export class DocumentStore {
       blendMode?: BlendMode;
       maskMode?: MaskMode;
       color?: string | null;
+      isAnimated?: boolean;
+      timelineRole?: TimelineLayerRole;
       expanded?: boolean;
     }
   ): void {
@@ -494,12 +498,22 @@ export class DocumentStore {
     if (patch.color !== undefined) {
       node.color = patch.color;
     }
+    if (patch.isAnimated !== undefined) {
+      node.isAnimated = patch.isAnimated;
+    }
+    if (patch.timelineRole !== undefined) {
+      node.timelineRole = patch.timelineRole;
+    }
     if (patch.expanded !== undefined && node.kind === "folder") {
       node.expanded = patch.expanded;
     }
 
     this.events.emit("layer:updated", { nodeId });
-    if (patch.color !== undefined) {
+    if (
+      patch.color !== undefined ||
+      patch.isAnimated !== undefined ||
+      patch.timelineRole !== undefined
+    ) {
       this.markActiveDirty();
     }
     if (
@@ -653,6 +667,13 @@ export class DocumentStore {
     };
   }
 
+  setTimelineData(timeline: TimelineData, emit = true): void {
+    this.state.timeline = timeline;
+    if (emit) {
+      this.events.emit("timeline:changed", {});
+    }
+  }
+
   private buildNewDocument(
     width: number,
     height: number,
@@ -693,6 +714,13 @@ export class DocumentStore {
         guideStyle: "solid",
         guideOpacity: 85,
         guides: [],
+      },
+      timeline: {
+        version: 1,
+        fps: 12,
+        currentFrame: 0,
+        totalFrames: 24,
+        tracks: [],
       },
     };
   }

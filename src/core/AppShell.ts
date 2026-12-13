@@ -82,11 +82,18 @@ export class AppShell {
     viewport.className = "pryma-viewport-host";
     viewport.appendChild(topRightFloating);
 
+    const timelineHost = document.createElement("section");
+    timelineHost.className = "pryma-timeline-dock";
+
+    const centerCol = document.createElement("div");
+    centerCol.className = "pryma-center-col";
+    centerCol.append(viewport, timelineHost);
+
     const rightPanels = document.createElement("aside");
     rightPanels.className = "pryma-right-panels";
     this.rightDock = new RightDockManager(rightPanels);
 
-    this.workspace.append(viewport, rightPanels);
+    this.workspace.append(centerCol, rightPanels);
 
     this.galleryHost = document.createElement("section");
     this.galleryHost.className = "pryma-gallery-host";
@@ -120,6 +127,7 @@ export class AppShell {
       toolOptions: this.toolOptions,
       toolsDock,
       viewport,
+      timeline: timelineHost,
       rightPanels,
       registerRightPanel: (config) => this.rightDock.register(config),
       gallery: this.galleryHost,

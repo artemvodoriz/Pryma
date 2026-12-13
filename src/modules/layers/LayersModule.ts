@@ -65,6 +65,9 @@ const EYE_CLOSED_SVG =
 const EYE_DOTTED_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
 
+const ANIM_BADGE_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></svg>';
+
 const OPACITY_CIRCLE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
 
@@ -622,6 +625,26 @@ export class LayersModule implements PrymaModule {
     nameSpan.textContent = node.name;
     row.appendChild(nameSpan);
 
+    if (node.kind === "folder" && node.isAnimated) {
+      const animBadge = document.createElement("span");
+      animBadge.className = "pryma-layer-anim-badge";
+      animBadge.innerHTML = ANIM_BADGE_SVG;
+      animBadge.title = "Animated folder in Timeline";
+      row.appendChild(animBadge);
+    } else if (
+      node.kind === "layer" &&
+      (node.timelineRole === "track" || node.timelineRole === "ignore")
+    ) {
+      const roleBadge = document.createElement("span");
+      roleBadge.className = `pryma-layer-role-badge is-${node.timelineRole}`;
+      roleBadge.textContent = node.timelineRole === "track" ? "TRK" : "IGN";
+      roleBadge.title =
+        node.timelineRole === "track"
+          ? "Independent timeline track"
+          : "Ignored by timeline";
+      row.appendChild(roleBadge);
+    }
+
     const fxBtn = document.createElement("button");
     fxBtn.type = "button";
     fxBtn.className = "pryma-layer-fx-btn";
@@ -1139,7 +1162,49 @@ export class LayersModule implements PrymaModule {
         () => this.handleGroupSelected()
       );
       if (node.kind === "folder") {
+        addItem(
+          node.isAnimated ? "Remove from Timeline" : "Animate Folder",
+          () => {
+            const next = !node.isAnimated;
+            this.hub.history.execute(
+              createUpdateNodePropCommand(
+                this.hub.doc,
+                node.id,
+                next ? "Animate Folder" : "Remove Folder from Timeline",
+                { isAnimated: Boolean(node.isAnimated) },
+                { isAnimated: next }
+              )
+            );
+          }
+        );
         addItem("Ungroup", () => this.handleUngroupFolder(node));
+      } else if (node.parentId !== null) {
+        const curRole = node.timelineRole ?? "cel";
+        const roles: Array<{
+          role: "cel" | "track" | "ignore";
+          label: string;
+        }> = [
+          { role: "cel", label: "Timeline: Cel (Frame)" },
+          { role: "track", label: "Timeline: Independent Track" },
+          { role: "ignore", label: "Timeline: Ignore (Draft)" },
+        ];
+        for (const r of roles) {
+          addItem(
+            `${curRole === r.role ? "✓ " : "   "}${r.label}`,
+            () => {
+              if (curRole === r.role) return;
+              this.hub.history.execute(
+                createUpdateNodePropCommand(
+                  this.hub.doc,
+                  node.id,
+                  "Set Timeline Role",
+                  { timelineRole: curRole },
+                  { timelineRole: r.role }
+                )
+              );
+            }
+          );
+        }
       }
       addDivider();
       addItem("Rename", () => this.startInlineRename(nameSpan, node));
@@ -1343,6 +1408,8 @@ export class LayersModule implements PrymaModule {
         blendMode: node.blendMode,
         maskMode: node.maskMode,
         color: node.color ?? null,
+        isAnimated: node.isAnimated ?? false,
+        timelineRole: node.timelineRole ?? "cel",
         parentId,
         pixels,
       };
@@ -1360,6 +1427,7 @@ export class LayersModule implements PrymaModule {
       blendMode: node.blendMode,
       maskMode: node.maskMode,
       color: node.color ?? null,
+      isAnimated: node.isAnimated ?? false,
       parentId,
       expanded: node.expanded,
       children,

@@ -1,5 +1,6 @@
 import {
   DEFAULT_GUIDE_COLOR,
+  evaluateTimelineOverrides,
   getAirbrushMask,
   getBrushMask,
   packedToHex,
@@ -106,6 +107,8 @@ export class ViewportModule implements PrymaModule {
   private readonly airbrushPreviewCtx = this.airbrushPreviewCanvas.getContext("2d")!;
   private isPanning = false;
   private isSpaceDown = false;
+  private spacePressTime = 0;
+  private spaceUsedPan = false;
   private panStartX = 0;
   private panStartY = 0;
   private panOriginX = 0;
@@ -361,6 +364,8 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.push(
       this.hub.events.on("document:created", onDocumentCreated),
       this.hub.events.on("document:dirty", onDocumentDirty),
+      this.hub.events.on("timeline:frame-changed", onDocumentDirty),
+      this.hub.events.on("timeline:changed", onDocumentDirty),
       this.hub.events.on("viewport:sync-camera", () => {
         if (!this.hub.doc.hasActiveDocument()) return;
         this.hub.doc.updateCameraState({
@@ -455,6 +460,7 @@ export class ViewportModule implements PrymaModule {
       ) {
         e.preventDefault();
         this.isPanning = true;
+        if (this.isSpaceDown) this.spaceUsedPan = true;
         this.panStartX = e.clientX;
         this.panStartY = e.clientY;
         this.panOriginX = this.panX;
@@ -595,6 +601,8 @@ export class ViewportModule implements PrymaModule {
       e.preventDefault();
       if (!this.isSpaceDown) {
         this.isSpaceDown = true;
+        this.spacePressTime = performance.now();
+        this.spaceUsedPan = false;
         this.updateCursorStyle();
         this.scheduleRender();
       }
@@ -603,9 +611,19 @@ export class ViewportModule implements PrymaModule {
     const onSpaceKeyUp = (e: KeyboardEvent) => {
       if (e.code !== "Space") return;
       if (this.isSpaceDown) {
+        const elapsed = performance.now() - this.spacePressTime;
+        const isShortTap =
+          !this.spaceUsedPan &&
+          elapsed < 250 &&
+          !this.transformOverlay &&
+          this.hub.doc.hasActiveDocument();
         this.isSpaceDown = false;
+        this.spaceUsedPan = false;
         this.updateCursorStyle();
         this.scheduleRender();
+        if (isShortTap) {
+          this.hub.events.emit("timeline:toggle-play", {});
+        }
       }
     };
 
@@ -773,7 +791,14 @@ export class ViewportModule implements PrymaModule {
     const { width: docW, height: docH } = state;
 
     if (this.needsComposite) {
-      this.compositor.composite(state.nodes, docW, docH, this.compositeBuffer);
+      const overrides = evaluateTimelineOverrides(state.timeline);
+      this.compositor.composite(
+        state.nodes,
+        docW,
+        docH,
+        this.compositeBuffer,
+        overrides
+      );
       this.offscreenCtx.putImageData(this.imageData, 0, 0);
       this.needsComposite = false;
     }

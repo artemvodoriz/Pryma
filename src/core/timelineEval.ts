@@ -1,0 +1,249 @@
+import type {
+  TimelineData,
+  TimelineEaseSide,
+  TimelineOpacityKey,
+  TimelineTrack,
+  TimelineTransformKey,
+} from "./types";
+
+export interface TimelineNodeOverride {
+  dx: number;
+  dy: number;
+  opacityMultiplier: number;
+  hiddenByTimeline?: boolean;
+}
+
+export function createDefaultEaseSide(
+  type: TimelineEaseSide["type"] = "linear"
+): TimelineEaseSide {
+  if (type === "bezier") {
+    return { type: "bezier", x: 0.4, y: 0 };
+  }
+  if (type === "hold") {
+    return { type: "hold", x: 0, y: 0 };
+  }
+  return { type: "linear", x: 0.33, y: 0.33 };
+}
+
+/**
+ * Evaluates a cubic Bezier easing curve at normalized time `t` in [0, 1].
+ * `outEase` defines P1 = (outEase.x, outEase.y).
+ * `inEase` defines P2 = (1 - inEase.x, 1 - inEase.y) so symmetric ease-in/out
+ * uses identical handle coordinates on both sides.
+ */
+export function sampleCubicBezierEase(
+  t: number,
+  outEase: TimelineEaseSide,
+  inEase: TimelineEaseSide
+): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  if (outEase.type === "hold") return 0;
+  if (outEase.type === "linear" && inEase.type === "linear") return t;
+
+  const p1x =
+    outEase.type === "linear" ? 0.3333 : Math.max(0.01, Math.min(0.99, outEase.x));
+  const p1y = outEase.type === "linear" ? 0.3333 : outEase.y;
+
+  const p2x =
+    inEase.type === "linear"
+      ? 0.6667
+      : inEase.type === "hold"
+        ? 0.99
+        : Math.max(0.01, Math.min(0.99, 1 - inEase.x));
+  const p2y =
+    inEase.type === "linear"
+      ? 0.6667
+      : inEase.type === "hold"
+        ? 0
+        : 1 - inEase.y;
+
+  // Solve X(u) = t using Newton-Raphson with bisection fallback
+  let lo = 0;
+  let hi = 1;
+  let u = t;
+
+  for (let i = 0; i < 8; i++) {
+    const x = evalCubic1D(u, p1x, p2x);
+    const err = x - t;
+    if (Math.abs(err) < 1e-5) break;
+    if (err < 0) lo = u;
+    else hi = u;
+
+    const dx = evalCubicDerivative1D(u, p1x, p2x);
+    if (Math.abs(dx) > 1e-5) {
+      const next = u - err / dx;
+      u = next > lo && next < hi ? next : (lo + hi) * 0.5;
+    } else {
+      u = (lo + hi) * 0.5;
+    }
+  }
+
+  return evalCubic1D(u, p1y, p2y);
+}
+
+function evalCubic1D(u: number, p1: number, p2: number): number {
+  const inv = 1 - u;
+  return (
+    3 * inv * inv * u * p1 +
+    3 * inv * u * u * p2 +
+    u * u * u
+  );
+}
+
+function evalCubicDerivative1D(u: number, p1: number, p2: number): number {
+  const inv = 1 - u;
+  return (
+    3 * inv * inv * p1 +
+    6 * inv * u * (p2 - p1) +
+    3 * u * u * (1 - p2)
+  );
+}
+
+/**
+ * Evaluates transform offset (dx, dy) for a track at `frame`.
+ */
+export function evaluateTransformAtFrame(
+  keyframes: TimelineTransformKey[],
+  frame: number
+): { dx: number; dy: number } {
+  if (keyframes.length === 0) return { dx: 0, dy: 0 };
+  const sorted =
+    keyframes.length > 1
+      ? [...keyframes].sort((a, b) => a.frame - b.frame)
+      : keyframes;
+
+  if (frame <= sorted[0].frame) {
+    return { dx: sorted[0].x, dy: sorted[0].y };
+  }
+  const last = sorted[sorted.length - 1];
+  if (frame >= last.frame) {
+    return { dx: last.x, dy: last.y };
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const k0 = sorted[i];
+    const k1 = sorted[i + 1];
+    if (frame >= k0.frame && frame <= k1.frame) {
+      const span = k1.frame - k0.frame;
+      if (span <= 0) return { dx: k1.x, dy: k1.y };
+      const t = (frame - k0.frame) / span;
+      const eased = sampleCubicBezierEase(t, k0.outEase, k1.inEase);
+      return {
+        dx: k0.x + (k1.x - k0.x) * eased,
+        dy: k0.y + (k1.y - k0.y) * eased,
+      };
+    }
+  }
+
+  return { dx: 0, dy: 0 };
+}
+
+/**
+ * Evaluates opacity (0..100) for a track at `frame`.
+ * Returns `null` if no opacity keyframes exist on the track.
+ */
+export function evaluateOpacityAtFrame(
+  keyframes: TimelineOpacityKey[],
+  frame: number
+): number | null {
+  if (keyframes.length === 0) return null;
+  const sorted =
+    keyframes.length > 1
+      ? [...keyframes].sort((a, b) => a.frame - b.frame)
+      : keyframes;
+
+  if (frame <= sorted[0].frame) {
+    return clampOpacity(sorted[0].opacity);
+  }
+  const last = sorted[sorted.length - 1];
+  if (frame >= last.frame) {
+    return clampOpacity(last.opacity);
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const k0 = sorted[i];
+    const k1 = sorted[i + 1];
+    if (frame >= k0.frame && frame <= k1.frame) {
+      const span = k1.frame - k0.frame;
+      if (span <= 0) return clampOpacity(k1.opacity);
+      const t = (frame - k0.frame) / span;
+      const eased = sampleCubicBezierEase(t, k0.outEase, k1.inEase);
+      return clampOpacity(k0.opacity + (k1.opacity - k0.opacity) * eased);
+    }
+  }
+
+  return null;
+}
+
+function clampOpacity(val: number): number {
+  return Math.max(0, Math.min(100, val));
+}
+
+/**
+ * Computes per-node non-destructive transform and opacity overrides at `timeline.currentFrame`.
+ */
+export function evaluateTimelineOverrides(
+  timeline: TimelineData
+): Map<string, TimelineNodeOverride> {
+  const map = new Map<string, TimelineNodeOverride>();
+  const frame = timeline.currentFrame;
+
+  for (const track of timeline.tracks) {
+    if (track.mode === "animated" && track.cels.length > 0) {
+      const visibleAtFrame = new Set<string>();
+      for (const cel of track.cels) {
+        if (
+          frame >= cel.startFrame &&
+          frame < cel.startFrame + Math.max(1, cel.duration)
+        ) {
+          visibleAtFrame.add(cel.layerId);
+        }
+      }
+      for (const cel of track.cels) {
+        if (!visibleAtFrame.has(cel.layerId)) {
+          const prev = map.get(cel.layerId);
+          map.set(cel.layerId, {
+            dx: prev?.dx ?? 0,
+            dy: prev?.dy ?? 0,
+            opacityMultiplier: prev?.opacityMultiplier ?? 1,
+            hiddenByTimeline: true,
+          });
+        }
+      }
+    }
+
+    if (track.mode !== "animated") continue;
+    const hasT = track.keyframes.length > 0;
+    const hasO = track.opacityKeyframes.length > 0;
+    if (!hasT && !hasO) continue;
+
+    const { dx, dy } = hasT
+      ? evaluateTransformAtFrame(track.keyframes, frame)
+      : { dx: 0, dy: 0 };
+    const op = hasO ? evaluateOpacityAtFrame(track.opacityKeyframes, frame) : null;
+
+    const rdx = Math.round(dx);
+    const rdy = Math.round(dy);
+    const opacityMultiplier = op !== null ? op / 100 : 1;
+
+    if (rdx !== 0 || rdy !== 0 || opacityMultiplier !== 1) {
+      const prev = map.get(track.nodeId);
+      map.set(track.nodeId, {
+        dx: rdx,
+        dy: rdy,
+        opacityMultiplier,
+        hiddenByTimeline: prev?.hiddenByTimeline,
+      });
+    }
+  }
+
+  return map;
+}
+
+export function findTrackAtNode(
+  timeline: TimelineData,
+  nodeId: string
+): TimelineTrack | undefined {
+  return timeline.tracks.find((t) => t.nodeId === nodeId);
+}
