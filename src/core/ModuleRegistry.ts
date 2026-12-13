@@ -10,24 +10,129 @@ export interface PrymaModule {
   dispose(): void;
 }
 
+export interface ModuleMeta {
+  name: string;
+  description: string;
+  builtin: boolean;
+  locked: boolean;
+}
+
+export interface ModuleInfo extends ModuleMeta {
+  id: string;
+  enabled: boolean;
+}
+
+const STORAGE_DISABLED_KEY = "pryma:disabled-modules";
+const STORAGE_DELETED_KEY = "pryma:deleted-modules";
+
+const BUILTIN_META: Record<string, ModuleMeta> = {
+  "mod-file": {
+    name: "File",
+    description: "Create, open, and save .pryma projects.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-gallery": {
+    name: "Gallery",
+    description: "Project gallery and draft management.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-viewport": {
+    name: "Viewport",
+    description: "Canvas rendering, zoom, pan, and pasteboard.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-rulers": {
+    name: "Rulers & Guides",
+    description: "Pixel rulers, guidelines, and pixel grid.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-tools": {
+    name: "Tools",
+    description: "Drawing, erasing, airbrush, fill, move, and selection tools.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-crop": {
+    name: "Crop",
+    description: "Non-destructive canvas crop and resize.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-transform": {
+    name: "Transform",
+    description: "Free transform, rotation, skew, and resampling.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-color": {
+    name: "Color",
+    description: "Color wheel, sliders, and palette swatches.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-layers": {
+    name: "Layers",
+    description: "Layer stack, folders, clipping, and blend modes.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-history": {
+    name: "History",
+    description: "Undo / Redo history panel and shortcuts.",
+    builtin: true,
+    locked: true,
+  },
+  "mod-timeline": {
+    name: "Timeline",
+    description: "Frame-by-frame animation timeline, cels, clones, and easing.",
+    builtin: true,
+    locked: false,
+  },
+};
+
 /**
  * Manages registration and lifecycle (init/dispose) of editor modules
- * based on pryma.modules.json configuration.
+ * based on pryma.modules.json configuration and user preferences.
  */
 export class ModuleRegistry {
   private readonly registered = new Map<string, PrymaModule>();
+  private readonly metaMap = new Map<string, ModuleMeta>();
   private readonly activeOrder: string[] = [];
+  private readonly disabledIds = new Set<string>();
+  private readonly deletedIds = new Set<string>();
 
-  register(module: PrymaModule): void {
+  constructor() {
+    this.loadPrefs();
+  }
+
+  register(module: PrymaModule, meta?: Partial<ModuleMeta>): void {
     if (this.registered.has(module.id)) {
       throw new Error(`Module "${module.id}" is already registered`);
     }
+    const base = BUILTIN_META[module.id];
+    const resolved: ModuleMeta = {
+      name: meta?.name ?? base?.name ?? module.id,
+      description: meta?.description ?? base?.description ?? "External module.",
+      builtin: meta?.builtin ?? base?.builtin ?? false,
+      locked: meta?.locked ?? base?.locked ?? false,
+    };
+    // Skip previously deleted external modules
+    if (!resolved.builtin && this.deletedIds.has(module.id)) {
+      return;
+    }
     this.registered.set(module.id, module);
+    this.metaMap.set(module.id, resolved);
   }
 
   async initAll(hub: PrymaHub, config: ModuleConfig): Promise<void> {
     for (const [id, module] of this.registered) {
-      if (config.modules[id] !== true) continue;
+      const meta = this.metaMap.get(id);
+      if (config.modules[id] !== true && meta?.builtin !== false) continue;
+      if (!meta?.locked && this.disabledIds.has(id)) continue;
       if (this.activeOrder.includes(id)) continue;
 
       await module.init(hub);
@@ -52,5 +157,105 @@ export class ModuleRegistry {
 
   getLoadedIds(): string[] {
     return [...this.activeOrder];
+  }
+
+  getModulesInfo(): ModuleInfo[] {
+    const list: ModuleInfo[] = [];
+    for (const [id, meta] of this.metaMap) {
+      list.push({
+        id,
+        ...meta,
+        enabled: this.activeOrder.includes(id),
+      });
+    }
+    return list;
+  }
+
+  async setModuleEnabled(
+    hub: PrymaHub,
+    moduleId: string,
+    enabled: boolean
+  ): Promise<void> {
+    const meta = this.metaMap.get(moduleId);
+    const mod = this.registered.get(moduleId);
+    if (!meta || !mod || meta.locked) return;
+
+    if (enabled) {
+      this.disabledIds.delete(moduleId);
+      if (!this.activeOrder.includes(moduleId)) {
+        await mod.init(hub);
+        this.activeOrder.push(moduleId);
+      }
+    } else {
+      this.disabledIds.add(moduleId);
+      const idx = this.activeOrder.indexOf(moduleId);
+      if (idx !== -1) {
+        mod.dispose();
+        this.activeOrder.splice(idx, 1);
+      }
+    }
+    this.savePrefs();
+    hub.events.emit("modules:changed", {});
+    hub.doc.markDirty();
+  }
+
+  removeExternalModule(hub: PrymaHub, moduleId: string): boolean {
+    const meta = this.metaMap.get(moduleId);
+    const mod = this.registered.get(moduleId);
+    if (!meta || !mod || meta.builtin || meta.locked) return false;
+
+    const idx = this.activeOrder.indexOf(moduleId);
+    if (idx !== -1) {
+      mod.dispose();
+      this.activeOrder.splice(idx, 1);
+    }
+    this.registered.delete(moduleId);
+    this.metaMap.delete(moduleId);
+    this.disabledIds.delete(moduleId);
+    this.deletedIds.add(moduleId);
+    this.savePrefs();
+    hub.events.emit("modules:changed", {});
+    hub.doc.markDirty();
+    return true;
+  }
+
+  private loadPrefs(): void {
+    try {
+      const rawDisabled = localStorage.getItem(STORAGE_DISABLED_KEY);
+      if (rawDisabled) {
+        const arr = JSON.parse(rawDisabled) as unknown;
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            if (typeof id === "string") this.disabledIds.add(id);
+          }
+        }
+      }
+      const rawDeleted = localStorage.getItem(STORAGE_DELETED_KEY);
+      if (rawDeleted) {
+        const arr = JSON.parse(rawDeleted) as unknown;
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            if (typeof id === "string") this.deletedIds.add(id);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private savePrefs(): void {
+    try {
+      localStorage.setItem(
+        STORAGE_DISABLED_KEY,
+        JSON.stringify(Array.from(this.disabledIds))
+      );
+      localStorage.setItem(
+        STORAGE_DELETED_KEY,
+        JSON.stringify(Array.from(this.deletedIds))
+      );
+    } catch {
+      // Ignore storage errors
+    }
   }
 }

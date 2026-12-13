@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   attachLabelScrub,
+  formatHotkeyCombo,
   packRgba,
   type PrymaHub,
   type PrymaModule,
@@ -39,9 +40,7 @@ export class FileModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
-    if (!(this.isTauriRuntime() && this.isMacPlatform())) {
-      this.mountDesktopMenuBar();
-    }
+    this.mountDesktopMenuBar();
     this.bindEvents();
   }
 
@@ -52,10 +51,6 @@ export class FileModule implements PrymaModule {
     this.unsubscribers.length = 0;
     this.closeNewDialog();
     this.menuWrap?.remove();
-  }
-
-  private isMacPlatform(): boolean {
-    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
   }
 
   private mountDesktopMenuBar(): void {
@@ -77,11 +72,15 @@ export class FileModule implements PrymaModule {
     this.dropdownEl.style.display = "none";
     this.dropdownEl.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    const newItem = this.createDropdownItem("New Canvas...", "Ctrl+N", () => {
-      this.setDropdownOpen(false);
-      this.openNewDialog();
-    });
-    const openItem = this.createDropdownItem("Open...", "Ctrl+O", () => {
+    const newItem = this.createDropdownItem(
+      "New Canvas...",
+      "file.new",
+      () => {
+        this.setDropdownOpen(false);
+        this.openNewDialog();
+      }
+    );
+    const openItem = this.createDropdownItem("Open...", "file.open", () => {
       this.setDropdownOpen(false);
       void this.handleOpen();
     });
@@ -89,13 +88,13 @@ export class FileModule implements PrymaModule {
     const sep = document.createElement("div");
     sep.className = "pryma-menubar-sep";
 
-    this.saveMenuItem = this.createDropdownItem("Save", "Ctrl+S", () => {
+    this.saveMenuItem = this.createDropdownItem("Save", "file.save", () => {
       this.setDropdownOpen(false);
       void this.handleSave(false);
     });
     this.saveAsMenuItem = this.createDropdownItem(
       "Save As...",
-      "Ctrl+Shift+S",
+      "file.save-as",
       () => {
         this.setDropdownOpen(false);
         void this.handleSave(true);
@@ -117,7 +116,7 @@ export class FileModule implements PrymaModule {
 
   private createDropdownItem(
     label: string,
-    shortcut: string,
+    actionId: string,
     onClick: () => void
   ): HTMLButtonElement {
     const btn = document.createElement("button");
@@ -128,7 +127,11 @@ export class FileModule implements PrymaModule {
     lblSpan.textContent = label;
     const keySpan = document.createElement("span");
     keySpan.className = "pryma-menubar-shortcut";
-    keySpan.textContent = shortcut;
+    const syncKey = () => {
+      keySpan.textContent = formatHotkeyCombo(this.hub.hotkeys.getCombo(actionId));
+    };
+    syncKey();
+    this.unsubscribers.push(this.hub.events.on("hotkeys:changed", syncKey));
 
     btn.append(lblSpan, keySpan);
     btn.addEventListener("click", onClick);
@@ -156,36 +159,20 @@ export class FileModule implements PrymaModule {
         return;
       }
 
-      // On macOS Tauri, native menu accelerators handle Cmd+Shift+N / Cmd+O / Cmd+S via "menu-action"
-      if (this.isTauriRuntime() && this.isMacPlatform()) {
-        // Allow Cmd+N to open New Canvas only when in Gallery (no active document)
-        if (
-          e.metaKey &&
-          !e.ctrlKey &&
-          !e.altKey &&
-          !e.shiftKey &&
-          e.code === "KeyN" &&
-          !this.hub.doc.hasActiveDocument()
-        ) {
-          e.preventDefault();
-          this.openNewDialog();
-        }
-        return;
-      }
-
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-
-      if (e.code === "KeyN") {
+      if (this.hub.hotkeys.matches(e, "file.new")) {
         if (e.shiftKey || !this.hub.doc.hasActiveDocument()) {
           e.preventDefault();
           this.openNewDialog();
         }
-      } else if (e.code === "KeyO") {
+      } else if (this.hub.hotkeys.matches(e, "file.open")) {
         e.preventDefault();
         void this.handleOpen();
-      } else if (e.code === "KeyS") {
+      } else if (this.hub.hotkeys.matches(e, "file.save")) {
         e.preventDefault();
-        void this.handleSave(e.shiftKey);
+        void this.handleSave(false);
+      } else if (this.hub.hotkeys.matches(e, "file.save-as")) {
+        e.preventDefault();
+        void this.handleSave(true);
       }
     };
 

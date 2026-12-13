@@ -385,7 +385,7 @@ export class TransformModule implements PrymaModule {
       }
 
       if (this.isInputFocused(e.target)) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyT") {
+      if (this.hub.hotkeys.matches(e, "edit.transform")) {
         e.preventDefault();
         if (this.active) {
           this.commitTransform();

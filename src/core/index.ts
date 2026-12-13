@@ -38,12 +38,23 @@ export {
 } from "./CommandManager";
 export { DocumentStore } from "./DocumentStore";
 export { EventBus } from "./EventBus";
+export {
+  formatHotkeyCombo,
+  HOTKEY_ACTIONS,
+  HotkeysRegistry,
+  keyboardEventToCombo,
+  type HotkeyActionDef,
+  type HotkeyCategory,
+} from "./HotkeysRegistry";
 export { PrymaHub } from "./Hub";
 export {
   ModuleRegistry,
   type ModuleConfig,
+  type ModuleInfo,
+  type ModuleMeta,
   type PrymaModule,
 } from "./ModuleRegistry";
+export { SettingsModal, type SettingsTabId } from "./SettingsModal";
 export {
   DEFAULT_GUIDE_COLOR,
   getAirbrushMask,

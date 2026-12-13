@@ -220,6 +220,13 @@ export class ToolsModule implements PrymaModule {
             : this.primaryTool;
         this.setBrushSize(this.getBrushSizeForTool(target) + delta);
       },
+      getToolForKeyCode: (code) => {
+        const actionId = this.hub.hotkeys.getToolForBareCode(code);
+        if (!actionId || !actionId.startsWith("tool.")) return null;
+        return actionId.slice(5) as ToolId;
+      },
+      matchesBrushDec: (e) => this.hub.hotkeys.matches(e, "tool.brush-dec"),
+      matchesBrushInc: (e) => this.hub.hotkeys.matches(e, "tool.brush-inc"),
     });
 
     this.bindEvents();
@@ -710,7 +717,7 @@ export class ToolsModule implements PrymaModule {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.code === "KeyD") {
+      if (this.hub.hotkeys.matches(e, "selection.deselect")) {
         const target = e.target;
         if (
           target instanceof HTMLElement &&
@@ -725,7 +732,10 @@ export class ToolsModule implements PrymaModule {
         return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (
+        this.hub.hotkeys.matches(e, "selection.clear") ||
+        (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Backspace")
+      ) {
         const target = e.target;
         const isInputFocused =
           target instanceof HTMLElement &&
@@ -734,7 +744,6 @@ export class ToolsModule implements PrymaModule {
             target.isContentEditable);
 
         if (
-          (e.code === "Delete" || e.code === "Backspace") &&
           !isInputFocused &&
           !this.isTransforming &&
           this.hub.doc.hasActiveDocument() &&
@@ -744,6 +753,15 @@ export class ToolsModule implements PrymaModule {
           this.clearSelectionPixels();
           return;
         }
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target;
+        const isInputFocused =
+          target instanceof HTMLElement &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable);
 
         if (
           (e.code === "ArrowLeft" ||

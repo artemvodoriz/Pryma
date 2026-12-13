@@ -81,17 +81,14 @@ export class HistoryModule implements PrymaModule {
       if (this.isTransforming) return;
       if (!this.hub.doc.hasActiveDocument()) return;
       if (this.isInputFocused(e.target)) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-
-      if (e.code === "KeyZ") {
+      if (this.hub.hotkeys.matches(e, "edit.undo")) {
         e.preventDefault();
         this.lastUndoRedoAt = performance.now();
-        if (e.shiftKey) {
-          this.hub.history.redo();
-        } else {
-          this.hub.history.undo();
-        }
-      } else if (e.code === "KeyY" && !e.shiftKey) {
+        this.hub.history.undo();
+      } else if (
+        this.hub.hotkeys.matches(e, "edit.redo") ||
+        ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyY")
+      ) {
         e.preventDefault();
         this.lastUndoRedoAt = performance.now();
         this.hub.history.redo();

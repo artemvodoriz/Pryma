@@ -394,6 +394,9 @@ export interface CoreEventMap {
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
   "tool:lasso-state": { polygonal: boolean; mode: "replace" | "add" | "subtract" };
+  "hotkeys:changed": Record<string, never>;
+  "modules:changed": Record<string, never>;
+  "settings:open": { tab?: "general" | "hotkeys" | "modules" };
   "history:changed": {
     index: number;
     length: number;

@@ -388,12 +388,11 @@ export class ColorModule implements PrymaModule {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (this.isInputFocused(e.target)) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.code === "KeyX") {
+      if (this.hub.hotkeys.matches(e, "color.swap")) {
         e.preventDefault();
         this.hub.doc.swapColors();
-      } else if (e.code === "KeyD") {
+      } else if (this.hub.hotkeys.matches(e, "color.reset")) {
         e.preventDefault();
         this.hub.doc.resetColors();
       }

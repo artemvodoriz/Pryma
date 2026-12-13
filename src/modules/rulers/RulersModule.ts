@@ -553,14 +553,14 @@ export class RulersModule implements PrymaModule {
         }
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyR") {
+      if (this.hub.hotkeys.matches(e, "view.rulers")) {
         if (this.isInputFocused(e.target)) return;
         e.preventDefault();
         this.setVisible(!this.visible);
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyH") {
+      if (this.hub.hotkeys.matches(e, "view.guides")) {
         if (this.isInputFocused(e.target)) return;
         e.preventDefault();
         this.setGuidesVisible(!this.guidesVisible);

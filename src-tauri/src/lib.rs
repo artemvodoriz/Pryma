@@ -16,8 +16,7 @@ pub fn run() {
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {
-        use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-        use tauri::Emitter;
+        use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 
         let handle = app.handle();
         let app_menu = Submenu::with_items(
@@ -34,33 +33,11 @@ pub fn run() {
           ],
         )?;
 
-        let file_new = MenuItem::with_id(handle, "file-new", "New Canvas...", true, Some("CmdOrCtrl+Shift+N"))?;
-        let file_open = MenuItem::with_id(handle, "file-open", "Open...", true, Some("CmdOrCtrl+O"))?;
-        let file_save = MenuItem::with_id(handle, "file-save", "Save", true, Some("CmdOrCtrl+S"))?;
-        let file_save_as = MenuItem::with_id(handle, "file-save-as", "Save As...", true, Some("CmdOrCtrl+Shift+S"))?;
-        let file_menu = Submenu::with_items(
-          handle,
-          "File",
-          true,
-          &[
-            &file_new,
-            &file_open,
-            &PredefinedMenuItem::separator(handle)?,
-            &file_save,
-            &file_save_as,
-          ],
-        )?;
-
-        let edit_undo = MenuItem::with_id(handle, "edit-undo", "Undo", true, Some("CmdOrCtrl+Z"))?;
-        let edit_redo = MenuItem::with_id(handle, "edit-redo", "Redo", true, Some("CmdOrCtrl+Shift+Z"))?;
         let edit_menu = Submenu::with_items(
           handle,
           "Edit",
           true,
           &[
-            &edit_undo,
-            &edit_redo,
-            &PredefinedMenuItem::separator(handle)?,
             &PredefinedMenuItem::cut(handle, None)?,
             &PredefinedMenuItem::copy(handle, None)?,
             &PredefinedMenuItem::paste(handle, None)?,
@@ -68,12 +45,8 @@ pub fn run() {
           ],
         )?;
 
-        let menu = Menu::with_items(handle, &[&app_menu, &file_menu, &edit_menu])?;
+        let menu = Menu::with_items(handle, &[&app_menu, &edit_menu])?;
         app.set_menu(menu)?;
-
-        app.on_menu_event(|app_handle, event| {
-          let _ = app_handle.emit("menu-action", event.id().as_ref());
-        });
       }
 
       if cfg!(debug_assertions) {

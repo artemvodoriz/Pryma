@@ -19,6 +19,9 @@ export interface HotkeyCallbacks {
   getActiveTool(): ToolId;
   setActiveTool(toolId: ToolId, temporary: boolean): void;
   stepBrushSize(delta: number): void;
+  getToolForKeyCode?(code: string): ToolId | null;
+  matchesBrushDec?(e: KeyboardEvent): boolean;
+  matchesBrushInc?(e: KeyboardEvent): boolean;
 }
 
 /**
@@ -71,12 +74,18 @@ export class HotkeyController {
     if (this.isInputFocused(e.target)) return;
 
     // Brush size shortcuts [ and ]
-    if (e.code === "BracketLeft" && !e.ctrlKey && !e.metaKey) {
+    const isDec = this.callbacks.matchesBrushDec
+      ? this.callbacks.matchesBrushDec(e)
+      : e.code === "BracketLeft" && !e.ctrlKey && !e.metaKey;
+    if (isDec) {
       e.preventDefault();
       this.callbacks.stepBrushSize(-1);
       return;
     }
-    if (e.code === "BracketRight" && !e.ctrlKey && !e.metaKey) {
+    const isInc = this.callbacks.matchesBrushInc
+      ? this.callbacks.matchesBrushInc(e)
+      : e.code === "BracketRight" && !e.ctrlKey && !e.metaKey;
+    if (isInc) {
       e.preventDefault();
       this.callbacks.stepBrushSize(1);
       return;
@@ -121,7 +130,9 @@ export class HotkeyController {
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-    const mapped = KEY_TO_TOOL[e.code];
+    const mapped = this.callbacks.getToolForKeyCode
+      ? this.callbacks.getToolForKeyCode(e.code)
+      : KEY_TO_TOOL[e.code];
     if (!mapped) return;
 
     if (this.isTransforming && e.code !== "KeyZ") {

@@ -780,12 +780,11 @@ export class TimelineModule implements PrymaModule {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.hub.doc.hasActiveDocument() || this.isTransforming) return;
       if (this.isInputFocused(e.target)) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
 
-      if (e.code === "Comma") {
+      if (this.hub.hotkeys.matches(e, "timeline.prev-frame")) {
         e.preventDefault();
         this.stepFrame(-1);
-      } else if (e.code === "Period") {
+      } else if (this.hub.hotkeys.matches(e, "timeline.next-frame")) {
         e.preventDefault();
         this.stepFrame(1);
       }
