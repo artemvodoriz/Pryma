@@ -93,9 +93,12 @@ export class HotkeyController {
 
     if (e.repeat) return;
 
-    // Cancel Alt Eyedropper if Ctrl is pressed (Ctrl+Opt is used for brush resize)
+    // Cancel Alt Eyedropper if Ctrl (Ctrl+Opt brush resize) or Meta (Opt+Cmd layer pick) is pressed
     if (
-      (e.code === "ControlLeft" || e.code === "ControlRight") &&
+      (e.code === "ControlLeft" ||
+        e.code === "ControlRight" ||
+        e.code === "MetaLeft" ||
+        e.code === "MetaRight") &&
       this.altEyedropperActive &&
       this.previousTool
     ) {

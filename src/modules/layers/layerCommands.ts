@@ -5,27 +5,111 @@ import type {
   DocumentStore,
   FolderNode,
   MaskMode,
+  TimelineData,
   TimelineLayerRole,
+  TimelineTrack,
 } from "../../core";
+
+function cloneTrack(t: TimelineTrack): TimelineTrack {
+  return {
+    id: t.id,
+    nodeId: t.nodeId,
+    mode: t.mode,
+    collapsed: t.collapsed,
+    cels: t.cels.map((c) => ({ ...c })),
+    keyframes: t.keyframes.map((k) => ({
+      ...k,
+      inEase: { ...k.inEase },
+      outEase: { ...k.outEase },
+    })),
+    opacityKeyframes: t.opacityKeyframes.map((k) => ({
+      ...k,
+      inEase: { ...k.inEase },
+      outEase: { ...k.outEase },
+    })),
+  };
+}
 
 export function createAddNodeCommand(
   doc: DocumentStore,
   node: DocumentNode,
   parentId: string | null,
   index: number,
-  prevActiveId: string | null
+  prevActiveId: string | null,
+  timelineTracks?: TimelineTrack[],
+  customLabel?: string
 ): Command {
-  const label = node.kind === "folder" ? "Add Folder" : "Add Layer";
+  const label = customLabel ?? (node.kind === "folder" ? "Add Folder" : "Add Layer");
+  let hadTimelineBefore = false;
+  let beforeTracks: TimelineTrack[] | null = null;
+  let beforeTotalFrames = 0;
+
   return {
     id: crypto.randomUUID(),
     label,
     execute(): void {
+      if (timelineTracks && timelineTracks.length > 0) {
+        const curTl = doc.getState().timeline;
+        hadTimelineBefore = Boolean(curTl);
+        if (curTl) {
+          beforeTracks = curTl.tracks.map(cloneTrack);
+          beforeTotalFrames = curTl.totalFrames;
+        } else {
+          beforeTracks = null;
+        }
+        const incomingNodeIds = new Set(timelineTracks.map((t) => t.nodeId));
+        const baseTracks = curTl
+          ? curTl.tracks.filter((t) => !incomingNodeIds.has(t.nodeId)).map(cloneTrack)
+          : [];
+        const addedTracks = timelineTracks.map(cloneTrack);
+        const allTracks = [...baseTracks, ...addedTracks];
+        let maxF = curTl?.totalFrames ?? 1;
+        for (const tr of addedTracks) {
+          for (const c of tr.cels) {
+            maxF = Math.max(maxF, c.startFrame + c.duration);
+          }
+          for (const k of tr.keyframes) {
+            maxF = Math.max(maxF, k.frame + 1);
+          }
+          for (const k of tr.opacityKeyframes) {
+            maxF = Math.max(maxF, k.frame + 1);
+          }
+        }
+        const nextTl: TimelineData = curTl
+          ? {
+              ...curTl,
+              totalFrames: maxF,
+              tracks: allTracks,
+            }
+          : {
+              version: 1,
+              fps: 12,
+              currentFrame: 0,
+              totalFrames: maxF,
+              panelOpen: false,
+              tracks: allTracks,
+            };
+        doc.setTimelineData(nextTl, false);
+      }
       doc.insertNode(node, parentId, index);
       doc.setActiveNode(node.id);
     },
     undo(): void {
       doc.removeNode(node.id);
       doc.setActiveNode(prevActiveId);
+      if (timelineTracks && timelineTracks.length > 0) {
+        const curTl = doc.getState().timeline;
+        if (hadTimelineBefore && curTl && beforeTracks) {
+          doc.setTimelineData(
+            {
+              ...curTl,
+              totalFrames: beforeTotalFrames,
+              tracks: beforeTracks.map(cloneTrack),
+            },
+            true
+          );
+        }
+      }
     },
   };
 }

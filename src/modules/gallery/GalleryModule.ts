@@ -1,4 +1,4 @@
-import type { PrymaHub, PrymaModule } from "../../core";
+import { resolveUiColor, type PrymaHub, type PrymaModule } from "../../core";
 import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
 import { countLayers, renderDocumentPreview } from "./preview";
 
@@ -101,6 +101,9 @@ export class GalleryModule implements PrymaModule {
 
   private bindEvents(): void {
     this.unsubscribers.push(
+      this.hub.events.on("settings:color-scheme-changed", () => {
+        this.render();
+      }),
       this.hub.events.on("document:created", () => {
         this.upsertActiveDocument();
       }),
@@ -238,8 +241,9 @@ export class GalleryModule implements PrymaModule {
       const meta = document.createElement("div");
       meta.className = "pryma-gallery-meta";
       if (item.tabColor) {
-        meta.style.backgroundColor = this.hexToRgba(item.tabColor, 0.11);
-        meta.style.boxShadow = `inset 3px 0 0 0 ${item.tabColor}`;
+        const resolvedColor = resolveUiColor(item.tabColor);
+        meta.style.backgroundColor = this.hexToRgba(resolvedColor, 0.11);
+        meta.style.boxShadow = `inset 3px 0 0 0 ${resolvedColor}`;
       }
 
       const nameEl = document.createElement("div");

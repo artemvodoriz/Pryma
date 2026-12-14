@@ -1,6 +1,10 @@
 import {
   attachLabelScrub,
   createAnchorPicker,
+  CURSOR_EW_RESIZE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
   type AnchorPickerHandle,
   type Command,
   type CropOverlayState,
@@ -109,7 +113,8 @@ export class CropModule implements PrymaModule {
     this.widthInput.min = "1";
     this.widthInput.max = "4096";
     this.widthInput.className = "pryma-input-compact pryma-crop-num-input";
-    this.widthInput.addEventListener("change", () => this.onSizeInputChange());
+    this.widthInput.addEventListener("input", () => this.onSizeInputChange(false));
+    this.widthInput.addEventListener("change", () => this.onSizeInputChange(true));
     attachLabelScrub(wSpan, this.widthInput, { dispatchChangeLive: true });
     wLabel.append(wSpan, this.widthInput);
 
@@ -122,7 +127,8 @@ export class CropModule implements PrymaModule {
     this.heightInput.min = "1";
     this.heightInput.max = "4096";
     this.heightInput.className = "pryma-input-compact pryma-crop-num-input";
-    this.heightInput.addEventListener("change", () => this.onSizeInputChange());
+    this.heightInput.addEventListener("input", () => this.onSizeInputChange(false));
+    this.heightInput.addEventListener("change", () => this.onSizeInputChange(true));
     attachLabelScrub(hSpan, this.heightInput, { dispatchChangeLive: true });
     hLabel.append(hSpan, this.heightInput);
 
@@ -271,7 +277,7 @@ export class CropModule implements PrymaModule {
     }
   }
 
-  private onSizeInputChange(): void {
+  private onSizeInputChange(commit = true): void {
     if (!this.active) return;
     const base = this.rect ?? {
       x: 0,
@@ -279,19 +285,26 @@ export class CropModule implements PrymaModule {
       w: this.hub.doc.getState().width,
       h: this.hub.doc.getState().height,
     };
+    const parsedW = Number.parseInt(this.widthInput.value, 10);
+    const parsedH = Number.parseInt(this.heightInput.value, 10);
+    if (!commit && (!Number.isFinite(parsedW) || parsedW < 1 || !Number.isFinite(parsedH) || parsedH < 1)) {
+      return;
+    }
     const nextW = Math.max(
       1,
-      Math.min(4096, Number.parseInt(this.widthInput.value, 10) || base.w)
+      Math.min(4096, Number.isFinite(parsedW) ? parsedW : base.w)
     );
     const nextH = Math.max(
       1,
-      Math.min(4096, Number.parseInt(this.heightInput.value, 10) || base.h)
+      Math.min(4096, Number.isFinite(parsedH) ? parsedH : base.h)
     );
     const nextX = Math.round(base.x + (base.w - nextW) * this.anchorX);
     const nextY = Math.round(base.y + (base.h - nextH) * this.anchorY);
     this.rect = { x: nextX, y: nextY, w: nextW, h: nextH };
-    this.pushLocalHistory();
-    this.syncOptionsUI();
+    if (commit) {
+      this.pushLocalHistory();
+      this.syncOptionsUI();
+    }
     this.emitState();
   }
 
@@ -763,10 +776,10 @@ export class CropModule implements PrymaModule {
   }
 
   private cursorForHandle(h: CropHandleId): string {
-    if (h === "nw" || h === "se") return "nwse-resize";
-    if (h === "ne" || h === "sw") return "nesw-resize";
-    if (h === "n" || h === "s") return "ns-resize";
-    return "ew-resize";
+    if (h === "nw" || h === "se") return CURSOR_NWSE_RESIZE;
+    if (h === "ne" || h === "sw") return CURSOR_NESW_RESIZE;
+    if (h === "n" || h === "s") return CURSOR_NS_RESIZE;
+    return CURSOR_EW_RESIZE;
   }
 
   private emitState(cursor = "default"): void {

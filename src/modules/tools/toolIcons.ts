@@ -5,7 +5,7 @@ function tablerIcon(paths: string): string {
 }
 
 export const POLYGONAL_LASSO_ICON = tablerIcon(
-  '<path d="M4.5 14l-1.5 -6l8 -5l9 4l-2 8l-9 2l-2.5 -1.5" /><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M5 17c0 1.42 .316 2.805 1 4" />'
+  '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255" /><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M5 17c0 1.42 .316 2.805 1 4" />'
 );
 
 /**

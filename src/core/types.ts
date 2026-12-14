@@ -107,6 +107,10 @@ export interface TimelinePlayRange {
   /** 0-based inclusive end frame */
   endFrame: number;
   color: string;
+  /** Optional node ID when this range automatically tracks a timeline track/folder */
+  linkedNodeId?: string;
+  /** When true, range start/end handles are locked against manual edits */
+  locked?: boolean;
 }
 
 export interface TimelineData {
@@ -120,11 +124,12 @@ export interface TimelineData {
   activeRangeId?: string | null;
 }
 
+export type UiColorScheme = "pastel" | "vivid" | "acid";
+
 /**
- * Standard interface palette (7 spectral colors on top, 7 derived colors below).
- * Used for layer/folder colors and document tab colors.
+ * Vivid interface palette (7 spectral colors on top, 7 derived colors below).
  */
-export const UI_COLORS = [
+export const VIVID_UI_COLORS = [
   "#FF2A4B", // Spectral Red
   "#FF7A00", // Spectral Orange
   "#FFD000", // Spectral Yellow
@@ -141,8 +146,99 @@ export const UI_COLORS = [
   "#E056FF", // Orchid
 ] as const;
 
+/**
+ * Pastel interface palette (default scheme: softer versions of the 14 UI colors).
+ */
+export const PASTEL_UI_COLORS = [
+  "#F06E82", // Pastel Red
+  "#F29958", // Pastel Orange
+  "#F2D35E", // Pastel Yellow
+  "#5FD68D", // Pastel Green
+  "#5ACFED", // Pastel Cyan
+  "#649AF2", // Pastel Blue
+  "#AA72F2", // Pastel Violet
+  "#EE68A8", // Pastel Crimson Fuchsia
+  "#F08880", // Pastel Coral Terracotta
+  "#F2BA54", // Pastel Gold Amber
+  "#B4EA62", // Pastel Lime
+  "#62E3C2", // Pastel Mint
+  "#826EF2", // Pastel Indigo
+  "#D57AF2", // Pastel Orchid
+] as const;
+
+/**
+ * Acid / Neon interface palette (ultra-bright electric colors).
+ */
+export const ACID_UI_COLORS = [
+  "#FF003C", // Acid Red
+  "#FF5E00", // Acid Orange
+  "#FFFF00", // Acid Yellow
+  "#00FF41", // Acid Green
+  "#00FFFF", // Acid Cyan
+  "#0055FF", // Acid Blue
+  "#B000FF", // Acid Violet
+  "#FF00AA", // Acid Fuchsia
+  "#FF4D4D", // Acid Coral
+  "#FFC800", // Acid Amber
+  "#BFFF00", // Acid Lime
+  "#00FFBF", // Acid Mint
+  "#5500FF", // Acid Indigo
+  "#FF00FF", // Acid Orchid
+] as const;
+
+export const UI_COLORS = VIVID_UI_COLORS;
+
 export const GUIDE_GRAY = "#808080";
 export const GUIDE_BLACK = "#000000";
+
+let activeUiColorScheme: UiColorScheme = "pastel";
+
+export function getUiColorScheme(): UiColorScheme {
+  return activeUiColorScheme;
+}
+
+export function setUiColorScheme(scheme: UiColorScheme): void {
+  activeUiColorScheme =
+    scheme === "vivid" || scheme === "acid" ? scheme : "pastel";
+}
+
+export function getUiColors(scheme: UiColorScheme = activeUiColorScheme): readonly string[] {
+  if (scheme === "vivid") return VIVID_UI_COLORS;
+  if (scheme === "acid") return ACID_UI_COLORS;
+  return PASTEL_UI_COLORS;
+}
+
+export function getGuideColors(scheme: UiColorScheme = activeUiColorScheme): readonly string[] {
+  const cols = getUiColors(scheme);
+  return [
+    GUIDE_GRAY,
+    ...cols.slice(0, 7),
+    GUIDE_BLACK,
+    ...cols.slice(7, 14),
+  ];
+}
+
+/**
+ * Maps any stored palette color (vivid or pastel) to the corresponding
+ * color in the currently active UI color scheme.
+ */
+export function resolveUiColor(hex: string): string {
+  if (hex.startsWith("palette:")) {
+    const idx = Number.parseInt(hex.slice(8), 10);
+    const cols = getUiColors();
+    if (Number.isInteger(idx) && idx >= 0 && idx < cols.length) {
+      return cols[idx];
+    }
+  }
+  const lower = hex.toLowerCase();
+  const vIdx = VIVID_UI_COLORS.findIndex((c) => c.toLowerCase() === lower);
+  if (vIdx !== -1) return getUiColors()[vIdx];
+  const pIdx = PASTEL_UI_COLORS.findIndex((c) => c.toLowerCase() === lower);
+  if (pIdx !== -1) return getUiColors()[pIdx];
+  const aIdx = ACID_UI_COLORS.findIndex((c) => c.toLowerCase() === lower);
+  if (aIdx !== -1) return getUiColors()[aIdx];
+  return hex;
+}
 
 /**
  * Guide palette (8×2 grid): gray & black in the first column vertically,
@@ -564,6 +660,8 @@ export interface CoreEventMap {
     overlay: TransformOverlayState | null;
   };
   "crop:state": CropOverlayState;
+  "layers:delete-active": Record<string, never>;
+  "settings:color-scheme-changed": { scheme: UiColorScheme };
 }
 
 /**

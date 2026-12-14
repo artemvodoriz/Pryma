@@ -1,7 +1,12 @@
 import {
   attachLabelScrub,
   createToggleSwitch,
-  GUIDE_COLORS,
+  CURSOR_EW_RESIZE,
+  CURSOR_MOVE,
+  CURSOR_NS_RESIZE,
+  CURSOR_POINTER,
+  getGuideColors,
+  resolveUiColor,
   type GuideLine,
   type GuideLineStyle,
   type PixelGridMode,
@@ -323,7 +328,7 @@ export class RulersModule implements PrymaModule {
     const colorRow = document.createElement("div");
     colorRow.className = "pryma-ruler-color-grid";
 
-    for (const hex of GUIDE_COLORS) {
+    for (const hex of getGuideColors()) {
       const swatch = document.createElement("button");
       swatch.type = "button";
       swatch.className = "pryma-ruler-color-dot";
@@ -654,13 +659,13 @@ export class RulersModule implements PrymaModule {
     const onTopPointerMove = (e: PointerEvent) => {
       if (!this.visible || this.dragGuide) return;
       const hitX = this.findGuideNearScreen("x", e.clientX);
-      this.topCanvas.style.cursor = hitX ? "ew-resize" : "row-resize";
+      this.topCanvas.style.cursor = hitX ? CURSOR_EW_RESIZE : CURSOR_NS_RESIZE;
     };
 
     const onLeftPointerMove = (e: PointerEvent) => {
       if (!this.visible || this.dragGuide) return;
       const hitY = this.findGuideNearScreen("y", e.clientY);
-      this.leftCanvas.style.cursor = hitY ? "ns-resize" : "col-resize";
+      this.leftCanvas.style.cursor = hitY ? CURSOR_NS_RESIZE : CURSOR_EW_RESIZE;
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -683,6 +688,9 @@ export class RulersModule implements PrymaModule {
     );
 
     this.unsubscribers.push(
+      this.hub.events.on("settings:color-scheme-changed", () => {
+        this.scheduleRender();
+      }),
       () => {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("pointerdown", onWindowPointerDown);
@@ -806,10 +814,10 @@ export class RulersModule implements PrymaModule {
       guide.angleDeg !== 0 &&
       guide.angleDeg !== 90;
     document.body.style.cursor = isAngled
-      ? "move"
+      ? CURSOR_MOVE
       : guide.axis === "x"
-        ? "ew-resize"
-        : "ns-resize";
+        ? CURSOR_EW_RESIZE
+        : CURSOR_NS_RESIZE;
 
     if (isNew) {
       this.updateGuideDrag(e);
@@ -1057,7 +1065,7 @@ export class RulersModule implements PrymaModule {
       const nextId = hit ? hit.id : null;
       if (nextId !== hoveredOptionId) {
         hoveredOptionId = nextId;
-        pickerCanvas.style.cursor = hit ? "pointer" : "default";
+        pickerCanvas.style.cursor = hit ? CURSOR_POINTER : "default";
         renderAnglePicker();
       }
     });
@@ -1143,7 +1151,7 @@ export class RulersModule implements PrymaModule {
     colorRow.className = "pryma-ruler-color-grid";
 
     const colorDots: HTMLButtonElement[] = [];
-    for (const hex of GUIDE_COLORS) {
+    for (const hex of getGuideColors()) {
       const dot = document.createElement("button");
       dot.type = "button";
       dot.className = "pryma-ruler-color-dot";
@@ -1373,7 +1381,7 @@ export class RulersModule implements PrymaModule {
         continue;
       }
       if (g.axis !== "x") continue;
-      ctx.fillStyle = g.color ?? this.guideColor;
+      ctx.fillStyle = resolveUiColor(g.color ?? this.guideColor);
       const gx = Math.round(offsetPanX + g.pos * zoom);
       ctx.fillRect(gx - 1, RULER_SIZE - 5, 3, 5);
     }
@@ -1453,7 +1461,7 @@ export class RulersModule implements PrymaModule {
         continue;
       }
       if (g.axis !== "y") continue;
-      ctx.fillStyle = g.color ?? this.guideColor;
+      ctx.fillStyle = resolveUiColor(g.color ?? this.guideColor);
       const gy = Math.round(offsetPanY + g.pos * zoom);
       ctx.fillRect(RULER_SIZE - 5, gy - 1, 5, 3);
     }

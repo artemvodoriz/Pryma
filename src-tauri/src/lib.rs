@@ -36,11 +36,16 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
   }
 }
 
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+  app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![write_pryma_file, read_pryma_file, read_clipboard_image])
+    .invoke_handler(tauri::generate_handler![write_pryma_file, read_pryma_file, read_clipboard_image, quit_app])
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {

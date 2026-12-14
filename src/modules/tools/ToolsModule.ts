@@ -642,8 +642,9 @@ export class ToolsModule implements PrymaModule {
     const lassoBtn = this.buttonMap.get("lasso");
     if (!lassoBtn) return;
     const poly =
-      this.polygonalLasso ||
-      (this.activeTool === "lasso" && this.isStepSnapDown);
+      this.activeTool === "lasso"
+        ? this.polygonalLasso !== this.isStepSnapDown
+        : this.polygonalLasso;
     lassoBtn.innerHTML = poly
       ? POLYGONAL_LASSO_ICON
       : (TOOL_ICONS.lasso ?? "");
@@ -735,7 +736,13 @@ export class ToolsModule implements PrymaModule {
 
       if (
         this.hub.hotkeys.matches(e, "selection.clear") ||
-        (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Backspace")
+        (!e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          (e.code === "Backspace" ||
+            e.code === "Delete" ||
+            e.key === "Backspace" ||
+            e.key === "Delete"))
       ) {
         const target = e.target;
         const isInputFocused =
@@ -747,11 +754,14 @@ export class ToolsModule implements PrymaModule {
         if (
           !isInputFocused &&
           !this.isTransforming &&
-          this.hub.doc.hasActiveDocument() &&
-          this.hub.doc.getState().hasSelection
+          this.hub.doc.hasActiveDocument()
         ) {
           e.preventDefault();
-          this.clearSelectionPixels();
+          if (this.hub.doc.getState().hasSelection) {
+            this.clearSelectionPixels();
+          } else {
+            this.hub.events.emit("layers:delete-active", {});
+          }
           return;
         }
       }
@@ -2226,7 +2236,7 @@ export class ToolsModule implements PrymaModule {
         rect: normalizeRect(e.x, e.y, e.x, e.y),
       });
     } else {
-      const poly = this.polygonalLasso || e.metaKey || e.ctrlKey;
+      const poly = this.polygonalLasso !== (e.metaKey || e.ctrlKey);
       this.isPolygonalSelecting = poly;
       this.lassoPoints = [{ x: e.x, y: e.y }];
       this.polyHoverPoint = { x: e.x, y: e.y };

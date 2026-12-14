@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { AppShell } from "./AppShell";
 import { CommandManager } from "./CommandManager";
 import { DocumentStore } from "./DocumentStore";
@@ -5,12 +6,14 @@ import { EventBus } from "./EventBus";
 import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
 import { ModuleRegistry, type ModuleConfig } from "./ModuleRegistry";
 import { SettingsModal } from "./SettingsModal";
-import type {
-  DocumentNode,
-  LayerBadgeContributor,
-  LayerContextMenuContributor,
-  LayerContextSubmenu,
-  LayoutSlots,
+import {
+  setUiColorScheme,
+  type DocumentNode,
+  type LayerBadgeContributor,
+  type LayerContextMenuContributor,
+  type LayerContextSubmenu,
+  type LayoutSlots,
+  type UiColorScheme,
 } from "./types";
 
 /**
@@ -28,6 +31,9 @@ export class PrymaHub {
 
   /** Active UI language code. */
   language: "en" = "en";
+
+  /** Active UI color scheme ("pastel" by default, or "vivid"). */
+  colorScheme: UiColorScheme = "pastel";
 
   /** Maximum in-memory history steps (default 100). */
   maxHistorySteps = 100;
@@ -49,6 +55,7 @@ export class PrymaHub {
 
   constructor(root: HTMLElement) {
     this.loadHistoryPrefs();
+    this.loadColorScheme();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
     this.history = new CommandManager(this.events, this.maxHistorySteps);
@@ -99,7 +106,25 @@ export class PrymaHub {
       setOpen(false);
       this.settings.open();
     });
-    dropdown.appendChild(settingsBtn);
+
+    const sep = document.createElement("div");
+    sep.className = "pryma-menubar-sep";
+
+    const quitBtn = document.createElement("button");
+    quitBtn.type = "button";
+    quitBtn.className = "pryma-menubar-option";
+    const quitLbl = document.createElement("span");
+    quitLbl.textContent = "Quit Pryma";
+    const quitSc = document.createElement("span");
+    quitSc.className = "pryma-menubar-shortcut";
+    quitSc.textContent = formatHotkeyCombo("Mod+KeyQ");
+    quitBtn.append(quitLbl, quitSc);
+    quitBtn.addEventListener("click", () => {
+      setOpen(false);
+      this.quitApp();
+    });
+
+    dropdown.append(settingsBtn, sep, quitBtn);
 
     btn.addEventListener("pointerdown", (e) => e.stopPropagation());
     btn.addEventListener("click", (e) => {
@@ -136,6 +161,37 @@ export class PrymaHub {
 
     wrap.append(btn, dropdown);
     this.ui.menuBar.prepend(wrap);
+  }
+
+  private quitApp(): void {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void invoke("quit_app");
+      return;
+    }
+    window.close();
+  }
+
+  setColorScheme(scheme: UiColorScheme): void {
+    this.colorScheme =
+      scheme === "vivid" || scheme === "acid" ? scheme : "pastel";
+    setUiColorScheme(this.colorScheme);
+    try {
+      localStorage.setItem("pryma:color-scheme", this.colorScheme);
+    } catch {
+      // Ignore storage errors
+    }
+    this.events.emit("settings:color-scheme-changed", { scheme: this.colorScheme });
+  }
+
+  private loadColorScheme(): void {
+    try {
+      const raw = localStorage.getItem("pryma:color-scheme");
+      this.colorScheme =
+        raw === "vivid" || raw === "acid" ? raw : "pastel";
+    } catch {
+      this.colorScheme = "pastel";
+    }
+    setUiColorScheme(this.colorScheme);
   }
 
   saveHistoryPrefs(): void {

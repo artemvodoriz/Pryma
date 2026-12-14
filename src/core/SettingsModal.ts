@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   formatHotkeyCombo,
   keyboardEventToCombo,
@@ -5,11 +7,25 @@ import {
   type HotkeyCategory,
 } from "./HotkeysRegistry";
 import type { PrymaHub } from "./Hub";
+import { getUiColors, type UiColorScheme } from "./types";
 import { attachLabelScrub, createToggleSwitch } from "./uiWidgets";
 
 export type SettingsTabId = "general" | "hotkeys" | "modules";
 
 const STORAGE_LANG_KEY = "pryma:language";
+
+const EXPORTABLE_SETTINGS_KEYS = [
+  "pryma:language",
+  "pryma:color-scheme",
+  "pryma:history-prefs",
+  "pryma:hotkeys:v1",
+  "pryma:right-dock-layout",
+  "pryma:modules:disabled",
+  "pryma:modules:deleted",
+  "pryma:pasteboard-prefs",
+  "pryma:timeline:height",
+  "pryma:timeline:tracks-width",
+] as const;
 
 const CATEGORY_ORDER: HotkeyCategory[] = [
   "Tools",
@@ -183,7 +199,56 @@ export class SettingsModal {
     });
 
     row.append(lbl, select);
-    block.append(header, row);
+
+    const schemeRow = document.createElement("label");
+    schemeRow.className = "pryma-modal-field";
+    const schemeLbl = document.createElement("span");
+    schemeLbl.textContent = "Color Scheme";
+
+    const schemeSelect = document.createElement("select");
+    schemeSelect.className = "pryma-modal-input";
+    for (const [val, text] of [
+      ["pastel", "Pastel (Default)"],
+      ["vivid", "Vivid"],
+      ["acid", "Acid"],
+    ] as const) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = text;
+      schemeSelect.appendChild(o);
+    }
+    schemeSelect.value = this.hub.colorScheme;
+
+    const palettePreview = document.createElement("div");
+    palettePreview.style.display = "grid";
+    palettePreview.style.gridTemplateColumns = "repeat(7, 12px)";
+    palettePreview.style.gap = "4px";
+    palettePreview.style.alignSelf = "flex-end";
+    palettePreview.style.marginTop = "4px";
+    const renderPalettePreview = (scheme: UiColorScheme) => {
+      palettePreview.innerHTML = "";
+      for (const hex of getUiColors(scheme)) {
+        const dot = document.createElement("span");
+        dot.style.width = "12px";
+        dot.style.height = "12px";
+        dot.style.borderRadius = "3px";
+        dot.style.backgroundColor = hex;
+        dot.title = hex;
+        palettePreview.appendChild(dot);
+      }
+    };
+    renderPalettePreview(this.hub.colorScheme);
+
+    schemeSelect.addEventListener("change", () => {
+      const v = schemeSelect.value;
+      const next: UiColorScheme =
+        v === "vivid" || v === "acid" ? v : "pastel";
+      this.hub.setColorScheme(next);
+      renderPalettePreview(next);
+    });
+
+    schemeRow.append(schemeLbl, schemeSelect);
+    block.append(header, row, schemeRow, palettePreview);
 
     const historyBlock = document.createElement("div");
     historyBlock.className = "pryma-modal-field is-stacked";
@@ -248,7 +313,158 @@ export class SettingsModal {
     savedRow.style.opacity = this.hub.saveHistoryInFile ? "1" : "0.5";
 
     historyBlock.append(historyHeader, maxRow, saveHistSwitch.row, savedRow);
-    this.contentEl.append(block, historyBlock);
+
+    const backupBlock = document.createElement("div");
+    backupBlock.className = "pryma-modal-field is-stacked";
+    const backupHeader = document.createElement("span");
+    backupHeader.textContent = "Settings Backup & Migration";
+
+    const backupRow = document.createElement("div");
+    backupRow.style.display = "flex";
+    backupRow.style.gap = "8px";
+    backupRow.style.alignItems = "center";
+
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "pryma-btn-compact";
+    exportBtn.textContent = "Export Settings...";
+    exportBtn.title = "Save all app preferences, hotkeys, and layout to a JSON file";
+
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "pryma-btn-compact";
+    importBtn.textContent = "Import Settings...";
+    importBtn.title = "Load app preferences, hotkeys, and layout from a JSON file";
+
+    const statusEl = document.createElement("span");
+    statusEl.className = "pryma-settings-desc";
+
+    exportBtn.addEventListener("click", () => {
+      void this.exportSettingsFile(statusEl);
+    });
+    importBtn.addEventListener("click", () => {
+      void this.importSettingsFile(statusEl);
+    });
+
+    backupRow.append(exportBtn, importBtn);
+    backupBlock.append(backupHeader, backupRow, statusEl);
+
+    this.contentEl.append(block, historyBlock, backupBlock);
+  }
+
+  private async exportSettingsFile(statusEl: HTMLElement): Promise<void> {
+    const settings: Record<string, string> = {};
+    for (const key of EXPORTABLE_SETTINGS_KEYS) {
+      try {
+        const val = localStorage.getItem(key);
+        if (val !== null) settings[key] = val;
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    const payload = JSON.stringify(
+      {
+        app: "Pryma",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        settings,
+      },
+      null,
+      2
+    );
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const path = await saveDialog({
+          defaultPath: "pryma-settings.json",
+          filters: [{ name: "Pryma Settings", extensions: ["json"] }],
+        });
+        if (!path) return;
+        const bytes = Array.from(new TextEncoder().encode(payload));
+        await invoke("write_pryma_file", { path, data: bytes });
+        statusEl.textContent = "Settings exported.";
+      } catch {
+        statusEl.textContent = "Failed to export settings.";
+      }
+      return;
+    }
+
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "pryma-settings.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    statusEl.textContent = "Settings exported.";
+  }
+
+  private async importSettingsFile(statusEl: HTMLElement): Promise<void> {
+    let rawText: string | null = null;
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const selected = await openDialog({
+          multiple: false,
+          filters: [{ name: "Pryma Settings", extensions: ["json"] }],
+        });
+        const path = typeof selected === "string" ? selected : null;
+        if (!path) return;
+        const bytes = await invoke<number[]>("read_pryma_file", { path });
+        rawText = new TextDecoder().decode(new Uint8Array(bytes));
+      } catch {
+        statusEl.textContent = "Failed to read settings file.";
+        return;
+      }
+    } else {
+      rawText = await new Promise<string | null>((resolve) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".json,application/json";
+        input.onchange = () => {
+          const file = input.files?.[0];
+          if (!file) {
+            resolve(null);
+            return;
+          }
+          void file.text().then(resolve, () => resolve(null));
+        };
+        input.click();
+      });
+      if (!rawText) return;
+    }
+
+    try {
+      const parsed = JSON.parse(rawText) as {
+        app?: string;
+        settings?: Record<string, unknown>;
+      };
+      if (parsed?.app !== "Pryma" || !parsed.settings || typeof parsed.settings !== "object") {
+        statusEl.textContent = "Invalid Pryma settings file.";
+        return;
+      }
+      const allowed = new Set<string>(EXPORTABLE_SETTINGS_KEYS);
+      for (const [key, val] of Object.entries(parsed.settings)) {
+        if (allowed.has(key) && typeof val === "string") {
+          localStorage.setItem(key, val);
+        }
+      }
+
+      const nextScheme = localStorage.getItem("pryma:color-scheme");
+      this.hub.setColorScheme(
+        nextScheme === "vivid" || nextScheme === "acid" ? nextScheme : "pastel"
+      );
+
+      const hasDirty = this.hub.doc.getTabs().some((t) => t.dirty);
+      if (!hasDirty) {
+        window.location.reload();
+        return;
+      }
+      statusEl.textContent =
+        "Settings imported. Restart Pryma to apply dock & module layout.";
+    } catch {
+      statusEl.textContent = "Invalid JSON settings file.";
+    }
   }
 
   private renderHotkeysTab(): void {

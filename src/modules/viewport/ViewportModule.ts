@@ -1,11 +1,21 @@
 import {
+  buildSvgCursor,
   buildUnifiedLayerBuffer,
   compositeNodeTree,
+  CURSOR_CROSSHAIR,
+  CURSOR_EW_RESIZE,
+  CURSOR_GRAB,
+  CURSOR_GRABBING,
+  CURSOR_LAYER_PICK,
+  CURSOR_MOVE,
+  CURSOR_NOT_ALLOWED,
+  CURSOR_NS_RESIZE,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
   getAirbrushMask,
   getBrushMask,
   packedToHex,
+  resolveUiColor,
   unpackRgba,
   type AirbrushParams,
   type BrushResizePreview,
@@ -48,14 +58,14 @@ function buildToolCursor(paths: string, badge?: "add" | "subtract"): string {
       : badge === "subtract"
         ? '<path d="M16 19h6"/>'
         : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}${badgePath}</g><g transform="translate(8, 2) scale(0.625)"><g stroke="#000" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}${badgePath}</g><g transform="translate(4, 0) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 20, crosshair`;
 }
 
 const FREE_LASSO_PATHS =
   '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
 const POLY_LASSO_PATHS =
-  '<path d="M4.5 14l-1.5 -6l8 -5l9 4l-2 8l-9 2l-2.5 -1.5"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
+  '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
 
 const LASSO_CURSORS: Record<string, string> = {
   "free-replace": buildToolCursor(FREE_LASSO_PATHS),
@@ -91,8 +101,12 @@ const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   lasso: buildToolCursor(
     '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>'
   ),
-  zoom: buildToolCursor(
-    '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>'
+  zoom: buildSvgCursor(
+    '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>',
+    10,
+    10,
+    "zoom-in",
+    true
   ),
 };
 
@@ -148,6 +162,8 @@ export class ViewportModule implements PrymaModule {
   private isShiftDown = false;
   private isAltDown = false;
   private isCmdDown = false;
+  private isMetaDown = false;
+  private isCtrlDown = false;
   private lassoPolygonal = false;
   private lassoMode: "replace" | "add" | "subtract" = "replace";
   private spacePressTime = 0;
@@ -466,6 +482,9 @@ export class ViewportModule implements PrymaModule {
         this.updateCursorStyle();
         this.scheduleRender();
       }),
+      this.hub.events.on("settings:color-scheme-changed", () => {
+        this.scheduleRender();
+      }),
       this.hub.events.on("viewport:grid-mode", ({ mode }) => {
         this.gridMode = mode;
         this.scheduleRender();
@@ -550,8 +569,42 @@ export class ViewportModule implements PrymaModule {
         this.panStartY = e.clientY;
         this.panOriginX = this.panX;
         this.panOriginY = this.panY;
-        this.canvas.style.cursor = "grabbing";
-        this.canvas.setPointerCapture(e.pointerId);
+        this.canvas.style.cursor = CURSOR_GRABBING;
+        if (
+        e.button === 0 &&
+        e.altKey &&
+        e.metaKey &&
+        !e.ctrlKey &&
+        !this.isSpaceDown &&
+        this.hub.doc.hasActiveDocument()
+      ) {
+        e.preventDefault();
+        const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+        const hitLayerId = this.findTopLayerAtPixel(px, py);
+        if (hitLayerId) {
+          this.hub.doc.setActiveNode(hitLayerId);
+        }
+        return;
+      }
+
+      this.canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+
+      if (
+        e.button === 0 &&
+        e.altKey &&
+        e.metaKey &&
+        !e.ctrlKey &&
+        !this.isSpaceDown &&
+        this.hub.doc.hasActiveDocument()
+      ) {
+        e.preventDefault();
+        const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
+        const hitLayerId = this.findTopLayerAtPixel(px, py);
+        if (hitLayerId) {
+          this.hub.doc.setActiveNode(hitLayerId);
+        }
         return;
       }
 
@@ -728,11 +781,26 @@ export class ViewportModule implements PrymaModule {
       } else if (e.key === "Alt" && !this.isAltDown) {
         this.isAltDown = true;
         changed = true;
-      } else if ((e.key === "Meta" || e.key === "Control") && !this.isCmdDown) {
-        this.isCmdDown = true;
-        changed = true;
+      } else if (e.key === "Meta") {
+        if (!this.isMetaDown) {
+          this.isMetaDown = true;
+          changed = true;
+        }
+        if (!this.isCmdDown) {
+          this.isCmdDown = true;
+          changed = true;
+        }
+      } else if (e.key === "Control") {
+        if (!this.isCtrlDown) {
+          this.isCtrlDown = true;
+          changed = true;
+        }
+        if (!this.isCmdDown) {
+          this.isCmdDown = true;
+          changed = true;
+        }
       }
-      if (changed && this.activeTool === "lasso") {
+      if (changed) {
         this.updateCursorStyle();
       }
     };
@@ -745,21 +813,43 @@ export class ViewportModule implements PrymaModule {
       } else if (e.key === "Alt" && this.isAltDown) {
         this.isAltDown = false;
         changed = true;
-      } else if ((e.key === "Meta" || e.key === "Control") && this.isCmdDown) {
-        this.isCmdDown = false;
-        changed = true;
+      } else if (e.key === "Meta") {
+        if (this.isMetaDown) {
+          this.isMetaDown = false;
+          changed = true;
+        }
+        if (this.isCmdDown && !this.isCtrlDown) {
+          this.isCmdDown = false;
+          changed = true;
+        }
+      } else if (e.key === "Control") {
+        if (this.isCtrlDown) {
+          this.isCtrlDown = false;
+          changed = true;
+        }
+        if (this.isCmdDown && !this.isMetaDown) {
+          this.isCmdDown = false;
+          changed = true;
+        }
       }
-      if (changed && this.activeTool === "lasso") {
+      if (changed) {
         this.updateCursorStyle();
       }
     };
 
     const onWindowBlur = () => {
-      const hadMods = this.isShiftDown || this.isAltDown || this.isCmdDown;
+      const hadMods =
+        this.isShiftDown ||
+        this.isAltDown ||
+        this.isCmdDown ||
+        this.isMetaDown ||
+        this.isCtrlDown;
       this.isShiftDown = false;
       this.isAltDown = false;
       this.isCmdDown = false;
-      if (this.isSpaceDown || (hadMods && this.activeTool === "lasso")) {
+      this.isMetaDown = false;
+      this.isCtrlDown = false;
+      if (this.isSpaceDown || hadMods) {
         this.isSpaceDown = false;
         this.updateCursorStyle();
         this.scheduleRender();
@@ -827,17 +917,17 @@ export class ViewportModule implements PrymaModule {
         const sy = drawY + (g.anchorY ?? 0) * this.zoom;
         const dist = Math.abs((mx - sx) * uy - (my - sy) * ux);
         if (dist <= threshold) {
-          this.canvas.style.cursor = "move";
+          this.canvas.style.cursor = CURSOR_MOVE;
           return;
         }
       } else if (g.axis === "x") {
         if (Math.abs(mx - (drawX + g.pos * this.zoom)) <= threshold) {
-          this.canvas.style.cursor = "ew-resize";
+          this.canvas.style.cursor = CURSOR_EW_RESIZE;
           return;
         }
       } else {
         if (Math.abs(my - (drawY + g.pos * this.zoom)) <= threshold) {
-          this.canvas.style.cursor = "ns-resize";
+          this.canvas.style.cursor = CURSOR_NS_RESIZE;
           return;
         }
       }
@@ -857,11 +947,67 @@ export class ViewportModule implements PrymaModule {
     return !layers.some((layer) => layer.visible);
   }
 
+  private isLayerPickActive(): boolean {
+    return (
+      this.isAltDown &&
+      this.isMetaDown &&
+      !this.isCtrlDown &&
+      !this.isSpaceDown &&
+      !this.isPanning
+    );
+  }
+
+  private findTopLayerAtPixel(px: number, py: number): string | null {
+    const state = this.hub.doc.getState();
+    if (px < 0 || py < 0 || px >= state.width || py >= state.height) {
+      return null;
+    }
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const scan = (
+      nodes: DocumentNode[],
+      accDx: number,
+      accDy: number
+    ): string | null => {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        const ov = overrides.get(node.id);
+        if (
+          !node.visible ||
+          node.opacity <= 0 ||
+          ov?.hiddenByTimeline ||
+          (ov && ov.opacityMultiplier <= 0) ||
+          node.maskMode !== "normal"
+        ) {
+          continue;
+        }
+        const dx = accDx + (ov?.dx ?? 0);
+        const dy = accDy + (ov?.dy ?? 0);
+        if (node.kind === "folder") {
+          const found = scan(node.children, dx, dy);
+          if (found) return found;
+        } else {
+          const lx = px - dx;
+          const ly = py - dy;
+          if (lx >= 0 && ly >= 0 && lx < state.width && ly < state.height) {
+            const pixel = node.pixels[ly * state.width + lx];
+            if (((pixel >>> 24) & 0xff) > 0) {
+              return node.id;
+            }
+          }
+        }
+      }
+      return null;
+    };
+    return scan(state.nodes, 0, 0);
+  }
+
   private updateCursorStyle(): void {
     if (this.isPanning) {
-      this.canvas.style.cursor = "grabbing";
+      this.canvas.style.cursor = CURSOR_GRABBING;
     } else if (this.isSpaceDown || this.activeTool === "hand") {
-      this.canvas.style.cursor = "grab";
+      this.canvas.style.cursor = CURSOR_GRAB;
+    } else if (this.isLayerPickActive()) {
+      this.canvas.style.cursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
       this.canvas.style.cursor = TOOL_CURSORS.zoom!;
     } else if (this.activeTool === "eyedropper") {
@@ -873,9 +1019,9 @@ export class ViewportModule implements PrymaModule {
     } else if (this.cropOverlay?.active) {
       this.canvas.style.cursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
-      this.canvas.style.cursor = "not-allowed";
+      this.canvas.style.cursor = CURSOR_NOT_ALLOWED;
     } else if (this.activeTool === "lasso") {
-      const poly = this.lassoPolygonal || this.isCmdDown;
+      const poly = this.lassoPolygonal !== this.isCmdDown;
       const effectiveMode = this.isShiftDown
         ? "add"
         : this.isAltDown
@@ -884,7 +1030,7 @@ export class ViewportModule implements PrymaModule {
       const key = `${poly ? "poly" : "free"}-${effectiveMode}`;
       this.canvas.style.cursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
     } else {
-      this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? "crosshair";
+      this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? CURSOR_CROSSHAIR;
     }
   }
 
@@ -1662,7 +1808,7 @@ export class ViewportModule implements PrymaModule {
     const span = this.viewWidth + this.viewHeight + 200;
 
     const drawLine = (guide: GuideLine, isPreview: boolean) => {
-      const hex = guide.color ?? this.guideColor;
+      const hex = resolveUiColor(guide.color ?? this.guideColor);
       const style = guide.style ?? this.guideStyle;
       const opacity = guide.opacity ?? this.guideOpacity;
 

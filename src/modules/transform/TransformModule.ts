@@ -1,6 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   attachLabelScrub,
+  CURSOR_CROSSHAIR,
+  CURSOR_EW_RESIZE,
+  CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
+  CURSOR_ROTATE,
   packRgba,
   type Command,
   type GuideLine,
@@ -21,10 +28,6 @@ import {
 } from "./rotSprite";
 
 type TransformSamplingMode = "rotsprite" | "nearest" | "bicubic";
-
-const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-)}") 10 10, crosshair`;
 
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type DragMode =
@@ -1173,7 +1176,7 @@ export class TransformModule implements PrymaModule {
         isRotateHandle: false,
         isAnchor: true,
         inside: true,
-        cursor: "crosshair",
+        cursor: CURSOR_CROSSHAIR,
       };
     }
 
@@ -1192,7 +1195,7 @@ export class TransformModule implements PrymaModule {
         isRotateHandle: false,
         isAnchor: false,
         inside: false,
-        cursor: "ew-resize",
+        cursor: CURSOR_EW_RESIZE,
       };
     }
 
@@ -1208,7 +1211,7 @@ export class TransformModule implements PrymaModule {
         isRotateHandle: false,
         isAnchor: false,
         inside: false,
-        cursor: "ns-resize",
+        cursor: CURSOR_NS_RESIZE,
       };
     }
 
@@ -1224,19 +1227,19 @@ export class TransformModule implements PrymaModule {
         isRotateHandle: true,
         isAnchor: false,
         inside: false,
-        cursor: ROTATE_CURSOR,
+        cursor: CURSOR_ROTATE,
       };
     }
 
     const handles: Array<{ id: HandleId; x: number; y: number; cursor: string }> = [
-      { id: "nw", x: 0, y: 0, cursor: "nwse-resize" },
-      { id: "n", x: tr.width / 2, y: 0, cursor: "ns-resize" },
-      { id: "ne", x: tr.width, y: 0, cursor: "nesw-resize" },
-      { id: "e", x: tr.width, y: tr.height / 2, cursor: "ew-resize" },
-      { id: "se", x: tr.width, y: tr.height, cursor: "nwse-resize" },
-      { id: "s", x: tr.width / 2, y: tr.height, cursor: "ns-resize" },
-      { id: "sw", x: 0, y: tr.height, cursor: "nesw-resize" },
-      { id: "w", x: 0, y: tr.height / 2, cursor: "ew-resize" },
+      { id: "nw", x: 0, y: 0, cursor: CURSOR_NWSE_RESIZE },
+      { id: "n", x: tr.width / 2, y: 0, cursor: CURSOR_NS_RESIZE },
+      { id: "ne", x: tr.width, y: 0, cursor: CURSOR_NESW_RESIZE },
+      { id: "e", x: tr.width, y: tr.height / 2, cursor: CURSOR_EW_RESIZE },
+      { id: "se", x: tr.width, y: tr.height, cursor: CURSOR_NWSE_RESIZE },
+      { id: "s", x: tr.width / 2, y: tr.height, cursor: CURSOR_NS_RESIZE },
+      { id: "sw", x: 0, y: tr.height, cursor: CURSOR_NESW_RESIZE },
+      { id: "w", x: 0, y: tr.height / 2, cursor: CURSOR_EW_RESIZE },
     ];
 
     for (const h of handles) {
@@ -1266,7 +1269,7 @@ export class TransformModule implements PrymaModule {
       isRotateHandle: false,
       isAnchor: false,
       inside,
-      cursor: inside ? "move" : ROTATE_CURSOR,
+      cursor: inside ? CURSOR_MOVE : CURSOR_ROTATE,
     };
   }
 

@@ -1,13 +1,17 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   BLEND_MODE_LABELS,
+  extractWindowFromUnified,
+  getUiColors,
   MASK_MODE_LABELS,
-  UI_COLORS,
+  resolveUiColor,
   type BlendMode,
   type DocumentNode,
   type FolderNode,
   type MaskMode,
   type PrymaHub,
   type PrymaModule,
+  type TimelineTrack,
 } from "../../core";
 import {
   createAddNodeCommand,
@@ -45,6 +49,7 @@ type LayerClipboardItem =
   | {
       kind: "node";
       node: DocumentNode;
+      tracks: TimelineTrack[];
       sourceWidth: number;
       sourceHeight: number;
     }
@@ -107,6 +112,7 @@ export class LayersModule implements PrymaModule {
   private contextMenuEl: HTMLElement | null = null;
   private fxPopoverEl: HTMLElement | null = null;
   private clipboard: LayerClipboardItem | null = null;
+  private preferInternalClipboard = false;
   private lastCopyAt = 0;
   private lastPasteAt = 0;
   private readonly unsubscribers: Array<() => void> = [];
@@ -244,6 +250,12 @@ export class LayersModule implements PrymaModule {
           }
         }
         this.syncDeleteButton();
+      }),
+      this.hub.events.on("layers:delete-active", () => {
+        this.handleDeleteActive();
+      }),
+      this.hub.events.on("settings:color-scheme-changed", () => {
+        this.renderTree();
       })
     );
 
@@ -259,6 +271,11 @@ export class LayersModule implements PrymaModule {
       if (this.hub.hotkeys.matches(e, "layers.new-folder")) {
         e.preventDefault();
         this.handleAddNode("folder");
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.duplicate")) {
+        e.preventDefault();
+        this.handleDuplicate();
         return;
       }
 
@@ -278,7 +295,7 @@ export class LayersModule implements PrymaModule {
       } else if (e.code === "KeyV") {
         e.preventDefault();
         this.lastPasteAt = performance.now();
-        this.handlePaste();
+        void this.handlePaste();
       }
     };
 
@@ -295,18 +312,35 @@ export class LayersModule implements PrymaModule {
       if (this.isInputFocused(e.target)) return;
       e.preventDefault();
       if (performance.now() - this.lastPasteAt < 80) return;
-      this.handlePaste();
+      const items = e.clipboardData?.items;
+      let imageBlob: Blob | undefined;
+      if (items) {
+        for (const item of items) {
+          if (item.type.startsWith("image/")) {
+            imageBlob = item.getAsFile() ?? undefined;
+            break;
+          }
+        }
+      }
+      void this.handlePaste(imageBlob);
+    };
+
+    const onWindowBlur = () => {
+      // If user switches to another app (e.g. Photoshop or browser), prefer OS clipboard on next Paste
+      this.preferInternalClipboard = false;
     };
 
     window.addEventListener("keydown", onKeyDown);
     document.addEventListener("copy", onCopy);
     document.addEventListener("paste", onPaste);
+    window.addEventListener("blur", onWindowBlur);
     window.addEventListener("pointermove", this.onWindowPointerMove);
     window.addEventListener("pointerup", this.onWindowPointerUp);
     this.unsubscribers.push(() => {
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("paste", onPaste);
+      window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("pointermove", this.onWindowPointerMove);
       window.removeEventListener("pointerup", this.onWindowPointerUp);
     });
@@ -344,11 +378,43 @@ export class LayersModule implements PrymaModule {
   private handleDeleteActive(): void {
     const state = this.hub.doc.getState();
     const active = this.hub.doc.getActiveNode();
-    if (!active) return;
-    if (state.nodes.length <= 1 && active.parentId === null) {
-      return;
+    const targetIds =
+      this.selectedIds.size > 1
+        ? Array.from(this.selectedIds)
+        : active
+          ? [active.id]
+          : [];
+    if (targetIds.length === 0) return;
+
+    const targetSet = new Set(targetIds);
+    // Filter out descendants whose ancestor folder is already in the deletion set
+    const topTargets = targetIds.filter((id) => {
+      let cur = this.hub.doc.findNode(id);
+      while (cur && cur.parentId) {
+        if (targetSet.has(cur.parentId)) return false;
+        cur = this.hub.doc.findNode(cur.parentId);
+      }
+      return true;
+    });
+
+    // Ensure at least one root node remains in the document
+    const rootDeletes = topTargets.filter((id) => {
+      const n = this.hub.doc.findNode(id);
+      return n?.parentId === null;
+    });
+    if (state.nodes.length - rootDeletes.length < 1) {
+      if (topTargets.length === 1) return;
+      // Skip the last root node if deleting multiple
+      const skipId = rootDeletes[rootDeletes.length - 1];
+      const idx = topTargets.indexOf(skipId);
+      if (idx !== -1) topTargets.splice(idx, 1);
     }
-    this.hub.history.execute(createRemoveNodeCommand(this.hub.doc, active.id));
+
+    for (const id of topTargets) {
+      if (this.hub.doc.findNode(id)) {
+        this.hub.history.execute(createRemoveNodeCommand(this.hub.doc, id));
+      }
+    }
   }
 
   private syncDeleteButton(): void {
@@ -597,7 +663,7 @@ export class LayersModule implements PrymaModule {
         : "Hide";
     if (hiddenByAncestor) row.classList.add("is-ancestor-hidden");
     if (node.color) {
-      visBtn.style.color = node.color;
+      visBtn.style.color = resolveUiColor(node.color);
     }
     visBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1229,7 +1295,8 @@ export class LayersModule implements PrymaModule {
 
       addDivider();
       addItem("Copy", () => this.handleCopy());
-      addItem("Paste", () => this.handlePaste(), !this.clipboard);
+      addItem("Paste", () => void this.handlePaste(), false);
+      addItem("Duplicate", () => this.handleDuplicate());
       addDivider();
       addItem(
         this.selectedIds.size > 1
@@ -1267,11 +1334,14 @@ export class LayersModule implements PrymaModule {
 
       const colorGrid = document.createElement("div");
       colorGrid.className = "pryma-tab-color-grid";
-      for (const hex of UI_COLORS) {
+      const resolvedNodeColor = node.color
+        ? resolveUiColor(node.color).toLowerCase()
+        : null;
+      for (const hex of getUiColors()) {
         const swatch = document.createElement("button");
         swatch.type = "button";
         swatch.className = "pryma-tab-color-swatch";
-        if (node.color === hex) swatch.classList.add("is-selected");
+        if (resolvedNodeColor === hex.toLowerCase()) swatch.classList.add("is-selected");
         swatch.style.backgroundColor = hex;
         swatch.title = hex;
         swatch.addEventListener("click", () => {
@@ -1445,6 +1515,7 @@ export class LayersModule implements PrymaModule {
         width: state.width,
         height: state.height,
       };
+      this.preferInternalClipboard = true;
       this.hub.doc.clearSelection();
       return;
     }
@@ -1452,67 +1523,309 @@ export class LayersModule implements PrymaModule {
     this.clipboard = {
       kind: "node",
       node: this.cloneNode(active, active.parentId, false),
+      tracks: this.captureSubtreeTracks(active),
       sourceWidth: state.width,
       sourceHeight: state.height,
     };
+    this.preferInternalClipboard = true;
   }
 
-  private handlePaste(): void {
-    if (!this.clipboard) return;
+  private handleDuplicate(): void {
     const state = this.hub.doc.getState();
     const active = this.hub.doc.getActiveNode();
+    if (!active) return;
+
+    const loc = this.findLocation(state.nodes, active.id, null);
+    const parentId = loc ? loc.parentId : null;
+    const insertIndex = loc ? loc.index + 1 : state.nodes.length;
     const prevActiveId = state.activeNodeId;
 
-    let parentId: string | null = null;
-    let insertIndex: number;
+    const idMap = new Map<string, string>();
+    const dupNode = this.cloneNode(
+      active,
+      parentId,
+      true,
+      `${active.name} Copy`,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      idMap
+    );
+    const tracks = this.remapTimelineTracks(
+      this.captureSubtreeTracks(active),
+      idMap
+    );
+    this.hub.history.execute(
+      createAddNodeCommand(
+        this.hub.doc,
+        dupNode,
+        parentId,
+        insertIndex,
+        prevActiveId,
+        tracks,
+        dupNode.kind === "folder" ? "Duplicate Folder" : "Duplicate Layer"
+      )
+    );
+  }
 
-    if (active && active.kind === "folder") {
-      parentId = active.id;
-      insertIndex = active.children.length;
-      if (!active.expanded) {
-        this.hub.doc.updateNodeProps(active.id, { expanded: true });
+  private async handlePaste(externalBlob?: Blob): Promise<void> {
+    if (!this.hub.doc.hasActiveDocument()) return;
+
+    const getInsertionTarget = () => {
+      const state = this.hub.doc.getState();
+      const active = this.hub.doc.getActiveNode();
+      const prevActiveId = state.activeNodeId;
+
+      let parentId: string | null = null;
+      let insertIndex: number;
+
+      if (active && active.kind === "folder") {
+        parentId = active.id;
+        insertIndex = active.children.length;
+        if (!active.expanded) {
+          this.hub.doc.updateNodeProps(active.id, { expanded: true });
+        }
+      } else if (active) {
+        const loc = this.findLocation(state.nodes, active.id, null);
+        parentId = loc ? loc.parentId : null;
+        insertIndex = loc ? loc.index + 1 : state.nodes.length;
+      } else {
+        insertIndex = 0;
       }
-    } else if (active) {
-      const loc = this.findLocation(state.nodes, active.id, null);
-      parentId = loc ? loc.parentId : null;
-      insertIndex = loc ? loc.index + 1 : state.nodes.length;
-    } else {
-      insertIndex = 0;
-    }
 
-    if (this.clipboard.kind === "pixels") {
-      const layer = this.hub.doc.createLayerNode(this.clipboard.name, parentId);
-      this.copyPixelRect(
-        this.clipboard.pixels,
-        this.clipboard.width,
-        this.clipboard.height,
-        layer.pixels,
+      return { state, prevActiveId, parentId, insertIndex };
+    };
+
+    const pasteInternal = (): boolean => {
+      if (!this.clipboard) return false;
+      const { state, prevActiveId, parentId, insertIndex } = getInsertionTarget();
+
+      if (this.clipboard.kind === "pixels") {
+        const layer = this.hub.doc.createLayerNode(this.clipboard.name, parentId);
+        this.copyPixelRect(
+          this.clipboard.pixels,
+          this.clipboard.width,
+          this.clipboard.height,
+          layer.pixels,
+          state.width,
+          state.height
+        );
+        this.hub.history.execute(
+          createAddNodeCommand(this.hub.doc, layer, parentId, insertIndex, prevActiveId)
+        );
+        this.hub.events.emit("transform:start", { layerId: layer.id });
+        return true;
+      }
+
+      const idMap = new Map<string, string>();
+      const pastedNode = this.cloneNode(
+        this.clipboard.node,
+        parentId,
+        true,
+        this.clipboard.node.name,
+        this.clipboard.sourceWidth,
+        this.clipboard.sourceHeight,
         state.width,
-        state.height
+        state.height,
+        idMap
       );
+      const tracks = this.remapTimelineTracks(this.clipboard.tracks, idMap);
       this.hub.history.execute(
-        createAddNodeCommand(this.hub.doc, layer, parentId, insertIndex, prevActiveId)
+        createAddNodeCommand(
+          this.hub.doc,
+          pastedNode,
+          parentId,
+          insertIndex,
+          prevActiveId,
+          tracks,
+          pastedNode.kind === "folder" ? "Paste Folder" : "Paste Layer"
+        )
       );
-      this.hub.events.emit("transform:start", { layerId: layer.id });
+      if (pastedNode.kind === "layer") {
+        this.hub.events.emit("transform:start", { layerId: pastedNode.id });
+      }
+      return true;
+    };
+
+    if (this.preferInternalClipboard && pasteInternal()) {
       return;
     }
 
-    const pastedNode = this.cloneNode(
-      this.clipboard.node,
-      parentId,
-      true,
-      this.clipboard.node.name,
-      this.clipboard.sourceWidth,
-      this.clipboard.sourceHeight,
-      state.width,
-      state.height
-    );
-    this.hub.history.execute(
-      createAddNodeCommand(this.hub.doc, pastedNode, parentId, insertIndex, prevActiveId)
-    );
-    if (pastedNode.kind === "layer") {
-      this.hub.events.emit("transform:start", { layerId: pastedNode.id });
+    const osBlob = externalBlob ?? (await this.readSystemClipboardImageBlob());
+    if (osBlob) {
+      const decoded = await this.decodeBlobToPixels(osBlob);
+      if (decoded && this.hub.doc.hasActiveDocument()) {
+        const { state, prevActiveId, parentId, insertIndex } = getInsertionTarget();
+        const layer = this.hub.doc.createLayerNode("Pasted Image", parentId);
+        const dstX = Math.floor((state.width - decoded.width) / 2);
+        const dstY = Math.floor((state.height - decoded.height) / 2);
+        const { pixels, overscan } = extractWindowFromUnified(
+          {
+            minX: dstX,
+            minY: dstY,
+            width: decoded.width,
+            height: decoded.height,
+            pixels: decoded.pixels,
+          },
+          { x: 0, y: 0, w: state.width, h: state.height }
+        );
+        layer.pixels.set(pixels);
+        layer.overscan = overscan;
+        this.hub.history.execute(
+          createAddNodeCommand(
+            this.hub.doc,
+            layer,
+            parentId,
+            insertIndex,
+            prevActiveId,
+            undefined,
+            "Paste Image"
+          )
+        );
+        this.hub.events.emit("transform:start", { layerId: layer.id });
+        return;
+      }
     }
+
+    pasteInternal();
+  }
+
+  private async readSystemClipboardImageBlob(): Promise<Blob | null> {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const b64 = await invoke<string | null>("read_clipboard_image");
+        if (b64) {
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) {
+            bytes[i] = bin.charCodeAt(i);
+          }
+          return new Blob([bytes], { type: "image/png" });
+        }
+      } catch {
+        // Fall through
+      }
+      return null;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.clipboard?.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            return await item.getType(imgType);
+          }
+        }
+      } catch {
+        // Ignore clipboard permission errors
+      }
+    }
+    return null;
+  }
+
+  private async decodeBlobToPixels(
+    blob: Blob
+  ): Promise<{ width: number; height: number; pixels: Uint32Array } | null> {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Failed to decode pasted image"));
+        el.src = url;
+      });
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      if (!w || !h) return null;
+
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0);
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const pixels = new Uint32Array(imgData.data.buffer.slice(0));
+      return { width: w, height: h, pixels };
+    } catch {
+      return null;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private collectSubtreeIds(
+    node: DocumentNode,
+    out = new Set<string>()
+  ): Set<string> {
+    out.add(node.id);
+    if (node.kind === "folder") {
+      for (const child of node.children) {
+        this.collectSubtreeIds(child, out);
+      }
+    }
+    return out;
+  }
+
+  private cloneTimelineTrack(track: TimelineTrack): TimelineTrack {
+    return {
+      id: track.id,
+      nodeId: track.nodeId,
+      mode: track.mode,
+      collapsed: track.collapsed,
+      cels: track.cels.map((c) => ({ ...c })),
+      keyframes: track.keyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      opacityKeyframes: track.opacityKeyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+    };
+  }
+
+  private captureSubtreeTracks(node: DocumentNode): TimelineTrack[] {
+    const tl = this.hub.doc.getState().timeline;
+    if (!tl || tl.tracks.length === 0) return [];
+    const ids = this.collectSubtreeIds(node);
+    return tl.tracks
+      .filter(
+        (t) =>
+          ids.has(t.nodeId) || t.cels.some((c) => ids.has(c.layerId))
+      )
+      .map((t) => this.cloneTimelineTrack(t));
+  }
+
+  private remapTimelineTracks(
+    tracks: TimelineTrack[],
+    idMap: Map<string, string>
+  ): TimelineTrack[] {
+    return tracks.map((t) => ({
+      id: crypto.randomUUID(),
+      nodeId: idMap.get(t.nodeId) ?? t.nodeId,
+      mode: t.mode,
+      collapsed: t.collapsed,
+      cels: t.cels.map((c) => ({
+        ...c,
+        id: crypto.randomUUID(),
+        layerId: idMap.get(c.layerId) ?? c.layerId,
+      })),
+      keyframes: t.keyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      opacityKeyframes: t.opacityKeyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+    }));
   }
 
   private cloneNode(
@@ -1523,14 +1836,22 @@ export class LayersModule implements PrymaModule {
     srcW?: number,
     srcH?: number,
     dstW?: number,
-    dstH?: number
+    dstH?: number,
+    idMap?: Map<string, string>
   ): DocumentNode {
     const id = freshIds ? crypto.randomUUID() : node.id;
+    idMap?.set(node.id, id);
     const name = overrideName ?? node.name;
 
     if (node.kind === "layer") {
+      const resized =
+        srcW !== undefined &&
+        srcH !== undefined &&
+        dstW !== undefined &&
+        dstH !== undefined &&
+        (srcW !== dstW || srcH !== dstH);
       let pixels: Uint32Array;
-      if (srcW !== undefined && srcH !== undefined && dstW !== undefined && dstH !== undefined && (srcW !== dstW || srcH !== dstH)) {
+      if (resized) {
         pixels = new Uint32Array(dstW * dstH);
         this.copyPixelRect(node.pixels, srcW, srcH, pixels, dstW, dstH);
       } else {
@@ -1549,11 +1870,31 @@ export class LayersModule implements PrymaModule {
         timelineRole: node.timelineRole ?? "cel",
         parentId,
         pixels,
+        overscan:
+          !resized && node.overscan
+            ? {
+                offsetX: node.overscan.offsetX,
+                offsetY: node.overscan.offsetY,
+                width: node.overscan.width,
+                height: node.overscan.height,
+                pixels: new Uint32Array(node.overscan.pixels),
+              }
+            : undefined,
       };
     }
 
     const children = node.children.map((child) =>
-      this.cloneNode(child, id, freshIds, undefined, srcW, srcH, dstW, dstH)
+      this.cloneNode(
+        child,
+        id,
+        freshIds,
+        undefined,
+        srcW,
+        srcH,
+        dstW,
+        dstH,
+        idMap
+      )
     );
     return {
       kind: "folder",

@@ -1,8 +1,10 @@
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
+import { initOverlayScrollbars } from "./OverlayScrollbars";
 import { RightDockManager } from "./RightDockManager";
 import {
-  UI_COLORS,
+  getUiColors,
+  resolveUiColor,
   type DocumentTabInfo,
   type LayoutSlots,
   type ToolId,
@@ -45,6 +47,7 @@ export class AppShell {
   private readonly statusTool: HTMLElement;
   private readonly statusHint: HTMLElement;
   private readonly rightDock: RightDockManager;
+  private readonly disposeScrollbars: () => void;
   private tabContextMenu: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -162,11 +165,13 @@ export class AppShell {
     this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
     this.syncMode();
     this.syncToolOptionsVisibility();
+    this.disposeScrollbars = initOverlayScrollbars();
   }
 
   dispose(): void {
     this.optionsObserver.disconnect();
     this.rightDock.destroy();
+    this.disposeScrollbars();
     this.closeTabColorMenu();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -222,6 +227,9 @@ export class AppShell {
 
     this.unsubscribers.push(
       () => window.removeEventListener("keydown", onKeyDown),
+      this.events.on("settings:color-scheme-changed", () => {
+        this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
+      }),
       this.events.on("tabs:changed", ({ tabs, activeTabId }) => {
         this.renderTabs(tabs, activeTabId);
         this.syncMode();
@@ -290,11 +298,12 @@ export class AppShell {
       tabEl.title = tab.filePath ?? tab.name;
 
       if (tab.tabColor) {
-        tabEl.style.boxShadow = `inset 0 2px 0 0 ${tab.tabColor}`;
+        const resolvedColor = resolveUiColor(tab.tabColor);
+        tabEl.style.boxShadow = `inset 0 2px 0 0 ${resolvedColor}`;
         tabEl.style.backgroundColor =
           tab.id === activeTabId
-            ? this.hexToRgba(tab.tabColor, 0.2)
-            : this.hexToRgba(tab.tabColor, 0.1);
+            ? this.hexToRgba(resolvedColor, 0.2)
+            : this.hexToRgba(resolvedColor, 0.1);
       }
 
       tabEl.addEventListener("contextmenu", (e) => {
@@ -309,7 +318,9 @@ export class AppShell {
         const dot = document.createElement("span");
         dot.className = "pryma-tab-dot";
         dot.title = "Unsaved changes";
-        dot.style.backgroundColor = tab.tabColor ?? "var(--accent)";
+        dot.style.backgroundColor = tab.tabColor
+          ? resolveUiColor(tab.tabColor)
+          : "var(--accent)";
         labelBtn.appendChild(dot);
       }
       labelBtn.appendChild(document.createTextNode(tab.name));
@@ -380,11 +391,14 @@ export class AppShell {
     const grid = document.createElement("div");
     grid.className = "pryma-tab-color-grid";
 
-    for (const color of UI_COLORS) {
+    const currentResolved = options.currentColor
+      ? resolveUiColor(options.currentColor).toLowerCase()
+      : null;
+    for (const color of getUiColors()) {
       const swatch = document.createElement("button");
       swatch.type = "button";
       swatch.className = "pryma-tab-color-swatch";
-      if (options.currentColor === color) swatch.classList.add("is-selected");
+      if (currentResolved === color.toLowerCase()) swatch.classList.add("is-selected");
       swatch.style.backgroundColor = color;
       swatch.title = color;
       swatch.addEventListener("click", () => {

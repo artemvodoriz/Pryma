@@ -2,6 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   attachLabelScrub,
   createAnchorPicker,
+  CURSOR_EW_RESIZE,
+  CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
+  CURSOR_ROTATE,
   type AnchorPickerHandle,
   type PrymaHub,
   type PrymaModule,
@@ -49,14 +55,14 @@ interface HandleDef {
 }
 
 const SCALE_HANDLES: HandleDef[] = [
-  { mode: "scale-tl", rx: 0, ry: 0, cursor: "nwse-resize" },
-  { mode: "scale-tc", rx: 0.5, ry: 0, cursor: "ns-resize" },
-  { mode: "scale-tr", rx: 1, ry: 0, cursor: "nesw-resize" },
-  { mode: "scale-mr", rx: 1, ry: 0.5, cursor: "ew-resize" },
-  { mode: "scale-br", rx: 1, ry: 1, cursor: "nwse-resize" },
-  { mode: "scale-bc", rx: 0.5, ry: 1, cursor: "ns-resize" },
-  { mode: "scale-bl", rx: 0, ry: 1, cursor: "nesw-resize" },
-  { mode: "scale-ml", rx: 0, ry: 0.5, cursor: "ew-resize" },
+  { mode: "scale-tl", rx: 0, ry: 0, cursor: CURSOR_NWSE_RESIZE },
+  { mode: "scale-tc", rx: 0.5, ry: 0, cursor: CURSOR_NS_RESIZE },
+  { mode: "scale-tr", rx: 1, ry: 0, cursor: CURSOR_NESW_RESIZE },
+  { mode: "scale-mr", rx: 1, ry: 0.5, cursor: CURSOR_EW_RESIZE },
+  { mode: "scale-br", rx: 1, ry: 1, cursor: CURSOR_NWSE_RESIZE },
+  { mode: "scale-bc", rx: 0.5, ry: 1, cursor: CURSOR_NS_RESIZE },
+  { mode: "scale-bl", rx: 0, ry: 1, cursor: CURSOR_NESW_RESIZE },
+  { mode: "scale-ml", rx: 0, ry: 0.5, cursor: CURSOR_EW_RESIZE },
 ];
 
 /** Internal clipboard for copying a reference + its transform across documents. */
@@ -1156,10 +1162,10 @@ export class RefBoardModule implements PrymaModule {
   }
 
   private cursorForMode(mode: DragMode): string {
-    if (mode === "move") return "move";
-    if (mode === "rotate") return "grab";
-    if (mode === "skew-x") return "ew-resize";
-    if (mode === "skew-y") return "ns-resize";
+    if (mode === "move") return CURSOR_MOVE;
+    if (mode === "rotate") return CURSOR_ROTATE;
+    if (mode === "skew-x") return CURSOR_EW_RESIZE;
+    if (mode === "skew-y") return CURSOR_NS_RESIZE;
     return SCALE_HANDLES.find((h) => h.mode === mode)?.cursor ?? "default";
   }
 

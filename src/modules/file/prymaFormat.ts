@@ -11,6 +11,7 @@ import type {
   SerializedHistoryData,
   TimelineData,
   TimelineLayerRole,
+  TimelinePlayRange,
   ViewportCamera,
 } from "../../core";
 
@@ -191,13 +192,22 @@ function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
     panelOpen: Boolean(raw?.panelOpen),
     tracks: Array.isArray(raw?.tracks) ? raw.tracks : [],
     playRanges: Array.isArray(raw?.playRanges)
-      ? raw.playRanges.map((r) => ({
-          id: typeof r.id === "string" && r.id ? r.id : crypto.randomUUID(),
-          name: typeof r.name === "string" && r.name ? r.name : "Range",
-          startFrame: Math.max(0, Math.round(Number(r.startFrame) || 0)),
-          endFrame: Math.max(0, Math.round(Number(r.endFrame) || 0)),
-          color: typeof r.color === "string" && r.color ? r.color : "#4f8ff7",
-        }))
+      ? raw.playRanges.map((r) => {
+          const range: TimelinePlayRange = {
+            id: typeof r.id === "string" && r.id ? r.id : crypto.randomUUID(),
+            name: typeof r.name === "string" && r.name ? r.name : "Range",
+            startFrame: Math.max(0, Math.round(Number(r.startFrame) || 0)),
+            endFrame: Math.max(0, Math.round(Number(r.endFrame) || 0)),
+            color: typeof r.color === "string" && r.color ? r.color : "#4f8ff7",
+          };
+          if (typeof r.linkedNodeId === "string" && r.linkedNodeId) {
+            range.linkedNodeId = r.linkedNodeId;
+          }
+          if (r.locked) {
+            range.locked = true;
+          }
+          return range;
+        })
       : [],
     activeRangeId: typeof raw?.activeRangeId === "string" ? raw.activeRangeId : null,
   };

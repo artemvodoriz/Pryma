@@ -1,5 +1,20 @@
 export { AppShell } from "./AppShell";
 export {
+  buildSvgCursor,
+  CURSOR_CROSSHAIR,
+  CURSOR_EW_RESIZE,
+  CURSOR_GRAB,
+  CURSOR_GRABBING,
+  CURSOR_LAYER_PICK,
+  CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NOT_ALLOWED,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
+  CURSOR_POINTER,
+  CURSOR_ROTATE,
+} from "./cursors";
+export {
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
   ensureUnifiedBounds,
@@ -56,15 +71,26 @@ export {
 } from "./ModuleRegistry";
 export { SettingsModal, type SettingsTabId } from "./SettingsModal";
 export {
+  ACID_UI_COLORS,
   DEFAULT_GUIDE_COLOR,
   getAirbrushMask,
   getBrushMask,
+  getGuideColors,
+  getUiColors,
+  getUiColorScheme,
+  GUIDE_BLACK,
   GUIDE_COLORS,
+  GUIDE_GRAY,
   hexToPacked,
   packedToHex,
   packRgba,
+  PASTEL_UI_COLORS,
+  resolveUiColor,
+  setUiColorScheme,
   UI_COLORS,
   unpackRgba,
+  VIVID_UI_COLORS,
+  type UiColorScheme,
   type AirbrushParams,
   type AirbrushShape,
   type BaseNode,

@@ -51,6 +51,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   // Layers
   { id: "layers.new-layer", category: "Layers", label: "New Layer", defaultCombo: "Mod+Shift+KeyN" },
   { id: "layers.new-folder", category: "Layers", label: "New Folder", defaultCombo: "Mod+Shift+KeyF" },
+  { id: "layers.duplicate", category: "Layers", label: "Duplicate Layer/Folder", defaultCombo: "Mod+KeyD" },
 
   // Selection
   { id: "selection.deselect", category: "Selection", label: "Deselect", defaultCombo: "Escape" },

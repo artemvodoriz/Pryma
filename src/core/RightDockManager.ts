@@ -1,4 +1,5 @@
 import type { RightPanelConfig } from "./types";
+import { CURSOR_EW_RESIZE } from "./cursors";
 
 type DockZone = "icon" | "pinned";
 
@@ -572,7 +573,7 @@ export class RightDockManager {
         startX: e.clientX,
         startWidth: this.dockWidth,
       };
-      document.body.style.cursor = "ew-resize";
+      document.body.style.cursor = CURSOR_EW_RESIZE;
     });
     return handle;
   }
