@@ -1,16 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   BLEND_MODE_LABELS,
+  createDefaultEaseSide,
+  evaluateOpacityAtFrame,
+  evaluateTimelineOverrides,
   extractWindowFromUnified,
   getUiColors,
   MASK_MODE_LABELS,
   resolveUiColor,
   type BlendMode,
+  type Command,
   type DocumentNode,
   type FolderNode,
+  type LayerNode,
   type MaskMode,
   type PrymaHub,
   type PrymaModule,
+  type TimelineCel,
+  type TimelineData,
+  type TimelineNodeOverride,
+  type TimelineOpacityKey,
   type TimelineTrack,
 } from "../../core";
 import {
@@ -30,6 +39,7 @@ interface RowMeta {
   node: DocumentNode;
   parentId: string | null;
   index: number;
+  cloneCelId?: string;
 }
 
 interface PointerDragState {
@@ -43,6 +53,7 @@ interface PointerDragState {
   targetRow: HTMLElement | null;
   dropPos: DropPosition | null;
   dropRootBottom: boolean;
+  cloneCel?: { celId: string; trackNodeId: string };
 }
 
 type LayerClipboardItem =
@@ -69,6 +80,9 @@ const EYE_CLOSED_SVG =
 
 const EYE_DOTTED_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
+
+const EYE_EDIT_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M11.192 17.966c-3.242 -.28 -5.972 -2.269 -8.192 -5.966c2.4 -4 5.4 -6 9 -6c3.326 0 6.14 1.707 8.442 5.122"/><path d="M18.42 15.61a2.1 2.1 0 0 1 2.97 2.97l-3.39 3.42h-3v-3l3.42 -3.39"/></svg>';
 
 const OPACITY_CIRCLE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
@@ -107,6 +121,7 @@ export class LayersModule implements PrymaModule {
   private suppressNextClick = false;
   private readonly rowMeta = new Map<HTMLElement, RowMeta>();
   private readonly selectedIds = new Set<string>();
+  private readonly selectedCloneCelIds = new Set<string>();
   private lastClickedId: string | null = null;
   private visibleNodeOrder: string[] = [];
   private contextMenuEl: HTMLElement | null = null;
@@ -115,6 +130,8 @@ export class LayersModule implements PrymaModule {
   private preferInternalClipboard = false;
   private lastCopyAt = 0;
   private lastPasteAt = 0;
+  private isSyncingMultiSelection = false;
+  private isTimelinePlaying = false;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -217,8 +234,22 @@ export class LayersModule implements PrymaModule {
       this.hub.events.on("layer:removed", refresh),
       this.hub.events.on("layer:updated", refresh),
       this.hub.events.on("layer:reordered", refresh),
-      this.hub.events.on("layer:selected", ({ nodeId }) => {
+      this.hub.events.on("timeline:changed", refresh),
+      this.hub.events.on("timeline:frame-changed", () => {
+        this.updateDrawEditableIconsInDom();
+      }),
+      this.hub.events.on("timeline:playback-changed", ({ playing }) => {
+        this.isTimelinePlaying = playing;
+        this.updateDrawEditableIconsInDom();
+      }),
+      this.hub.events.on("layer:selected", ({ nodeId, fromTimelineScrub }) => {
+        if (this.isSyncingMultiSelection) return;
+        if (fromTimelineScrub) {
+          this.updateDrawEditableIconsInDom();
+          return;
+        }
         if (nodeId && !this.selectedIds.has(nodeId)) {
+          this.selectedCloneCelIds.clear();
           this.selectedIds.clear();
           this.selectedIds.add(nodeId);
           this.lastClickedId = nodeId;
@@ -256,6 +287,29 @@ export class LayersModule implements PrymaModule {
       }),
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.renderTree();
+      }),
+      this.hub.events.on("timeline:cels-selected", ({ layerIds, cloneCelIds }) => {
+        if (this.isSyncingMultiSelection) return;
+        this.isSyncingMultiSelection = true;
+        try {
+          this.selectedIds.clear();
+          for (const id of layerIds) {
+            if (this.hub.doc.findNode(id)) {
+              this.selectedIds.add(id);
+            }
+          }
+          this.selectedCloneCelIds.clear();
+          for (const cid of cloneCelIds) {
+            this.selectedCloneCelIds.add(cid);
+          }
+          if (layerIds.length > 0) {
+            this.lastClickedId = layerIds[layerIds.length - 1];
+          }
+          this.updateSelectionClasses();
+          this.syncDeleteButton();
+        } finally {
+          this.isSyncingMultiSelection = false;
+        }
       })
     );
 
@@ -377,6 +431,55 @@ export class LayersModule implements PrymaModule {
 
   private handleDeleteActive(): void {
     const state = this.hub.doc.getState();
+
+    // Delete any selected clone cels cleanly without touching original source layers
+    const hadOnlyCloneSelection =
+      this.selectedCloneCelIds.size > 0 && this.selectedIds.size === 0;
+    if (this.selectedCloneCelIds.size > 0) {
+      const removeSet = new Set(this.selectedCloneCelIds);
+      const beforeTl = state.timeline;
+      const beforeSnap: TimelineData = {
+        ...beforeTl,
+        tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
+        playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+      };
+      const afterSnap: TimelineData = {
+        ...beforeTl,
+        tracks: beforeTl.tracks.map((t) => ({
+          ...this.cloneTimelineTrack(t),
+          cels: t.cels
+            .filter((c) => !(c.isClone && removeSet.has(c.id)))
+            .map((c) => ({ ...c })),
+        })),
+        playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+      };
+      let maxFrame = 1;
+      for (const t of afterSnap.tracks) {
+        for (const c of t.cels) {
+          maxFrame = Math.max(maxFrame, c.startFrame + Math.max(1, c.duration));
+        }
+      }
+      afterSnap.totalFrames = maxFrame;
+
+      this.selectedCloneCelIds.clear();
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label: "Layers: Delete Clone Cel",
+        execute: () => {
+          this.hub.doc.setTimelineData(afterSnap);
+        },
+        undo: () => {
+          this.hub.doc.setTimelineData(beforeSnap);
+        },
+      };
+      this.hub.history.execute(cmd);
+      if (hadOnlyCloneSelection) {
+        this.updateSelectionClasses();
+        this.syncDeleteButton();
+        return;
+      }
+    }
+
     const active = this.hub.doc.getActiveNode();
     const targetIds =
       this.selectedIds.size > 1
@@ -421,12 +524,13 @@ export class LayersModule implements PrymaModule {
     const state = this.hub.doc.getState();
     const active = this.hub.doc.getActiveNode();
     const canDelete =
-      active !== null && !(state.nodes.length <= 1 && active.parentId === null);
+      this.selectedCloneCelIds.size > 0 ||
+      (active !== null && !(state.nodes.length <= 1 && active.parentId === null));
     this.deleteBtn.disabled = !canDelete;
   }
 
   private startRowOpacityEdit(opBtn: HTMLButtonElement, node: DocumentNode): void {
-    const prevOpacity = node.opacity;
+    const prevOpacity = this.resolveNodeDisplayOpacity(node);
     const nodeId = node.id;
 
     const input = document.createElement("input");
@@ -446,25 +550,78 @@ export class LayersModule implements PrymaModule {
           ? Math.max(0, Math.min(100, parsed))
           : prevOpacity;
 
-      if (nextOpacity < 100) {
-        opBtn.classList.add("has-value");
-        opBtn.textContent = `${nextOpacity}%`;
-      } else {
-        opBtn.classList.remove("has-value");
-        opBtn.innerHTML = OPACITY_CIRCLE_SVG;
-      }
+      this.updateOpacityButtonEl(opBtn, nextOpacity);
       input.replaceWith(opBtn);
 
       if (apply && nextOpacity !== prevOpacity) {
-        this.hub.history.execute(
-          createUpdateNodePropCommand(
-            this.hub.doc,
-            nodeId,
-            "Layer Opacity",
-            { opacity: prevOpacity },
-            { opacity: nextOpacity }
-          )
-        );
+        const state = this.hub.doc.getState();
+        const hasTrack = state.timeline.tracks.some((t) => t.nodeId === nodeId);
+        if (hasTrack) {
+          const prevNodeOpacity = node.opacity;
+          const frame = state.timeline.currentFrame;
+          const cloneTl = (src: TimelineData): TimelineData => ({
+            ...src,
+            playRanges: src.playRanges?.map((r) => ({ ...r })),
+            tracks: src.tracks.map((t) => ({
+              ...this.cloneTimelineTrack(t),
+              keyframes: t.keyframes.map((k) => ({
+                ...k,
+                inEase: { ...k.inEase },
+                outEase: { ...k.outEase },
+              })),
+              opacityKeyframes: t.opacityKeyframes.map((k) => ({
+                ...k,
+                inEase: { ...k.inEase },
+                outEase: { ...k.outEase },
+              })),
+            })),
+          });
+          const beforeTl = cloneTl(state.timeline);
+          const afterTl = cloneTl(state.timeline);
+          const targetTrack = afterTl.tracks.find((t) => t.nodeId === nodeId);
+          if (targetTrack) {
+            const existing = targetTrack.opacityKeyframes.find(
+              (k) => k.frame === frame
+            );
+            if (existing) {
+              existing.opacity = nextOpacity;
+            } else {
+              const key: TimelineOpacityKey = {
+                frame,
+                opacity: nextOpacity,
+                inEase: createDefaultEaseSide("linear"),
+                outEase: createDefaultEaseSide("linear"),
+              };
+              targetTrack.opacityKeyframes.push(key);
+              targetTrack.opacityKeyframes.sort((a, b) => a.frame - b.frame);
+            }
+            afterTl.totalFrames = Math.max(afterTl.totalFrames, frame + 1);
+          }
+
+          const cmd: Command = {
+            id: crypto.randomUUID(),
+            label: "Layer Opacity",
+            execute: () => {
+              this.hub.doc.updateNodeProps(nodeId, { opacity: nextOpacity });
+              this.hub.doc.setTimelineData(cloneTl(afterTl), true);
+            },
+            undo: () => {
+              this.hub.doc.updateNodeProps(nodeId, { opacity: prevNodeOpacity });
+              this.hub.doc.setTimelineData(cloneTl(beforeTl), true);
+            },
+          };
+          this.hub.history.execute(cmd);
+        } else {
+          this.hub.history.execute(
+            createUpdateNodePropCommand(
+              this.hub.doc,
+              nodeId,
+              "Layer Opacity",
+              { opacity: prevOpacity },
+              { opacity: nextOpacity }
+            )
+          );
+        }
       }
     };
 
@@ -506,10 +663,130 @@ export class LayersModule implements PrymaModule {
     parentIsIsolated = true,
     hasOuterContentBelow = false
   ): void {
+    const parentNode = parentId ? this.hub.doc.findNode(parentId) : null;
+    const animTrack =
+      parentNode && parentNode.kind === "folder" && parentNode.isAnimated
+        ? this.hub.doc.getState().timeline.tracks.find((t) => t.nodeId === parentNode.id)
+        : undefined;
+
+    if (animTrack && animTrack.cels.length > 0) {
+      type DisplayEntry =
+        | { kind: "node"; node: DocumentNode; index: number }
+        | { kind: "clone"; source: DocumentNode; cel: TimelineCel };
+
+      const entries: DisplayEntry[] = [];
+      const orderedCels = [...animTrack.cels].sort(
+        (a, b) => a.startFrame - b.startFrame
+      );
+      const addedOrigIds = new Set<string>();
+      let celsInserted = false;
+
+      const pushOrderedCels = () => {
+        if (celsInserted) return;
+        celsInserted = true;
+        for (const cel of orderedCels) {
+          if (!cel.isClone) {
+            const idx = nodes.findIndex((n) => n.id === cel.layerId);
+            if (idx !== -1 && !addedOrigIds.has(nodes[idx].id)) {
+              addedOrigIds.add(nodes[idx].id);
+              entries.push({ kind: "node", node: nodes[idx], index: idx });
+            }
+          } else {
+            const src =
+              nodes.find((n) => n.id === cel.layerId) ??
+              this.hub.doc.findNode(cel.layerId);
+            if (src) {
+              entries.push({ kind: "clone", source: src, cel });
+            }
+          }
+        }
+        // Append any cel-role layers not yet present on the track
+        for (let k = nodes.length - 1; k >= 0; k--) {
+          const ch = nodes[k];
+          if (
+            ch.kind === "layer" &&
+            (ch.timelineRole ?? "cel") === "cel" &&
+            !addedOrigIds.has(ch.id)
+          ) {
+            addedOrigIds.add(ch.id);
+            entries.push({ kind: "node", node: ch, index: k });
+          }
+        }
+      };
+
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const ch = nodes[i];
+        if (ch.kind === "layer" && (ch.timelineRole ?? "cel") === "cel") {
+          pushOrderedCels();
+        } else {
+          entries.push({ kind: "node", node: ch, index: i });
+        }
+      }
+      pushOrderedCels();
+
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        const hasMoreSiblings = idx < entries.length - 1;
+        if (entry.kind === "clone") {
+          this.treeEl.appendChild(
+            this.createCloneCelRow(
+              entry.source,
+              entry.cel,
+              parentId,
+              ancestorHasMore,
+              hasMoreSiblings
+            )
+          );
+        } else {
+          this.renderSingleNode(
+            nodes,
+            entry.node,
+            entry.index,
+            parentId,
+            ancestorHasMore,
+            hasMoreSiblings,
+            activeId,
+            inheritedModes,
+            inheritedOwners,
+            parentIsIsolated,
+            hasOuterContentBelow
+          );
+        }
+      }
+      return;
+    }
+
     // Top-most layers in render order appear first in the UI list
     for (let i = nodes.length - 1; i >= 0; i--) {
-      const node = nodes[i];
-      const hasMoreSiblings = i > 0;
+      this.renderSingleNode(
+        nodes,
+        nodes[i],
+        i,
+        parentId,
+        ancestorHasMore,
+        i > 0,
+        activeId,
+        inheritedModes,
+        inheritedOwners,
+        parentIsIsolated,
+        hasOuterContentBelow
+      );
+    }
+  }
+
+  private renderSingleNode(
+    nodes: DocumentNode[],
+    node: DocumentNode,
+    i: number,
+    parentId: string | null,
+    ancestorHasMore: boolean[],
+    hasMoreSiblings: boolean,
+    activeId: string | null,
+    inheritedModes: Array<Exclude<MaskMode, "normal">>,
+    inheritedOwners: string[],
+    parentIsIsolated: boolean,
+    hasOuterContentBelow: boolean
+  ): void {
       const directBaseMaskMode: Exclude<MaskMode, "normal"> | null =
         node.maskMode === "normal" &&
         i + 1 < nodes.length &&
@@ -603,7 +880,113 @@ export class LayersModule implements PrymaModule {
           folderOuterBelow
         );
       }
+  }
+
+  private createCloneCelRow(
+    source: DocumentNode,
+    cel: TimelineCel,
+    parentId: string | null,
+    ancestorHasMore: boolean[],
+    hasMoreSiblings: boolean
+  ): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "pryma-layer-row is-clone-cel";
+    row.dataset.cloneCelId = cel.id;
+    if (this.selectedCloneCelIds.has(cel.id)) {
+      row.classList.add("is-selected");
     }
+    row.style.paddingLeft = "8px";
+    row.title = `Clone of ${source.name} (Frame ${cel.startFrame + 1})`;
+
+    const visStub = document.createElement("span");
+    visStub.className = "pryma-layer-vis is-clone-stub";
+    const cloneEditable = this.isRowDrawEditable(source.id, cel.id);
+    if (cloneEditable) {
+      row.classList.add("is-draw-editable");
+      visStub.classList.add("is-draw-editable");
+    }
+    visStub.innerHTML = this.resolveEyeIconSvg(source, cloneEditable);
+    if (source.color) {
+      visStub.style.color = resolveUiColor(source.color);
+    }
+    row.appendChild(visStub);
+
+    const depth = ancestorHasMore.length;
+    for (let d = 0; d < depth; d++) {
+      const guide = document.createElement("span");
+      guide.className = "pryma-tree-guide";
+      if (d < depth - 1) {
+        if (ancestorHasMore[d]) guide.classList.add("is-pipe");
+      } else {
+        guide.classList.add(hasMoreSiblings ? "is-branch" : "is-elbow");
+      }
+      row.appendChild(guide);
+    }
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "pryma-layer-name";
+    nameSpan.textContent = source.name;
+    row.appendChild(nameSpan);
+
+    const badge = document.createElement("span");
+    badge.className = "pryma-layer-role-badge is-clone";
+    badge.textContent = "Clone";
+    badge.title = `Clone of ${source.name}`;
+    row.appendChild(badge);
+
+    row.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (this.suppressNextClick) return;
+      if (e.metaKey || e.ctrlKey) {
+        if (this.selectedCloneCelIds.has(cel.id)) {
+          this.selectedCloneCelIds.delete(cel.id);
+        } else {
+          this.selectedCloneCelIds.add(cel.id);
+        }
+      } else {
+        this.selectedIds.clear();
+        this.selectedCloneCelIds.clear();
+        this.selectedCloneCelIds.add(cel.id);
+      }
+      this.isSyncingMultiSelection = true;
+      try {
+        this.hub.doc.setActiveNode(source.id);
+      } finally {
+        this.isSyncingMultiSelection = false;
+      }
+      this.updateSelectionClasses();
+      this.syncDeleteButton();
+    });
+
+    this.rowMeta.set(row, {
+      node: source,
+      parentId,
+      index: -1,
+      cloneCelId: cel.id,
+    });
+
+    if (parentId) {
+      row.addEventListener("pointerdown", (e: PointerEvent) => {
+        if (e.button !== 0) return;
+        const target = e.target as HTMLElement;
+        if (target.closest("button, input")) return;
+        this.pointerDrag = {
+          sourceId: cel.id,
+          sourceRow: row,
+          label: `${source.name} [Clone]`,
+          startX: e.clientX,
+          startY: e.clientY,
+          active: false,
+          ghostEl: null,
+          targetRow: null,
+          dropPos: null,
+          dropRootBottom: false,
+          cloneCel: { celId: cel.id, trackNodeId: parentId },
+        };
+      });
+    }
+
+    return row;
   }
 
   private createNodeRow(
@@ -651,11 +1034,12 @@ export class LayersModule implements PrymaModule {
     visBtn.type = "button";
     visBtn.className = "pryma-layer-vis";
     const hiddenByAncestor = node.visible && this.isHiddenByAncestor(node);
-    visBtn.innerHTML = !node.visible
-      ? EYE_CLOSED_SVG
-      : hiddenByAncestor
-        ? EYE_DOTTED_SVG
-        : EYE_OPEN_SVG;
+    const nodeEditable = this.isRowDrawEditable(node.id);
+    if (nodeEditable) {
+      row.classList.add("is-draw-editable");
+      visBtn.classList.add("is-draw-editable");
+    }
+    visBtn.innerHTML = this.resolveEyeIconSvg(node, nodeEditable);
     visBtn.title = !node.visible
       ? "Show"
       : hiddenByAncestor
@@ -784,12 +1168,7 @@ export class LayersModule implements PrymaModule {
     opBtn.type = "button";
     opBtn.className = "pryma-layer-opacity-btn";
     opBtn.title = "Layer Opacity (Click to edit, Enter to confirm)";
-    if (node.opacity < 100) {
-      opBtn.classList.add("has-value");
-      opBtn.textContent = `${node.opacity}%`;
-    } else {
-      opBtn.innerHTML = OPACITY_CIRCLE_SVG;
-    }
+    this.updateOpacityButtonEl(opBtn, this.resolveNodeDisplayOpacity(node));
     opBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.startRowOpacityEdit(opBtn, node);
@@ -944,6 +1323,11 @@ export class LayersModule implements PrymaModule {
     drag.sourceRow.classList.remove("is-dragging");
     this.clearDropIndicators();
 
+    if (drag.cloneCel) {
+      this.handleDropCloneCel(drag.cloneCel.trackNodeId, drag.cloneCel.celId, drag);
+      return;
+    }
+
     const state = this.hub.doc.getState();
     const fromLoc = this.findLocation(state.nodes, drag.sourceId, null);
     if (!fromLoc) return;
@@ -1001,6 +1385,141 @@ export class LayersModule implements PrymaModule {
     );
   };
 
+  /**
+   * Reorders a clone cel within its animated folder or moves it into another
+   * animated folder while preserving its source layerId and display name.
+   */
+  private handleDropCloneCel(
+    srcFolderId: string,
+    celId: string,
+    drag: PointerDragState
+  ): void {
+    if (!drag.targetRow || !drag.dropPos) return;
+    const meta = this.rowMeta.get(drag.targetRow);
+    if (!meta || meta.cloneCelId === celId) return;
+
+    let destFolderId: string | null = meta.parentId;
+    let insertAtEnd = false;
+    if (
+      meta.node.kind === "folder" &&
+      (drag.dropPos === "inside" ||
+        (drag.dropPos === "below" && meta.node.expanded))
+    ) {
+      destFolderId = meta.node.id;
+      insertAtEnd = true;
+      if (!meta.node.expanded) {
+        this.hub.doc.updateNodeProps(meta.node.id, { expanded: true });
+      }
+    }
+
+    if (!destFolderId) return;
+    const destFolder = this.hub.doc.findNode(destFolderId);
+    if (!destFolder || destFolder.kind !== "folder" || !destFolder.isAnimated) {
+      return;
+    }
+
+    const beforeTl = this.hub.doc.getState().timeline;
+    const afterTl: TimelineData = {
+      ...beforeTl,
+      tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
+      playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+    };
+
+    const srcTrack = afterTl.tracks.find((t) => t.nodeId === srcFolderId);
+    let destTrack = afterTl.tracks.find((t) => t.nodeId === destFolderId);
+    if (!srcTrack) return;
+
+    const srcIdx = srcTrack.cels.findIndex((c) => c.id === celId && c.isClone);
+    if (srcIdx === -1) return;
+    const [movedCel] = srcTrack.cels.splice(srcIdx, 1);
+
+    if (!destTrack) {
+      destTrack = {
+        id: `trk_${destFolderId}`,
+        nodeId: destFolderId,
+        collapsed: false,
+        cels: [],
+        keyframes: [],
+        opacityKeyframes: [],
+      };
+      afterTl.tracks.push(destTrack);
+    }
+
+    const destOrdered = [...destTrack.cels].sort(
+      (a, b) => a.startFrame - b.startFrame
+    );
+
+    let insertIdx = destOrdered.length;
+    if (!insertAtEnd) {
+      let targetIdx = -1;
+      if (meta.cloneCelId) {
+        targetIdx = destOrdered.findIndex((c) => c.id === meta.cloneCelId);
+      } else {
+        targetIdx = destOrdered.findIndex(
+          (c) => !c.isClone && c.layerId === meta.node.id
+        );
+      }
+      if (targetIdx !== -1) {
+        insertIdx = drag.dropPos === "below" ? targetIdx + 1 : targetIdx;
+      }
+    }
+
+    destOrdered.splice(insertIdx, 0, movedCel);
+
+    if (insertIdx === destOrdered.length - 1) {
+      let maxEnd = 0;
+      for (let i = 0; i < destOrdered.length - 1; i++) {
+        maxEnd = Math.max(
+          maxEnd,
+          destOrdered[i].startFrame + Math.max(1, destOrdered[i].duration)
+        );
+      }
+      movedCel.startFrame = maxEnd;
+    } else {
+      if (insertIdx === 0) {
+        movedCel.startFrame = 0;
+      } else {
+        const prev = destOrdered[insertIdx - 1];
+        movedCel.startFrame = prev.startFrame + Math.max(1, prev.duration);
+      }
+      for (let i = insertIdx + 1; i < destOrdered.length; i++) {
+        const prevEnd =
+          destOrdered[i - 1].startFrame + Math.max(1, destOrdered[i - 1].duration);
+        if (destOrdered[i].startFrame < prevEnd) {
+          destOrdered[i].startFrame = prevEnd;
+        }
+      }
+    }
+
+    destTrack.cels = destOrdered;
+
+    let maxFrame = 1;
+    for (const track of afterTl.tracks) {
+      for (const c of track.cels) {
+        maxFrame = Math.max(maxFrame, c.startFrame + Math.max(1, c.duration));
+      }
+    }
+    afterTl.totalFrames = maxFrame;
+
+    const beforeSnapshot: TimelineData = {
+      ...beforeTl,
+      tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
+      playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+    };
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: "Layers: Move Clone Cel",
+      execute: () => {
+        this.hub.doc.setTimelineData(afterTl);
+      },
+      undo: () => {
+        this.hub.doc.setTimelineData(beforeSnapshot);
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
   private updatePointerDropTarget(clientX: number, clientY: number): void {
     const drag = this.pointerDrag;
     if (!drag) return;
@@ -1043,7 +1562,24 @@ export class LayersModule implements PrymaModule {
           }
         }
 
-        if (meta.node.id === drag.sourceId) return;
+        if (drag.cloneCel) {
+          if (meta.cloneCelId === drag.cloneCel.celId) return;
+          if (
+            meta.node.kind === "folder" &&
+            (pos === "inside" || (pos === "below" && meta.node.expanded))
+          ) {
+            if (!meta.node.isAnimated) return;
+          } else {
+            const parentFolder = meta.parentId
+              ? this.hub.doc.findNode(meta.parentId)
+              : null;
+            if (!parentFolder || parentFolder.kind !== "folder" || !parentFolder.isAnimated) {
+              return;
+            }
+          }
+        } else if (meta.node.id === drag.sourceId) {
+          return;
+        }
         drag.targetRow = targetRow;
         drag.dropPos = pos;
         targetRow.classList.add(`drop-${pos}`);
@@ -1052,7 +1588,12 @@ export class LayersModule implements PrymaModule {
     }
 
     // Dropping below the last row pulls the node out to root level (bottom)
-    if (rows.length > 0 && clientY > rows[rows.length - 1].getBoundingClientRect().bottom && clientY <= treeRect.bottom + 24) {
+    if (
+      !drag.cloneCel &&
+      rows.length > 0 &&
+      clientY > rows[rows.length - 1].getBoundingClientRect().bottom &&
+      clientY <= treeRect.bottom + 24
+    ) {
       drag.dropRootBottom = true;
       rows[rows.length - 1].classList.add("drop-below");
     }
@@ -1099,6 +1640,9 @@ export class LayersModule implements PrymaModule {
   }
 
   private handleRowClick(e: MouseEvent, nodeId: string): void {
+    if (!(e.metaKey || e.ctrlKey) && !e.shiftKey) {
+      this.selectedCloneCelIds.clear();
+    }
     if (e.shiftKey && this.lastClickedId && this.visibleNodeOrder.length > 0) {
       const startIdx = this.visibleNodeOrder.indexOf(this.lastClickedId);
       const endIdx = this.visibleNodeOrder.indexOf(nodeId);
@@ -1141,15 +1685,250 @@ export class LayersModule implements PrymaModule {
     this.updateSelectionClasses();
   }
 
+  private emitSelectionChanged(): void {
+    if (this.isSyncingMultiSelection) return;
+    this.isSyncingMultiSelection = true;
+    try {
+      this.hub.events.emit("layers:selection-changed", {
+        nodeIds: Array.from(this.selectedIds),
+        cloneCelIds: Array.from(this.selectedCloneCelIds),
+      });
+    } finally {
+      this.isSyncingMultiSelection = false;
+    }
+  }
+
+  private isLayerDrawableAtFrame(
+    layer: LayerNode,
+    overrides: Map<string, TimelineNodeOverride>
+  ): boolean {
+    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
+      return false;
+    }
+    let curId = layer.parentId;
+    while (curId) {
+      const parent = this.hub.doc.findNode(curId);
+      if (!parent) break;
+      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
+        return false;
+      }
+      curId = parent.parentId;
+    }
+    return true;
+  }
+
+  /**
+   * Computes which layer rows and clone cel rows are currently draw-editable at `currentFrame`.
+   * Matches ToolsModule.getDrawableTargetLayers():
+   * - Never marks layers inside a selected folder as draw-editable when only folder(s) are selected.
+   * - For multi-selected layers, marks ALL selected layers that are visible & under the scrubber.
+   */
+  private computeDrawEditableSets(): {
+    editableLayerIds: Set<string>;
+    editableCloneIds: Set<string>;
+  } {
+    const editableLayerIds = new Set<string>();
+    const editableCloneIds = new Set<string>();
+    if (!this.hub.doc.hasActiveDocument() || this.isTimelinePlaying) {
+      return { editableLayerIds, editableCloneIds };
+    }
+
+    const state = this.hub.doc.getState();
+    const tl = state.timeline;
+    const frame = tl.currentFrame;
+    const overrides = evaluateTimelineOverrides(tl);
+
+    const markOriginalLayerIfAtFrame = (layer: LayerNode) => {
+      let hasOriginalAnimatedCel = false;
+      for (const track of tl.tracks) {
+        for (const c of track.cels) {
+          if (c.layerId !== layer.id || c.isClone) continue;
+          hasOriginalAnimatedCel = true;
+          if (
+            frame >= c.startFrame &&
+            frame < c.startFrame + Math.max(1, c.duration)
+          ) {
+            editableLayerIds.add(layer.id);
+          }
+        }
+      }
+      if (!hasOriginalAnimatedCel) {
+        editableLayerIds.add(layer.id);
+      }
+    };
+
+    const markActiveLayerOrClone = (layer: LayerNode) => {
+      let hasAnimatedCels = false;
+      for (const track of tl.tracks) {
+        for (const c of track.cels) {
+          if (c.layerId !== layer.id) continue;
+          hasAnimatedCels = true;
+          const inFrame =
+            frame >= c.startFrame && frame < c.startFrame + Math.max(1, c.duration);
+          if (!inFrame) continue;
+          if (c.isClone) {
+            editableCloneIds.add(c.id);
+          } else {
+            editableLayerIds.add(layer.id);
+          }
+        }
+      }
+      if (!hasAnimatedCels) {
+        editableLayerIds.add(layer.id);
+      }
+    };
+
+    const selectedLayers: LayerNode[] = [];
+    let hasSelectedFolder = false;
+    for (const id of this.selectedIds) {
+      const node = this.hub.doc.findNode(id);
+      if (!node) continue;
+      if (node.kind === "folder") {
+        hasSelectedFolder = true;
+      } else {
+        selectedLayers.push(node);
+      }
+    }
+
+    if (this.selectedCloneCelIds.size > 0) {
+      for (const track of tl.tracks) {
+        for (const c of track.cels) {
+          if (!c.isClone || !this.selectedCloneCelIds.has(c.id)) continue;
+          const inFrame =
+            frame >= c.startFrame && frame < c.startFrame + Math.max(1, c.duration);
+          if (!inFrame) continue;
+          const src = this.hub.doc.findNode(c.layerId);
+          if (src?.kind === "layer" && this.isLayerDrawableAtFrame(src, overrides)) {
+            editableCloneIds.add(c.id);
+          }
+        }
+      }
+    }
+
+    if (hasSelectedFolder && selectedLayers.length === 0 && this.selectedCloneCelIds.size === 0) {
+      return { editableLayerIds, editableCloneIds };
+    }
+
+    if (selectedLayers.length + this.selectedCloneCelIds.size > 1) {
+      for (const layer of selectedLayers) {
+        if (this.isLayerDrawableAtFrame(layer, overrides)) {
+          markOriginalLayerIfAtFrame(layer);
+        }
+      }
+      return { editableLayerIds, editableCloneIds };
+    }
+
+    if (selectedLayers.length === 1) {
+      if (this.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
+        markActiveLayerOrClone(selectedLayers[0]);
+      } else {
+        const active = this.hub.doc.getActiveNode();
+        if (
+          active?.kind === "layer" &&
+          this.isLayerDrawableAtFrame(active, overrides)
+        ) {
+          markActiveLayerOrClone(active);
+        }
+      }
+      return { editableLayerIds, editableCloneIds };
+    }
+
+    if (this.selectedCloneCelIds.size === 0) {
+      const active = this.hub.doc.getActiveNode();
+      if (active?.kind === "layer" && this.isLayerDrawableAtFrame(active, overrides)) {
+        markActiveLayerOrClone(active);
+      }
+    }
+    return { editableLayerIds, editableCloneIds };
+  }
+
+  /**
+   * Returns true when this layer (or clone cel row) is draw-editable under the scrubber.
+   */
+  private isRowDrawEditable(nodeId: string, cloneCelId?: string): boolean {
+    const { editableLayerIds, editableCloneIds } = this.computeDrawEditableSets();
+    return cloneCelId
+      ? editableCloneIds.has(cloneCelId)
+      : editableLayerIds.has(nodeId);
+  }
+
+  private resolveEyeIconSvg(node: DocumentNode, isDrawEditable: boolean): string {
+    if (!node.visible) return EYE_CLOSED_SVG;
+    if (this.isHiddenByAncestor(node)) return EYE_DOTTED_SVG;
+    return isDrawEditable ? EYE_EDIT_SVG : EYE_OPEN_SVG;
+  }
+
+  private resolveNodeDisplayOpacity(node: DocumentNode): number {
+    if (!this.hub.doc.hasActiveDocument()) return node.opacity;
+    const tl = this.hub.doc.getState().timeline;
+    const track = tl.tracks.find((t) => t.nodeId === node.id);
+    if (track && track.opacityKeyframes.length > 0) {
+      const evaluated = evaluateOpacityAtFrame(
+        track.opacityKeyframes,
+        tl.currentFrame
+      );
+      if (evaluated !== null) {
+        return Math.max(0, Math.min(100, Math.round(evaluated)));
+      }
+    }
+    return node.opacity;
+  }
+
+  private updateOpacityButtonEl(opBtn: HTMLElement, opacity: number): void {
+    const val = Math.max(0, Math.min(100, Math.round(opacity)));
+    if (val < 100) {
+      opBtn.classList.add("has-value");
+      opBtn.textContent = `${val}%`;
+    } else {
+      opBtn.classList.remove("has-value");
+      opBtn.innerHTML = OPACITY_CIRCLE_SVG;
+    }
+  }
+
+  private updateDrawEditableIconsInDom(): void {
+    const { editableLayerIds, editableCloneIds } = this.computeDrawEditableSets();
+    const rows = this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row");
+    for (const row of rows) {
+      const visEl = row.querySelector<HTMLElement>(".pryma-layer-vis");
+      const meta = this.rowMeta.get(row);
+      if (!visEl || !meta) continue;
+      const cloneId = row.dataset.cloneCelId;
+      const editable = cloneId
+        ? editableCloneIds.has(cloneId)
+        : editableLayerIds.has(meta.node.id);
+      row.classList.toggle("is-draw-editable", editable);
+      visEl.classList.toggle("is-draw-editable", editable);
+      visEl.innerHTML = this.resolveEyeIconSvg(meta.node, editable);
+      if (!cloneId) {
+        const opBtn = row.querySelector<HTMLElement>(".pryma-layer-opacity-btn");
+        if (opBtn && !row.querySelector(".pryma-layer-opacity-input")) {
+          this.updateOpacityButtonEl(opBtn, this.resolveNodeDisplayOpacity(meta.node));
+        }
+      }
+    }
+  }
+
   private updateSelectionClasses(): void {
     this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
     const activeId = this.hub.doc.getState().activeNodeId;
     const rows = this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row");
     for (const row of rows) {
+      if (row.dataset.cloneCelId) {
+        row.classList.remove("is-active");
+        row.classList.toggle("is-selected", this.selectedCloneCelIds.has(row.dataset.cloneCelId));
+        continue;
+      }
       const id = row.dataset.nodeId ?? "";
-      row.classList.toggle("is-active", id === activeId);
+      row.classList.toggle(
+        "is-active",
+        id === activeId &&
+          this.selectedCloneCelIds.size === 0 &&
+          (this.selectedIds.size === 0 || this.selectedIds.has(id))
+      );
       row.classList.toggle("is-selected", this.selectedIds.has(id));
     }
+    this.updateDrawEditableIconsInDom();
+    this.emitSelectionChanged();
   }
 
   private syncSelectionWithDocument(): void {
@@ -1168,7 +1947,23 @@ export class LayersModule implements PrymaModule {
         this.selectedIds.delete(id);
       }
     }
-    if (this.selectedIds.size === 0 && state.activeNodeId && valid.has(state.activeNodeId)) {
+    const validCloneIds = new Set<string>();
+    for (const track of state.timeline.tracks) {
+      for (const cel of track.cels) {
+        if (cel.isClone) validCloneIds.add(cel.id);
+      }
+    }
+    for (const cid of Array.from(this.selectedCloneCelIds)) {
+      if (!validCloneIds.has(cid)) {
+        this.selectedCloneCelIds.delete(cid);
+      }
+    }
+    if (
+      this.selectedIds.size === 0 &&
+      this.selectedCloneCelIds.size === 0 &&
+      state.activeNodeId &&
+      valid.has(state.activeNodeId)
+    ) {
       this.selectedIds.add(state.activeNodeId);
     }
     this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
@@ -1320,7 +2115,8 @@ export class LayersModule implements PrymaModule {
           for (const item of sub.items) {
             addItem(
               `${item.checked ? "✓ " : "   "}${item.label}`,
-              item.onClick
+              item.onClick,
+              Boolean(item.disabled)
             );
           }
         }
@@ -1773,7 +2569,6 @@ export class LayersModule implements PrymaModule {
     return {
       id: track.id,
       nodeId: track.nodeId,
-      mode: track.mode,
       collapsed: track.collapsed,
       cels: track.cels.map((c) => ({ ...c })),
       keyframes: track.keyframes.map((k) => ({
@@ -1808,7 +2603,6 @@ export class LayersModule implements PrymaModule {
     return tracks.map((t) => ({
       id: crypto.randomUUID(),
       nodeId: idMap.get(t.nodeId) ?? t.nodeId,
-      mode: t.mode,
       collapsed: t.collapsed,
       cels: t.cels.map((c) => ({
         ...c,
@@ -1867,7 +2661,7 @@ export class LayersModule implements PrymaModule {
         maskMode: node.maskMode,
         color: node.color ?? null,
         isAnimated: node.isAnimated ?? false,
-        timelineRole: node.timelineRole ?? "cel",
+        timelineRole: node.timelineRole,
         parentId,
         pixels,
         overscan:

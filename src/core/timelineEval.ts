@@ -9,7 +9,8 @@ import type {
 export interface TimelineNodeOverride {
   dx: number;
   dy: number;
-  opacityMultiplier: number;
+  /** When defined (0..1), replaces `node.opacity / 100` directly without multiplying twice */
+  opacityOverride?: number;
   hiddenByTimeline?: boolean;
 }
 
@@ -189,31 +190,34 @@ export function evaluateTimelineOverrides(
   const map = new Map<string, TimelineNodeOverride>();
   const frame = timeline.currentFrame;
 
+  // Aggregate animated cel visibility across all animated tracks so a clone cel
+  // active in another track keeps its source layer visible at this frame.
+  const allAnimatedLayerIds = new Set<string>();
+  const visibleAnimatedLayerIds = new Set<string>();
   for (const track of timeline.tracks) {
-    if (track.mode === "animated" && track.cels.length > 0) {
-      const visibleAtFrame = new Set<string>();
-      for (const cel of track.cels) {
-        if (
-          frame >= cel.startFrame &&
-          frame < cel.startFrame + Math.max(1, cel.duration)
-        ) {
-          visibleAtFrame.add(cel.layerId);
-        }
-      }
-      for (const cel of track.cels) {
-        if (!visibleAtFrame.has(cel.layerId)) {
-          const prev = map.get(cel.layerId);
-          map.set(cel.layerId, {
-            dx: prev?.dx ?? 0,
-            dy: prev?.dy ?? 0,
-            opacityMultiplier: prev?.opacityMultiplier ?? 1,
-            hiddenByTimeline: true,
-          });
-        }
+    if (track.cels.length === 0) continue;
+    for (const cel of track.cels) {
+      allAnimatedLayerIds.add(cel.layerId);
+      if (
+        frame >= cel.startFrame &&
+        frame < cel.startFrame + Math.max(1, cel.duration)
+      ) {
+        visibleAnimatedLayerIds.add(cel.layerId);
       }
     }
+  }
+  for (const layerId of allAnimatedLayerIds) {
+    if (!visibleAnimatedLayerIds.has(layerId)) {
+      map.set(layerId, {
+        dx: 0,
+        dy: 0,
+        hiddenByTimeline: true,
+      });
+    }
+  }
 
-    if (track.mode !== "animated") continue;
+  for (const track of timeline.tracks) {
+
     const hasT = track.keyframes.length > 0;
     const hasO = track.opacityKeyframes.length > 0;
     if (!hasT && !hasO) continue;
@@ -225,14 +229,14 @@ export function evaluateTimelineOverrides(
 
     const rdx = Math.round(dx);
     const rdy = Math.round(dy);
-    const opacityMultiplier = op !== null ? op / 100 : 1;
+    const opacityOverride = op !== null ? Math.max(0, Math.min(1, op / 100)) : undefined;
 
-    if (rdx !== 0 || rdy !== 0 || opacityMultiplier !== 1) {
+    if (rdx !== 0 || rdy !== 0 || opacityOverride !== undefined) {
       const prev = map.get(track.nodeId);
       map.set(track.nodeId, {
         dx: rdx,
         dy: rdy,
-        opacityMultiplier,
+        opacityOverride,
         hiddenByTimeline: prev?.hiddenByTimeline,
       });
     }

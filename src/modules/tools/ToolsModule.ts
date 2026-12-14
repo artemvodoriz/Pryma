@@ -2,8 +2,11 @@ import {
   attachLabelScrub,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
+  createDefaultEaseSide,
   createToggleSwitch,
   ensureUnifiedBounds,
+  evaluateTimelineOverrides,
+  evaluateTransformAtFrame,
   extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
@@ -21,6 +24,9 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type TimelineData,
+  type TimelineNodeOverride,
+  type TimelineTransformKey,
   type ToggleSwitchHandle,
   type ToolId,
   type UnifiedLayerBuffer,
@@ -192,12 +198,19 @@ export class ToolsModule implements PrymaModule {
   private isMoving = false;
   private moveStart: Point = { x: 0, y: 0 };
   private moveDelta: Point = { x: 0, y: 0 };
-  private moveMode: "selection" | "node" = "node";
+  private moveMode: "selection" | "node" | "timeline-folder" = "node";
   private moveLayers: Array<{
     layer: LayerNode;
     before: Uint32Array;
     beforeOverscan?: LayerOverscan;
   }> = [];
+  private moveFolderTracks: Array<{
+    trackId: string;
+    baseDx: number;
+    baseDy: number;
+  }> = [];
+  private moveFolderFrame = 0;
+  private moveFolderBeforeTl: TimelineData | null = null;
   private moveStaticBase: Uint32Array | null = null;
   private moveFloating: Uint32Array | null = null;
   private moveMaskBefore: Uint8Array | null = null;
@@ -1223,8 +1236,78 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
+  private isLayerDrawableAtCurrentFrame(
+    layer: LayerNode,
+    overrides: Map<string, TimelineNodeOverride>
+  ): boolean {
+    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
+      return false;
+    }
+    let curId = layer.parentId;
+    while (curId) {
+      const parent = this.hub.doc.findNode(curId);
+      if (!parent) break;
+      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
+        return false;
+      }
+      curId = parent.parentId;
+    }
+    return true;
+  }
+
   private getDrawableTargetLayers(): LayerNode[] {
-    return this.hub.doc.getSelectedLayers().filter((layer) => layer.visible);
+    const state = this.hub.doc.getState();
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+
+    const selectedLayers: LayerNode[] = [];
+    let hasSelectedFolder = false;
+    for (const id of selectedIds) {
+      const node = this.hub.doc.findNode(id);
+      if (!node) continue;
+      if (node.kind === "folder") {
+        hasSelectedFolder = true;
+      } else {
+        selectedLayers.push(node);
+      }
+    }
+
+    // Never draw into a folder's child layers implicitly when a folder is selected
+    if (hasSelectedFolder && selectedLayers.length === 0) {
+      return [];
+    }
+
+    if (selectedLayers.length > 1) {
+      return selectedLayers.filter((l) =>
+        this.isLayerDrawableAtCurrentFrame(l, overrides)
+      );
+    }
+
+    if (selectedLayers.length === 1) {
+      if (this.isLayerDrawableAtCurrentFrame(selectedLayers[0], overrides)) {
+        return [selectedLayers[0]];
+      }
+      // Single selection can trail behind a timeline scrub; allow active cel under scrubber if any
+      const active = this.hub.doc.getActiveNode();
+      if (
+        active &&
+        active.kind === "layer" &&
+        this.isLayerDrawableAtCurrentFrame(active, overrides)
+      ) {
+        return [active];
+      }
+      return [];
+    }
+
+    const active = this.hub.doc.getActiveNode();
+    if (
+      active &&
+      active.kind === "layer" &&
+      this.isLayerDrawableAtCurrentFrame(active, overrides)
+    ) {
+      return [active];
+    }
+    return [];
   }
 
   private applyBucketFill(x: number, y: number, useSecondary: boolean): void {
@@ -2412,7 +2495,48 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    const layers = this.hub.doc.getSelectedLayers();
+    // When only timeline folders or independent Track layers are selected, record
+    // movement non-destructively into their Timeline Movement (M) keyframes.
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+    if (selectedIds.length > 0) {
+      const trackTargets: Array<{
+        trackId: string;
+        baseDx: number;
+        baseDy: number;
+      }> = [];
+      let allTimelineTrackNodes = true;
+      for (const id of selectedIds) {
+        const node = this.hub.doc.findNode(id);
+        const isTrackOwner =
+          node && (node.kind === "folder" || node.timelineRole === "track");
+        const track = isTrackOwner
+          ? state.timeline.tracks.find((t) => t.nodeId === node.id)
+          : undefined;
+        if (!isTrackOwner || !track) {
+          allTimelineTrackNodes = false;
+          break;
+        }
+        const cur = evaluateTransformAtFrame(
+          track.keyframes,
+          state.timeline.currentFrame
+        );
+        trackTargets.push({
+          trackId: track.id,
+          baseDx: Math.round(cur.dx),
+          baseDy: Math.round(cur.dy),
+        });
+      }
+      if (allTimelineTrackNodes && trackTargets.length > 0) {
+        this.isMoving = true;
+        this.moveMode = "timeline-folder";
+        this.moveFolderTracks = trackTargets;
+        this.moveFolderFrame = state.timeline.currentFrame;
+        this.moveFolderBeforeTl = this.cloneTimelineSnapshot(state.timeline);
+        return;
+      }
+    }
+
+    const layers = this.getDrawableTargetLayers();
     if (layers.length === 0) return;
 
     this.isMoving = true;
@@ -2466,6 +2590,20 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
+    if (this.moveMode === "timeline-folder" && this.moveFolderBeforeTl) {
+      const nextTl = this.buildMovedFolderTimeline(
+        this.moveFolderBeforeTl,
+        this.moveFolderFrame,
+        dx,
+        dy
+      );
+      this.hub.doc.setTimelineData(nextTl, false);
+      this.hub.events.emit("timeline:frame-changed", {
+        frame: this.moveFolderFrame,
+      });
+      return;
+    }
+
     for (const item of this.moveLayers) {
       const shifted = shiftLayerNonDestructive(
         { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
@@ -2486,6 +2624,36 @@ export class ToolsModule implements PrymaModule {
     const state = this.hub.doc.getState();
     const { width, height } = state;
     const moved = this.moveDelta.x !== 0 || this.moveDelta.y !== 0;
+
+    if (this.moveMode === "timeline-folder" && this.moveFolderBeforeTl) {
+      const beforeTl = this.moveFolderBeforeTl;
+      const frame = this.moveFolderFrame;
+      this.moveFolderBeforeTl = null;
+      if (moved) {
+        const afterTl = this.buildMovedFolderTimeline(
+          beforeTl,
+          frame,
+          this.moveDelta.x,
+          this.moveDelta.y
+        );
+        this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(afterTl), true);
+        const cmd: Command = {
+          id: crypto.randomUUID(),
+          label: "Move Folder (Movement)",
+          execute: () => {
+            this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(afterTl), true);
+            this.hub.events.emit("timeline:frame-changed", { frame });
+          },
+          undo: () => {
+            this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(beforeTl), true);
+            this.hub.events.emit("timeline:frame-changed", { frame });
+          },
+        };
+        this.hub.history.pushExecuted(cmd);
+      }
+      this.cancelMove();
+      return;
+    }
 
     if (moved && this.moveLayers.length > 0) {
       if (this.moveMode === "node") {
@@ -2552,11 +2720,71 @@ export class ToolsModule implements PrymaModule {
   }
 
   private cancelMove(): void {
+    if (this.moveMode === "timeline-folder" && this.moveFolderBeforeTl) {
+      const frame = this.moveFolderFrame;
+      this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(this.moveFolderBeforeTl), false);
+      this.hub.events.emit("timeline:frame-changed", { frame });
+    }
     this.isMoving = false;
     this.moveLayers = [];
+    this.moveFolderTracks = [];
+    this.moveFolderBeforeTl = null;
     this.moveStaticBase = null;
     this.moveFloating = null;
     this.moveMaskBefore = null;
+  }
+
+  private buildMovedFolderTimeline(
+    baseTl: TimelineData,
+    frame: number,
+    dx: number,
+    dy: number
+  ): TimelineData {
+    const next = this.cloneTimelineSnapshot(baseTl);
+    for (const target of this.moveFolderTracks) {
+      const track = next.tracks.find((t) => t.id === target.trackId);
+      if (!track) continue;
+      const nx = Math.round(target.baseDx + dx);
+      const ny = Math.round(target.baseDy + dy);
+      const existing = track.keyframes.find((k) => k.frame === frame);
+      if (existing) {
+        existing.x = nx;
+        existing.y = ny;
+      } else {
+        const key: TimelineTransformKey = {
+          frame,
+          x: nx,
+          y: ny,
+          inEase: createDefaultEaseSide("linear"),
+          outEase: createDefaultEaseSide("linear"),
+        };
+        track.keyframes.push(key);
+        track.keyframes.sort((a, b) => a.frame - b.frame);
+      }
+    }
+    next.totalFrames = Math.max(next.totalFrames, frame + 1);
+    return next;
+  }
+
+  private cloneTimelineSnapshot(data: TimelineData): TimelineData {
+    return {
+      ...data,
+      playRanges: data.playRanges?.map((r) => ({ ...r })),
+      tracks: data.tracks.map((t) => ({
+        ...t,
+        cels: t.cels.map((c) => ({ ...c })),
+        keyframes: t.keyframes.map((k) => ({
+          ...k,
+          inEase: { ...k.inEase },
+          outEase: { ...k.outEase },
+        })),
+        opacityKeyframes: t.opacityKeyframes.map((k) => ({
+          ...k,
+          inEase: { ...k.inEase },
+          outEase: { ...k.outEase },
+        })),
+      })),
+    };
   }
 
   private computeDiffRect(
@@ -2596,7 +2824,7 @@ export class ToolsModule implements PrymaModule {
     const state = this.hub.doc.getState();
     if (!state.hasSelection) return;
 
-    const layers = this.hub.doc.getSelectedLayers();
+    const layers = this.getDrawableTargetLayers();
     if (layers.length === 0) return;
 
     const { width, height, selectionMask, selectionBounds } = state;

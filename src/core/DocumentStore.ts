@@ -327,11 +327,14 @@ export class DocumentStore {
     return node && node.kind === "layer" ? node : null;
   }
 
-  setActiveNode(nodeId: string | null): void {
+  setActiveNode(nodeId: string | null, options?: { fromTimelineScrub?: boolean }): void {
     if (nodeId !== null && !this.findNode(nodeId)) return;
     if (this.state.activeNodeId === nodeId) return;
     this.state.activeNodeId = nodeId;
-    this.events.emit("layer:selected", { nodeId });
+    this.events.emit("layer:selected", {
+      nodeId,
+      fromTimelineScrub: options?.fromTimelineScrub,
+    });
   }
 
   getSelectedNodeIds(): string[] {
@@ -544,7 +547,7 @@ export class DocumentStore {
     if (patch.isAnimated !== undefined) {
       node.isAnimated = patch.isAnimated;
     }
-    if (patch.timelineRole !== undefined) {
+    if ("timelineRole" in patch) {
       node.timelineRole = patch.timelineRole;
     }
     if (patch.expanded !== undefined && node.kind === "folder") {
@@ -555,7 +558,7 @@ export class DocumentStore {
     if (
       patch.color !== undefined ||
       patch.isAnimated !== undefined ||
-      patch.timelineRole !== undefined
+      "timelineRole" in patch
     ) {
       this.markActiveDirty();
     }

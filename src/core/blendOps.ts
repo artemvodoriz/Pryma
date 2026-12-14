@@ -43,7 +43,9 @@ export function compositeNodeTree(
   width: number,
   height: number,
   parentOpacity = 1,
-  overrides?: Map<string, TimelineNodeOverride>
+  overrides?: Map<string, TimelineNodeOverride>,
+  parentDx = 0,
+  parentDy = 0
 ): void {
   const total = width * height;
 
@@ -60,21 +62,24 @@ export function compositeNodeTree(
     }
 
     const baseOv = overrides?.get(base.id);
-    const effOpacity =
-      parentOpacity * (base.opacity / 100) * (baseOv ? baseOv.opacityMultiplier : 1);
+    const ownOpacity =
+      baseOv?.opacityOverride !== undefined
+        ? baseOv.opacityOverride
+        : base.opacity / 100;
+    const effOpacity = parentOpacity * ownOpacity;
 
     if (baseOv?.hiddenByTimeline || !base.visible || effOpacity <= 0) {
       i = j;
       continue;
     }
 
-    const dx = baseOv?.dx ?? 0;
-    const dy = baseOv?.dy ?? 0;
+    const dx = parentDx + (baseOv?.dx ?? 0);
+    const dy = parentDy + (baseOv?.dy ?? 0);
 
     // If base itself is an unattached mask node at index 0, apply directly to `out`
     if (base.maskMode === "erase" || base.maskMode === "alpha-mask") {
       const maskBuf = new Uint32Array(total);
-      renderNodeRaw(base, maskBuf, width, height, effOpacity, overrides);
+      renderNodeRaw(base, maskBuf, width, height, effOpacity, overrides, parentDx, parentDy);
       applyMaskBuffer(out, maskBuf, base.maskMode);
       i = j;
       continue;
@@ -82,23 +87,12 @@ export function compositeNodeTree(
 
     if (maskNodes.length === 0) {
       // Simple node without mask children above it
-      if (base.kind === "folder" && base.blendMode === "pass-through" && dx === 0 && dy === 0) {
-        compositeNodeTree(base.children, out, width, height, effOpacity, overrides);
+      if (base.kind === "folder" && base.blendMode === "pass-through") {
+        compositeNodeTree(base.children, out, width, height, effOpacity, overrides, dx, dy);
       } else if (base.kind === "folder") {
         const folderBuf = new Uint32Array(total);
-        compositeNodeTree(base.children, folderBuf, width, height, 1, overrides);
-        if (dx !== 0 || dy !== 0) {
-          const shiftedBuf = new Uint32Array(total);
-          shiftBufferInto(folderBuf, shiftedBuf, width, height, dx, dy);
-          blendBufferOnto(
-            out,
-            shiftedBuf,
-            base.blendMode === "pass-through" ? "normal" : base.blendMode,
-            effOpacity
-          );
-        } else {
-          blendBufferOnto(out, folderBuf, base.blendMode, effOpacity);
-        }
+        compositeNodeTree(base.children, folderBuf, width, height, 1, overrides, dx, dy);
+        blendBufferOnto(out, folderBuf, base.blendMode, effOpacity);
       } else if (dx !== 0 || dy !== 0) {
         const shiftedBuf = new Uint32Array(total);
         shiftLayerInto(base, shiftedBuf, width, height, dx, dy);
@@ -112,15 +106,17 @@ export function compositeNodeTree(
 
     // Base has mask/clip children above it: render Base into isolated `baseBuf` first
     const baseBuf = new Uint32Array(total);
-    renderNodeRaw(base, baseBuf, width, height, 1, overrides);
+    renderNodeRaw(base, baseBuf, width, height, 1, overrides, parentDx, parentDy);
 
     for (const child of maskNodes) {
       const childOv = overrides?.get(child.id);
       const childOpacity =
-        (child.opacity / 100) * (childOv ? childOv.opacityMultiplier : 1);
+        childOv?.opacityOverride !== undefined
+          ? childOv.opacityOverride
+          : child.opacity / 100;
       if (childOv?.hiddenByTimeline || !child.visible || childOpacity <= 0) continue;
       const childBuf = new Uint32Array(total);
-      renderNodeRaw(child, childBuf, width, height, childOpacity, overrides);
+      renderNodeRaw(child, childBuf, width, height, childOpacity, overrides, parentDx, parentDy);
 
       if (child.maskMode === "clip") {
         blendClippedOnto(baseBuf, childBuf, child.blendMode);
@@ -191,11 +187,13 @@ function renderNodeRaw(
   width: number,
   height: number,
   opacityScale: number,
-  overrides?: Map<string, TimelineNodeOverride>
+  overrides?: Map<string, TimelineNodeOverride>,
+  parentDx = 0,
+  parentDy = 0
 ): void {
   const ov = overrides?.get(node.id);
-  const dx = ov?.dx ?? 0;
-  const dy = ov?.dy ?? 0;
+  const dx = parentDx + (ov?.dx ?? 0);
+  const dy = parentDy + (ov?.dy ?? 0);
 
   if (node.kind === "layer") {
     const src =
@@ -220,13 +218,7 @@ function renderNodeRaw(
     return;
   }
 
-  if (dx !== 0 || dy !== 0) {
-    const raw = new Uint32Array(width * height);
-    compositeNodeTree(node.children, raw, width, height, opacityScale, overrides);
-    shiftBufferInto(raw, out, width, height, dx, dy);
-  } else {
-    compositeNodeTree(node.children, out, width, height, opacityScale, overrides);
-  }
+  compositeNodeTree(node.children, out, width, height, opacityScale, overrides, dx, dy);
 }
 
 function applyMaskBuffer(

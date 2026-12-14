@@ -57,7 +57,6 @@ export interface BaseNode {
 }
 
 export type TimelineLayerRole = "cel" | "track" | "ignore";
-export type TimelineTrackMode = "animated" | "static";
 export type TimelineEaseType = "linear" | "bezier" | "hold";
 
 export interface TimelineEaseSide {
@@ -92,7 +91,6 @@ export interface TimelineOpacityKey {
 export interface TimelineTrack {
   id: string;
   nodeId: string;
-  mode: TimelineTrackMode;
   collapsed: boolean;
   cels: TimelineCel[];
   keyframes: TimelineTransformKey[];
@@ -590,7 +588,7 @@ export interface CoreEventMap {
   "layer:removed": { nodeId: string };
   "layer:updated": { nodeId: string };
   "layer:reordered": { nodeId: string; parentId: string | null; index: number };
-  "layer:selected": { nodeId: string | null };
+  "layer:selected": { nodeId: string | null; fromTimelineScrub?: boolean };
   "selection:changed": { hasSelection: boolean; bounds: Rect | null };
   "selection:preview": SelectionPreview;
   "color:changed": { primary: PackedColor; secondary: PackedColor };
@@ -644,8 +642,11 @@ export interface CoreEventMap {
   };
   "timeline:changed": Record<string, never>;
   "timeline:frame-changed": { frame: number };
+  "timeline:playback-changed": { playing: boolean };
   "timeline:toggle-play": Record<string, never>;
   "timeline:clone-layer": { layerId: string };
+  "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };
+  "layers:selection-changed": { nodeIds: string[]; cloneCelIds: string[] };
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };

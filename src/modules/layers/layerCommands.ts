@@ -14,7 +14,6 @@ function cloneTrack(t: TimelineTrack): TimelineTrack {
   return {
     id: t.id,
     nodeId: t.nodeId,
-    mode: t.mode,
     collapsed: t.collapsed,
     cels: t.cels.map((c) => ({ ...c })),
     keyframes: t.keyframes.map((k) => ({

@@ -2,7 +2,8 @@
 
 1. **Обов'язкова звірка з документацією та правилами проєкту:**
    - Усі файли правил та документації проєкту зберігаються централізовано в папці `.agents/rules/`.
-   - Перед будь-якими змінами в архітектурі, хабі, модулях, UI, стилях або хоткеях **завжди** звірятися з [`TECHNICAL_DECISIONS.md`](./TECHNICAL_DECISIONS.md), [`DESIGN_DECISIONS.md`](./DESIGN_DECISIONS.md), [`UI_RULES.md`](./UI_RULES.md), [`FEATURES.md`](./FEATURES.md) та [`PRODUCT_FEATURES.md`](./PRODUCT_FEATURES.md).
+   - Перед будь-якими змінами в архітектурі, хабі, модулях, UI, стилях або хоткеях **завжди** звірятися з [`TECHNICAL_DECISIONS.md`](./TECHNICAL_DECISIONS.md), [`DESIGN_DECISIONS.md`](./DESIGN_DECISIONS.md), [`UI_RULES.md`](./UI_RULES.md), [`MODULE_SPECS.md`](./MODULE_SPECS.md), [`FEATURES.md`](./FEATURES.md) та [`PRODUCT_FEATURES.md`](./PRODUCT_FEATURES.md).
+   - Після будь-якої зміни в модулі **обов'язково** перевіряти за [`MODULE_SPECS.md`](./MODULE_SPECS.md), чи не порушено жодного зафіксованого інваріанту, і синхронно оновлювати специфікацію модуля.
    - **Не вигадувати нові рішення**, розміри, стилі, патерни чи механіки, якщо аналогічні вже зафіксовані в правилах — перевикористовувати наявні стандарти проєкту.
    - Модулі не імпортують одне одного напряму — вся взаємодія йде виключно через центральний Хаб (`core/`).
 

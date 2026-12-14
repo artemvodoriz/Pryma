@@ -132,7 +132,6 @@ export {
   type TimelineOpacityKey,
   type TimelinePlayRange,
   type TimelineTrack,
-  type TimelineTrackMode,
   type TimelineTransformKey,
   type ToolId,
   type ToolPixelPreview,

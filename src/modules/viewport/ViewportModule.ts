@@ -971,11 +971,14 @@ export class ViewportModule implements PrymaModule {
       for (let i = nodes.length - 1; i >= 0; i--) {
         const node = nodes[i];
         const ov = overrides.get(node.id);
+        const effNodeOpacity =
+          ov?.opacityOverride !== undefined
+            ? ov.opacityOverride
+            : node.opacity / 100;
         if (
           !node.visible ||
-          node.opacity <= 0 ||
+          effNodeOpacity <= 0 ||
           ov?.hiddenByTimeline ||
-          (ov && ov.opacityMultiplier <= 0) ||
           node.maskMode !== "normal"
         ) {
           continue;
@@ -2124,28 +2127,34 @@ export class ViewportModule implements PrymaModule {
     if (rW <= 0 || rH <= 0 || rW * rH > 2048 * 2048) return;
 
     const shiftedOverrides = new Map<string, TimelineNodeOverride>();
-    const mapTree = (nodes: DocumentNode[]): DocumentNode[] =>
+    const mapTree = (
+      nodes: DocumentNode[],
+      parentDx = 0,
+      parentDy = 0
+    ): DocumentNode[] =>
       nodes.map((n): DocumentNode => {
         const ov = overrides.get(n.id);
+        const effDx = parentDx + (ov?.dx ?? 0);
+        const effDy = parentDy + (ov?.dy ?? 0);
         if (ov) {
           shiftedOverrides.set(n.id, { ...ov, dx: 0, dy: 0 });
         }
         if (n.kind === "folder") {
-          const f: FolderNode = { ...n, children: mapTree(n.children) };
+          const f: FolderNode = {
+            ...n,
+            children: mapTree(n.children, effDx, effDy),
+          };
           return f;
         }
-        const layerOv = overrides.get(n.id);
-        const ldx = layerOv?.dx ?? 0;
-        const ldy = layerOv?.dy ?? 0;
         const u = buildUnifiedLayerBuffer(n.pixels, n.overscan, docW, docH);
         const buf = new Uint32Array(rW * rH);
         for (let y = 0; y < rH; y++) {
-          const uy = rMinY + y - ldy - u.minY;
+          const uy = rMinY + y - effDy - u.minY;
           if (uy < 0 || uy >= u.height) continue;
           const srcRow = uy * u.width;
           const dstRow = y * rW;
           for (let x = 0; x < rW; x++) {
-            const ux = rMinX + x - ldx - u.minX;
+            const ux = rMinX + x - effDx - u.minX;
             if (ux >= 0 && ux < u.width) {
               buf[dstRow + x] = u.pixels[srcRow + ux];
             }

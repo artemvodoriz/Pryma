@@ -218,6 +218,7 @@ export function syncTimelineWithDocument(
     const owner = findNode(track.nodeId);
     if (!owner || owner.kind !== "folder") continue;
     for (const cel of track.cels) {
+      if (cel.isClone) continue;
       const layer = findNode(cel.layerId);
       if (!layer || layer.kind !== "layer") continue;
       if (layer.timelineRole === "ignore") continue;
@@ -266,7 +267,12 @@ export function syncTimelineWithDocument(
 
       if (prev) {
         for (const cel of prev.cels) {
-          if (!validCelLayerIds.has(cel.layerId)) continue;
+          if (cel.isClone) {
+            const srcNode = findNode(cel.layerId);
+            if (!srcNode || srcNode.kind !== "layer") continue;
+          } else if (!validCelLayerIds.has(cel.layerId)) {
+            continue;
+          }
           keptCels.push({ ...cel });
           if (!cel.isClone) {
             seenOriginalLayerIds.add(cel.layerId);
@@ -313,6 +319,10 @@ export function syncTimelineWithDocument(
           let insertAt: number;
           if (idx === 0) {
             insertAt = Math.min(...nextCels.map((c) => c.startFrame));
+          } else if (idx === celLayers.length - 1) {
+            // Appending at the end of the track should land after all existing cels
+            // so Smart Staircase overlaps are preserved.
+            insertAt = findNextFreeFrame(nextCels);
           } else {
             const prevLayerId = celLayers[idx - 1].id;
             const prevCel = nextCels.find(
@@ -341,7 +351,6 @@ export function syncTimelineWithDocument(
       const track: TimelineTrack = {
         id: prev?.id ?? `trk_${folder.id}`,
         nodeId: folder.id,
-        mode: prev?.mode ?? "animated",
         collapsed: prev?.collapsed ?? false,
         cels: nextCels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
@@ -365,15 +374,23 @@ export function syncTimelineWithDocument(
     } else {
       const layer = item.node;
       const migratedCels = migratedCelsByLayerId.get(layer.id);
-      const cels = migratedCels
+      const hasPrevCels = Boolean(prev && prev.cels.length > 0);
+      const cels: TimelineCel[] = migratedCels
         ? migratedCels
-        : prev
-          ? prev.cels.map((c) => ({ ...c }))
-          : [];
+        : hasPrevCels
+          ? prev!.cels.map((c) => ({ ...c }))
+          : [
+              {
+                id: `cel_${layer.id}`,
+                layerId: layer.id,
+                startFrame: 0,
+                duration: 1,
+                isClone: false,
+              },
+            ];
       const track: TimelineTrack = {
         id: prev?.id ?? `trk_${layer.id}`,
         nodeId: layer.id,
-        mode: migratedCels ? "animated" : (prev?.mode ?? (cels.length > 0 ? "animated" : "static")),
         collapsed: false,
         cels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
@@ -607,103 +624,87 @@ export function pushSelectedCelsGroup(
 }
 
 /**
- * Point-inserts a cel at `insertFrame` between existing cels, shifting only
- * overlapped neighbors to the right.
+ * Shared directional reorder helper: pushes collided neighbors continuously
+ * until the moved cel(s) clear their full stationary span, then snaps
+ * cleared neighbors back into place without overlapping.
  */
-export function reorderCel(
+function reorderCelsDirectionally(
   origCels: TimelineCel[],
-  celId: string,
-  insertFrame: number
-): TimelineCel[] {
-  const cels = origCels
-    .map((c) => ({ ...c }))
-    .sort((a, b) => a.startFrame - b.startFrame);
-  const idx = cels.findIndex((c) => c.id === celId);
-  if (idx === -1) return cels;
-
-  const [moving] = cels.splice(idx, 1);
-  let targetStart = Math.max(0, Math.round(insertFrame));
-
-  // Snap cleanly before or after any stationary cel that `targetStart` falls inside
-  for (const s of cels) {
-    const sEnd = s.startFrame + Math.max(1, s.duration);
-    if (targetStart > s.startFrame && targetStart < sEnd) {
-      targetStart =
-        targetStart < s.startFrame + Math.max(1, s.duration) / 2
-          ? s.startFrame
-          : sEnd;
-      break;
-    }
-  }
-
-  moving.startFrame = targetStart;
-  cels.push(moving);
-  cels.sort((a, b) => {
-    if (a.startFrame !== b.startFrame) return a.startFrame - b.startFrame;
-    return a.id === moving.id ? -1 : 1;
-  });
-
-  // Full non-overlap sweep from index 0 guarantees no cel ever sits on top of another
-  let minEnd = 0;
-  for (let i = 0; i < cels.length; i++) {
-    if (cels[i].startFrame < minEnd) {
-      cels[i].startFrame = minEnd;
-    }
-    minEnd = cels[i].startFrame + Math.max(1, cels[i].duration);
-  }
-
-  return cels;
-}
-
-/**
- * Point-inserts a selected group of cels on one track shifted by `delta` frames,
- * rippling overlapped neighbors to the right.
- */
-export function reorderSelectedCelsGroup(
-  origCels: TimelineCel[],
-  selectedIds: Set<string>,
+  isMoving: (c: TimelineCel) => boolean,
   delta: number
 ): TimelineCel[] {
-  const cels = origCels
+  const sorted = origCels
     .map((c) => ({ ...c }))
     .sort((a, b) => a.startFrame - b.startFrame);
-  if (delta === 0) return cels;
+  if (delta === 0) return sorted;
 
-  const moving: TimelineCel[] = [];
+  const movingOrig: TimelineCel[] = [];
   const stationary: TimelineCel[] = [];
-  for (const c of cels) {
-    if (selectedIds.has(c.id)) {
-      moving.push({ ...c, startFrame: Math.max(0, c.startFrame + delta) });
+  for (const c of sorted) {
+    if (isMoving(c)) {
+      movingOrig.push(c);
     } else {
       stationary.push(c);
     }
   }
-  if (moving.length === 0) return cels;
+  if (movingOrig.length === 0) return sorted;
 
-  // Snap group before or after any stationary cel that the group's leading edge lands inside
-  const leadStart = moving[0].startFrame;
+  const leadOrigStart = movingOrig[0].startFrame;
+  const clampedDelta = Math.max(-leadOrigStart, Math.round(delta));
+  if (clampedDelta === 0) return sorted;
+
+  const leadTargetStart = leadOrigStart + clampedDelta;
+  const moving = movingOrig.map((c) => ({
+    ...c,
+    startFrame: Math.max(0, c.startFrame + clampedDelta),
+  }));
+
+  const before: TimelineCel[] = [];
+  const after: TimelineCel[] = [];
+
   for (const s of stationary) {
-    const sDur = Math.max(1, s.duration);
-    const sEnd = s.startFrame + sDur;
-    if (leadStart > s.startFrame && leadStart < sEnd) {
-      const shift =
-        leadStart < s.startFrame + sDur / 2
-          ? s.startFrame - leadStart
-          : sEnd - leadStart;
-      for (const m of moving) {
-        m.startFrame = Math.max(0, m.startFrame + shift);
+    const sEnd = s.startFrame + Math.max(1, s.duration);
+    if (clampedDelta > 0) {
+      if (s.startFrame < leadOrigStart || leadTargetStart >= sEnd) {
+        before.push(s);
+      } else {
+        after.push(s);
       }
-      break;
+    } else {
+      if (s.startFrame < leadOrigStart && leadTargetStart > s.startFrame) {
+        before.push(s);
+      } else {
+        after.push(s);
+      }
     }
   }
 
-  const merged = [...moving, ...stationary].sort((a, b) => {
-    if (a.startFrame !== b.startFrame) return a.startFrame - b.startFrame;
-    const aMov = selectedIds.has(a.id);
-    const bMov = selectedIds.has(b.id);
-    if (aMov !== bMov) return aMov ? -1 : 1;
-    return 0;
-  });
+  if (clampedDelta < 0) {
+    const keptBefore: TimelineCel[] = [];
+    const spilledToAfter: TimelineCel[] = [];
+    let cursorStart = moving[0].startFrame;
+    for (let i = before.length - 1; i >= 0; i--) {
+      const s = before[i];
+      const sDur = Math.max(1, s.duration);
+      let minPrefixDur = 0;
+      for (let j = 0; j < i; j++) {
+        minPrefixDur += Math.max(1, before[j].duration);
+      }
+      const placedStart = Math.min(s.startFrame, cursorStart - sDur);
+      if (placedStart >= minPrefixDur) {
+        s.startFrame = placedStart;
+        keptBefore.unshift(s);
+        cursorStart = placedStart;
+      } else {
+        spilledToAfter.unshift(s);
+      }
+    }
+    before.length = 0;
+    before.push(...keptBefore);
+    after.unshift(...spilledToAfter);
+  }
+
+  const merged = [...before, ...moving, ...after];
 
   // Full non-overlap sweep from index 0 guarantees no cel ever sits on top of another
   let minEnd = 0;
@@ -714,6 +715,33 @@ export function reorderSelectedCelsGroup(
     minEnd = merged[i].startFrame + Math.max(1, merged[i].duration);
   }
   return merged;
+}
+
+/**
+ * Point-inserts a cel at `insertFrame`, continuing to push collided neighbors
+ * until the moved cel clears their full span before they return to position.
+ */
+export function reorderCel(
+  origCels: TimelineCel[],
+  celId: string,
+  insertFrame: number
+): TimelineCel[] {
+  const target = origCels.find((c) => c.id === celId);
+  if (!target) return origCels.map((c) => ({ ...c })).sort((a, b) => a.startFrame - b.startFrame);
+  const delta = Math.max(0, Math.round(insertFrame)) - target.startFrame;
+  return reorderCelsDirectionally(origCels, (c) => c.id === celId, delta);
+}
+
+/**
+ * Point-inserts a selected group of cels shifted by `delta` frames,
+ * continuing to push collided neighbors until the group clears them.
+ */
+export function reorderSelectedCelsGroup(
+  origCels: TimelineCel[],
+  selectedIds: Set<string>,
+  delta: number
+): TimelineCel[] {
+  return reorderCelsDirectionally(origCels, (c) => selectedIds.has(c.id), delta);
 }
 
 /**
@@ -933,7 +961,8 @@ export function trimCelRight(
 }
 
 /**
- * Inserts a new cel at `targetFrame` and shifts any colliding cels to the right.
+ * Inserts a new cel at `targetFrame` and pushes colliding cels forward
+ * while letting non-adjacent gaps absorb the insertion.
  */
 export function insertCelAtFrame(
   origCels: TimelineCel[],
@@ -947,19 +976,20 @@ export function insertCelAtFrame(
   const inserted: TimelineCel = { ...newCel, startFrame: insertFrame };
   const dur = Math.max(1, inserted.duration);
 
+  let cursor = insertFrame + dur;
   for (const cel of cels) {
-    if (cel.startFrame >= insertFrame) {
-      cel.startFrame += dur;
-    } else if (cel.startFrame + Math.max(1, cel.duration) > insertFrame) {
-      // Split/push colliding cel after inserted cel
-      cel.startFrame = insertFrame + dur;
+    if (cel.startFrame >= insertFrame || cel.startFrame + Math.max(1, cel.duration) > insertFrame) {
+      if (cel.startFrame < cursor) {
+        cel.startFrame = cursor;
+      }
+      cursor = Math.max(cursor, cel.startFrame + Math.max(1, cel.duration));
     }
   }
 
   cels.push(inserted);
   cels.sort((a, b) => a.startFrame - b.startFrame);
 
-  // Resolve any remaining overlaps
+  // Resolve any remaining overlaps on the single-line track
   for (let i = 1; i < cels.length; i++) {
     const prevEnd = cels[i - 1].startFrame + Math.max(1, cels[i - 1].duration);
     if (cels[i].startFrame < prevEnd) {

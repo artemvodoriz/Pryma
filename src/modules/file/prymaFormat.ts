@@ -305,7 +305,7 @@ function serializeNode(node: DocumentNode): SerializedNode {
       maskMode: node.maskMode,
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
-      timelineRole: node.timelineRole ?? "cel",
+      timelineRole: node.timelineRole,
       parentId: node.parentId,
       pixelsBase64: uint32ToBase64(node.pixels),
       ...(node.overscan
@@ -343,10 +343,12 @@ function deserializeNode(
 ): DocumentNode {
   const color = typeof node.color === "string" ? node.color : null;
   const isAnimated = Boolean(node.isAnimated);
-  const timelineRole: TimelineLayerRole =
-    node.timelineRole === "track" || node.timelineRole === "ignore"
+  const timelineRole: TimelineLayerRole | undefined =
+    node.timelineRole === "track" ||
+    node.timelineRole === "ignore" ||
+    node.timelineRole === "cel"
       ? node.timelineRole
-      : "cel";
+      : undefined;
   if (node.kind === "layer") {
     const pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
     const layer: LayerNode = {
