@@ -27,10 +27,10 @@ export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
 };
 
 export const MASK_MODE_LABELS: Record<MaskMode, string> = {
-  normal: "None",
+  normal: "No Mask",
   clip: "Clipping Mask",
-  erase: "Erase",
-  "alpha-mask": "Alpha Mask",
+  erase: "Erase Mask",
+  "alpha-mask": "Reveal Mask",
 };
 
 /**

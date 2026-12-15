@@ -181,6 +181,8 @@ export class TimelineModule implements PrymaModule {
   private playheadCapEl!: HTMLElement;
   private playheadStemEl!: HTMLElement;
   private playheadEl!: HTMLElement;
+  private rulerRangeHighlightEl!: HTMLElement;
+  private rangeHighlightEl!: HTMLElement;
   private emptyHintEl!: HTMLElement;
   private rangeSelectBtn!: HTMLButtonElement;
   private rangeDropdownEl: HTMLElement | null = null;
@@ -515,8 +517,12 @@ export class TimelineModule implements PrymaModule {
     this.playheadStemEl.className = "pryma-timeline-playhead-stem";
     this.playheadCapEl = document.createElement("div");
     this.playheadCapEl.className = "pryma-timeline-playhead-cap";
+    this.rulerRangeHighlightEl = document.createElement("div");
+    this.rulerRangeHighlightEl.className = "pryma-timeline-range-highlight is-ruler";
+    this.rulerRangeHighlightEl.style.display = "none";
     this.rulerInnerEl.append(
       this.rangeTrackEl,
+      this.rulerRangeHighlightEl,
       this.ticksRowEl,
       this.playheadStemEl,
       this.playheadCapEl
@@ -535,12 +541,21 @@ export class TimelineModule implements PrymaModule {
     this.playheadEl = document.createElement("div");
     this.playheadEl.className = "pryma-timeline-playhead";
 
+    this.rangeHighlightEl = document.createElement("div");
+    this.rangeHighlightEl.className = "pryma-timeline-range-highlight";
+    this.rangeHighlightEl.style.display = "none";
+
     this.emptyHintEl = document.createElement("div");
     this.emptyHintEl.className = "pryma-timeline-empty";
     this.emptyHintEl.textContent =
       "Select a folder and click + Anim (or right-click folder → Animate Folder)";
 
-    this.gridInnerEl.append(this.lanesEl, this.playheadEl, this.emptyHintEl);
+    this.gridInnerEl.append(
+      this.rangeHighlightEl,
+      this.lanesEl,
+      this.playheadEl,
+      this.emptyHintEl
+    );
     this.gridScrollEl.appendChild(this.gridInnerEl);
     this.rightColEl.append(this.rulerScrollEl, this.gridScrollEl);
     rightWrap.append(this.rangeTabsBarEl, this.rightColEl);
@@ -670,7 +685,7 @@ export class TimelineModule implements PrymaModule {
         const minF = Math.min(startF, endF);
         const maxF = Math.max(startF, endF);
         previewEl.style.left = `${minF * CELL_WIDTH}px`;
-        previewEl.style.width = `${(maxF - minF + 1) * CELL_WIDTH - 3}px`;
+        previewEl.style.width = `${(maxF - minF + 1) * CELL_WIDTH}px`;
         previewEl.textContent = `${maxF - minF + 1}f`;
       };
       updatePreview();
@@ -2512,6 +2527,7 @@ export class TimelineModule implements PrymaModule {
 
     this.playheadEl.style.left = `${playheadLeft}px`;
     this.playheadEl.style.width = `${playheadWidth}px`;
+    this.syncRangeHighlight(tl);
     this.emptyHintEl.style.display = this.rows.length === 0 ? "flex" : "none";
 
     this.renderTracksAndGrid();
@@ -2654,8 +2670,8 @@ export class TimelineModule implements PrymaModule {
     if (activeCustom) {
       const startX = Math.max(0, activeCustom.startFrame * CELL_WIDTH);
       const spanW = Math.max(
-        CELL_WIDTH - 3,
-        (activeCustom.endFrame - activeCustom.startFrame + 1) * CELL_WIDTH - 3
+        CELL_WIDTH,
+        (activeCustom.endFrame - activeCustom.startFrame + 1) * CELL_WIDTH
       );
       const isEditable = !activeCustom.linkedNodeId && !activeCustom.locked;
 
@@ -3545,8 +3561,9 @@ export class TimelineModule implements PrymaModule {
               }
               const ghostEl = document.createElement("div");
               ghostEl.className = "pryma-timeline-cel-ghost";
-              ghostEl.style.left = `${origCel.startFrame * CELL_WIDTH + 1}px`;
-              ghostEl.style.width = `${Math.max(6, origCel.duration * CELL_WIDTH - 3)}px`;
+              const ghostPad = origCel.startFrame === 0 ? 2 : 1;
+              ghostEl.style.left = `${origCel.startFrame * CELL_WIDTH + ghostPad}px`;
+              ghostEl.style.width = `${Math.max(6, origCel.duration * CELL_WIDTH - (ghostPad + 2))}px`;
               laneRow.appendChild(ghostEl);
             }
           }
@@ -3640,8 +3657,9 @@ export class TimelineModule implements PrymaModule {
         if (cel.isClone) {
           celEl.classList.add("is-clone");
         }
-        celEl.style.left = `${cel.startFrame * CELL_WIDTH + 1}px`;
-        celEl.style.width = `${Math.max(1, cel.duration) * CELL_WIDTH - 3}px`;
+        const leftPad = cel.startFrame === 0 ? 2 : 1;
+        celEl.style.left = `${cel.startFrame * CELL_WIDTH + leftPad}px`;
+        celEl.style.width = `${Math.max(1, cel.duration) * CELL_WIDTH - (leftPad + 2)}px`;
         if (layerNode?.color) {
           const [r, g, b] = unpackRgba(hexToPacked(resolveUiColor(layerNode.color)));
           celEl.style.backgroundColor = cel.isClone
@@ -4010,30 +4028,30 @@ export class TimelineModule implements PrymaModule {
         this.renderKeySubtracks(row, isMoveExpanded, isOpacityExpanded);
       }
     }
+  }
 
-    // Out-of-range dimming for active play range
-    const tlData = this.getTimelineData();
+  private syncRangeHighlight(tlData: TimelineData): void {
     const activeCustom = tlData.activeRangeId
       ? tlData.playRanges?.find((r) => r.id === tlData.activeRangeId)
       : undefined;
 
-    if (activeCustom) {
-      const totalF = computeTimelineMaxFrame(tlData);
-      if (activeCustom.startFrame > 0) {
-        const leftDim = document.createElement("div");
-        leftDim.className = "pryma-timeline-range-dim";
-        leftDim.style.left = "0px";
-        leftDim.style.width = `${Math.max(0, activeCustom.startFrame * CELL_WIDTH - 1)}px`;
-        this.lanesEl.appendChild(leftDim);
-      }
-      if (activeCustom.endFrame + 1 < totalF) {
-        const rightBoundaryX = (activeCustom.endFrame + 1) * CELL_WIDTH;
-        const rightDim = document.createElement("div");
-        rightDim.className = "pryma-timeline-range-dim";
-        rightDim.style.left = `${rightBoundaryX}px`;
-        rightDim.style.width = `${Math.max(0, totalF * CELL_WIDTH - rightBoundaryX)}px`;
-        this.lanesEl.appendChild(rightDim);
-      }
+    if (!activeCustom) {
+      this.rulerRangeHighlightEl.style.display = "none";
+      this.rangeHighlightEl.style.display = "none";
+      return;
+    }
+
+    const startX = Math.max(0, activeCustom.startFrame * CELL_WIDTH);
+    const spanW = Math.max(
+      CELL_WIDTH,
+      (activeCustom.endFrame - activeCustom.startFrame + 1) * CELL_WIDTH
+    );
+    const rangeColor = resolveUiColor(activeCustom.color);
+    for (const el of [this.rulerRangeHighlightEl, this.rangeHighlightEl]) {
+      el.style.display = "block";
+      el.style.left = `${startX}px`;
+      el.style.width = `${spanW}px`;
+      el.style.setProperty("--range-color", rangeColor);
     }
   }
 

@@ -150,7 +150,8 @@ export class GalleryModule implements PrymaModule {
     const previewDataUrl = renderDocumentPreview(
       state.nodes,
       state.width,
-      state.height
+      state.height,
+      state.timeline
     );
 
     const existing =

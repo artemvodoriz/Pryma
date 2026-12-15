@@ -100,6 +100,9 @@ const ALPHA_LOCK_SVG =
 const MASK_DOWN_ARROW_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6h6a3 3 0 0 1 3 3v10l-4 -4m8 0l-4 4"/></svg>';
 
+const MASK_INDICATOR_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>';
+
 const WARNING_TRIANGLE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"/><path d="M12 16h.01"/></svg>';
 
@@ -122,6 +125,8 @@ export class LayersModule implements PrymaModule {
   private alphaLockBtn!: HTMLButtonElement;
   private lockBtn!: HTMLButtonElement;
   private opacityInput!: HTMLInputElement;
+  private blendModeSelect!: HTMLSelectElement;
+  private maskModeSelect!: HTMLSelectElement;
   private deleteBtn!: HTMLButtonElement;
 
   private pointerDrag: PointerDragState | null = null;
@@ -132,7 +137,6 @@ export class LayersModule implements PrymaModule {
   private lastClickedId: string | null = null;
   private visibleNodeOrder: string[] = [];
   private contextMenuEl: HTMLElement | null = null;
-  private fxPopoverEl: HTMLElement | null = null;
   private clipboard: LayerClipboardItem | null = null;
   private preferInternalClipboard = false;
   private lastCopyAt = 0;
@@ -152,7 +156,6 @@ export class LayersModule implements PrymaModule {
 
   dispose(): void {
     this.closeContextMenu();
-    this.closeFxPopover();
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -235,6 +238,29 @@ export class LayersModule implements PrymaModule {
 
     topToolbar.append(this.alphaLockBtn, this.lockBtn, opacityGroup);
 
+    const fxToolbar = document.createElement("div");
+    fxToolbar.className = "pryma-layers-toolbar pryma-layers-fx-toolbar";
+
+    this.blendModeSelect = document.createElement("select");
+    this.blendModeSelect.className = "pryma-layers-select pryma-layers-blend-select";
+    this.blendModeSelect.title = "Blend Mode";
+    this.blendModeSelect.addEventListener("change", () => {
+      const val = this.blendModeSelect.value;
+      if (!val || val === "__mixed__") return;
+      this.applySelectedBlendMode(val as BlendMode);
+    });
+
+    this.maskModeSelect = document.createElement("select");
+    this.maskModeSelect.className = "pryma-layers-select pryma-layers-mask-select";
+    this.maskModeSelect.title = "Mask Mode";
+    this.maskModeSelect.addEventListener("change", () => {
+      const val = this.maskModeSelect.value;
+      if (!val || val === "__mixed__") return;
+      this.applySelectedMaskMode(val as MaskMode);
+    });
+
+    fxToolbar.append(this.blendModeSelect, this.maskModeSelect);
+
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
     this.treeEl.addEventListener("click", (e) => {
@@ -276,7 +302,7 @@ export class LayersModule implements PrymaModule {
 
     footer.append(addLayerBtn, addFolderBtn, this.deleteBtn);
 
-    this.panelEl.append(header, topToolbar, this.treeEl, footer);
+    this.panelEl.append(header, topToolbar, fxToolbar, this.treeEl, footer);
     this.panelEl.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -638,6 +664,7 @@ export class LayersModule implements PrymaModule {
     this.lockBtn.classList.toggle("is-active", lockActive);
 
     this.syncTopToolbarOpacity();
+    this.syncTopToolbarFx();
   }
 
   private syncTopToolbarOpacity(): void {
@@ -652,6 +679,172 @@ export class LayersModule implements PrymaModule {
     const primary =
       this.hub.doc.getActiveNode() ?? targets[0];
     this.opacityInput.value = String(this.resolveNodeDisplayOpacity(primary));
+  }
+
+  private syncTopToolbarFx(): void {
+    if (!this.blendModeSelect || !this.maskModeSelect) return;
+    const targets = this.getTargetSelectedNodes();
+    const hasTargets = targets.length > 0;
+    this.blendModeSelect.disabled = !hasTargets;
+    this.maskModeSelect.disabled = !hasTargets;
+
+    const allFolders = hasTargets && targets.every((n) => n.kind === "folder");
+    const blendModes: BlendMode[] = allFolders
+      ? [
+          "pass-through",
+          "normal",
+          "multiply",
+          "darken",
+          "deep-shadow",
+          "screen",
+          "linear-dodge",
+          "surface-light",
+          "neon",
+          "overlay",
+          "soft-light",
+          "color",
+          "difference",
+          "saturation",
+        ]
+      : [
+          "normal",
+          "multiply",
+          "darken",
+          "deep-shadow",
+          "screen",
+          "linear-dodge",
+          "surface-light",
+          "neon",
+          "overlay",
+          "soft-light",
+          "color",
+          "difference",
+          "saturation",
+        ];
+
+    const distinctBlends = new Set(targets.map((n) => n.blendMode));
+    const isMixedBlend = distinctBlends.size > 1;
+    this.blendModeSelect.innerHTML = "";
+    if (isMixedBlend) {
+      const mixedOpt = document.createElement("option");
+      mixedOpt.value = "__mixed__";
+      mixedOpt.textContent = "Mixed";
+      mixedOpt.disabled = true;
+      this.blendModeSelect.appendChild(mixedOpt);
+    }
+    for (const mode of blendModes) {
+      const opt = document.createElement("option");
+      opt.value = mode;
+      opt.textContent = BLEND_MODE_LABELS[mode];
+      this.blendModeSelect.appendChild(opt);
+    }
+    if (!hasTargets) {
+      this.blendModeSelect.value = "normal";
+    } else if (isMixedBlend) {
+      this.blendModeSelect.value = "__mixed__";
+    } else {
+      this.blendModeSelect.value = targets[0].blendMode;
+    }
+
+    const maskModes: MaskMode[] = ["normal", "clip", "erase", "alpha-mask"];
+    const distinctMasks = new Set(targets.map((n) => n.maskMode));
+    const isMixedMask = distinctMasks.size > 1;
+    this.maskModeSelect.innerHTML = "";
+    if (isMixedMask) {
+      const mixedOpt = document.createElement("option");
+      mixedOpt.value = "__mixed__";
+      mixedOpt.textContent = "Mixed";
+      mixedOpt.disabled = true;
+      this.maskModeSelect.appendChild(mixedOpt);
+    }
+    for (const mode of maskModes) {
+      const opt = document.createElement("option");
+      opt.value = mode;
+      opt.textContent = MASK_MODE_LABELS[mode];
+      this.maskModeSelect.appendChild(opt);
+    }
+    if (!hasTargets) {
+      this.maskModeSelect.value = "normal";
+    } else if (isMixedMask) {
+      this.maskModeSelect.value = "__mixed__";
+    } else {
+      this.maskModeSelect.value = targets[0].maskMode;
+    }
+  }
+
+  private applySelectedBlendMode(mode: BlendMode): void {
+    const targets = this.getTargetSelectedNodes().filter((n) => {
+      if (mode === "pass-through" && n.kind !== "folder") return false;
+      return n.blendMode !== mode;
+    });
+    if (targets.length === 0) return;
+
+    if (targets.length === 1) {
+      const node = targets[0];
+      this.hub.history.execute(
+        createUpdateNodePropCommand(
+          this.hub.doc,
+          node.id,
+          `Blend: ${BLEND_MODE_LABELS[mode]}`,
+          { blendMode: node.blendMode },
+          { blendMode: mode }
+        )
+      );
+      return;
+    }
+
+    const snapshot = targets.map((n) => ({ id: n.id, before: n.blendMode }));
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: `Blend: ${BLEND_MODE_LABELS[mode]}`,
+      execute: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { blendMode: mode });
+        }
+      },
+      undo: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { blendMode: item.before });
+        }
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
+  private applySelectedMaskMode(mode: MaskMode): void {
+    const targets = this.getTargetSelectedNodes().filter((n) => n.maskMode !== mode);
+    if (targets.length === 0) return;
+
+    if (targets.length === 1) {
+      const node = targets[0];
+      this.hub.history.execute(
+        createUpdateNodePropCommand(
+          this.hub.doc,
+          node.id,
+          `Mask: ${MASK_MODE_LABELS[mode]}`,
+          { maskMode: node.maskMode },
+          { maskMode: mode }
+        )
+      );
+      return;
+    }
+
+    const snapshot = targets.map((n) => ({ id: n.id, before: n.maskMode }));
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: `Mask: ${MASK_MODE_LABELS[mode]}`,
+      execute: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { maskMode: mode });
+        }
+      },
+      undo: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { maskMode: item.before });
+        }
+      },
+    };
+    this.hub.history.execute(cmd);
   }
 
   private toggleSelectedAlphaLock(): void {
@@ -1275,42 +1468,9 @@ export class LayersModule implements PrymaModule {
       row.appendChild(badge);
     }
 
-    const fxBtn = document.createElement("button");
-    fxBtn.type = "button";
-    fxBtn.className = "pryma-layer-fx-btn";
     const defaultBlend: BlendMode = node.kind === "folder" ? "pass-through" : "normal";
     const hasCustomBlend = node.blendMode !== defaultBlend;
     const hasCustomMask = node.maskMode !== "normal";
-    if (hasCustomBlend || hasCustomMask) {
-      fxBtn.classList.add("has-value");
-      const parts: string[] = [];
-      if (hasCustomMask) {
-        parts.push(
-          node.maskMode === "clip"
-            ? "Clip"
-            : node.maskMode === "erase"
-              ? "Erase"
-              : "Mask"
-        );
-      }
-      if (hasCustomBlend) {
-        parts.push(BLEND_MODE_LABELS[node.blendMode]);
-      }
-      fxBtn.textContent = parts.join(" · ");
-      fxBtn.title = fxWarning
-        ? `Warning: ${fxWarning}`
-        : `FX: ${MASK_MODE_LABELS[node.maskMode]} / ${BLEND_MODE_LABELS[node.blendMode]}`;
-      if (fxWarning) {
-        fxBtn.classList.add("is-warning");
-      }
-    } else {
-      fxBtn.textContent = "FX";
-      fxBtn.title = "Blend Mode & Mask (FX)";
-    }
-    fxBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.openFxPopover(fxBtn, node);
-    });
 
     if (fxWarning) {
       const warnIcon = document.createElement("span");
@@ -1318,6 +1478,23 @@ export class LayersModule implements PrymaModule {
       warnIcon.innerHTML = WARNING_TRIANGLE_SVG;
       warnIcon.title = fxWarning;
       row.appendChild(warnIcon);
+    }
+    if (hasCustomMask) {
+      const maskIcon = document.createElement("span");
+      maskIcon.className = `pryma-layer-mask-indicator mask-${node.maskMode}`;
+      maskIcon.innerHTML = MASK_INDICATOR_SVG;
+      const baseNode = maskBaseId ? this.hub.doc.findNode(maskBaseId) : null;
+      maskIcon.title = baseNode
+        ? `Mask: ${MASK_MODE_LABELS[node.maskMode]} → ${baseNode.name}`
+        : `Mask: ${MASK_MODE_LABELS[node.maskMode]}`;
+      row.appendChild(maskIcon);
+    }
+    if (hasCustomBlend) {
+      const fxIndicator = document.createElement("span");
+      fxIndicator.className = "pryma-layer-fx-indicator";
+      fxIndicator.textContent = "fx";
+      fxIndicator.title = `Blend Mode: ${BLEND_MODE_LABELS[node.blendMode]}`;
+      row.appendChild(fxIndicator);
     }
     if (node.kind === "layer" && node.alphaLocked) {
       const alphaBadge = document.createElement("button");
@@ -1366,8 +1543,6 @@ export class LayersModule implements PrymaModule {
       }
       row.appendChild(lockBadge);
     }
-
-    row.appendChild(fxBtn);
 
     row.addEventListener("dblclick", (e) => {
       const target = e.target as HTMLElement;
@@ -2065,6 +2240,7 @@ export class LayersModule implements PrymaModule {
       visEl.innerHTML = this.resolveEyeIconSvg(meta.node, editable);
     }
     this.syncTopToolbarOpacity();
+    this.syncTopToolbarFx();
   }
 
   private updateSelectionClasses(): void {
@@ -2969,157 +3145,6 @@ export class LayersModule implements PrymaModule {
       for (let x = 0; x < copyW; x++) {
         dst[dstRow + x] = src[srcRow + x];
       }
-    }
-  }
-
-  private openFxPopover(anchorEl: HTMLElement, node: DocumentNode): void {
-    const wasSame = this.fxPopoverEl?.dataset.nodeId === node.id;
-    this.closeFxPopover();
-    if (wasSame) return;
-
-    const pop = document.createElement("div");
-    pop.className = "pryma-fx-popover";
-    pop.dataset.nodeId = node.id;
-    pop.addEventListener("pointerdown", (e) => e.stopPropagation());
-    pop.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-
-    const maskTitle = document.createElement("div");
-    maskTitle.className = "pryma-fx-section-title";
-    maskTitle.textContent = "Mask";
-
-    const maskRow = document.createElement("div");
-    maskRow.className = "pryma-fx-mask-row";
-    const maskModes: MaskMode[] = ["normal", "clip", "erase", "alpha-mask"];
-    for (const mode of maskModes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-fx-chip";
-      if (node.maskMode === mode) btn.classList.add("is-active");
-      btn.textContent = MASK_MODE_LABELS[mode];
-      btn.addEventListener("click", () => {
-        const live = this.hub.doc.findNode(node.id);
-        if (!live || live.maskMode === mode) return;
-        this.hub.history.execute(
-          createUpdateNodePropCommand(
-            this.hub.doc,
-            node.id,
-            `Mask: ${MASK_MODE_LABELS[mode]}`,
-            { maskMode: live.maskMode },
-            { maskMode: mode }
-          )
-        );
-        this.closeFxPopover();
-      });
-      maskRow.appendChild(btn);
-    }
-
-    const blendTitle = document.createElement("div");
-    blendTitle.className = "pryma-fx-section-title";
-    blendTitle.textContent = "Blend Mode";
-
-    const blendList = document.createElement("div");
-    blendList.className = "pryma-fx-blend-list";
-
-    const blendModes: BlendMode[] =
-      node.kind === "folder"
-        ? [
-            "pass-through",
-            "normal",
-            "multiply",
-            "darken",
-            "deep-shadow",
-            "screen",
-            "linear-dodge",
-            "surface-light",
-            "neon",
-            "overlay",
-            "soft-light",
-            "color",
-            "difference",
-            "saturation",
-          ]
-        : [
-            "normal",
-            "multiply",
-            "darken",
-            "deep-shadow",
-            "screen",
-            "linear-dodge",
-            "surface-light",
-            "neon",
-            "overlay",
-            "soft-light",
-            "color",
-            "difference",
-            "saturation",
-          ];
-
-    for (const mode of blendModes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-fx-blend-item";
-      if (node.blendMode === mode) btn.classList.add("is-active");
-      btn.textContent = BLEND_MODE_LABELS[mode];
-      btn.addEventListener("click", () => {
-        const live = this.hub.doc.findNode(node.id);
-        if (!live || live.blendMode === mode) return;
-        this.hub.history.execute(
-          createUpdateNodePropCommand(
-            this.hub.doc,
-            node.id,
-            `Blend: ${BLEND_MODE_LABELS[mode]}`,
-            { blendMode: live.blendMode },
-            { blendMode: mode }
-          )
-        );
-        this.closeFxPopover();
-      });
-      blendList.appendChild(btn);
-    }
-
-    pop.append(maskTitle, maskRow, blendTitle, blendList);
-    document.body.appendChild(pop);
-
-    const anchorRect = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.max(8, anchorRect.left - popRect.width - 8);
-    const top = Math.max(
-      8,
-      Math.min(anchorRect.top - 16, window.innerHeight - popRect.height - 8)
-    );
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
-
-    const onOutside = (ev: PointerEvent) => {
-      if (
-        ev.target instanceof Node &&
-        !pop.contains(ev.target) &&
-        !anchorEl.contains(ev.target)
-      ) {
-        this.closeFxPopover();
-        window.removeEventListener("pointerdown", onOutside, true);
-        window.removeEventListener("keydown", onEsc);
-      }
-    };
-    const onEsc = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        this.closeFxPopover();
-        window.removeEventListener("pointerdown", onOutside, true);
-        window.removeEventListener("keydown", onEsc);
-      }
-    };
-    window.addEventListener("pointerdown", onOutside, true);
-    window.addEventListener("keydown", onEsc);
-    this.fxPopoverEl = pop;
-  }
-
-  private closeFxPopover(): void {
-    if (this.fxPopoverEl) {
-      this.fxPopoverEl.remove();
-      this.fxPopoverEl = null;
     }
   }
 }
