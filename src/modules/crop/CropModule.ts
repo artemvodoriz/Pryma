@@ -5,6 +5,7 @@ import {
   CURSOR_NESW_RESIZE,
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
+  isInputFocused,
   type AnchorPickerHandle,
   type Command,
   type CropOverlayState,
@@ -190,7 +191,7 @@ export class CropModule implements PrymaModule {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.active || !this.hub.doc.hasActiveDocument()) return;
-      if (this.isInputFocused(e.target)) {
+      if (isInputFocused(e.target)) {
         if (e.key === "Enter") {
           e.preventDefault();
           (e.target as HTMLElement).blur();
@@ -790,16 +791,5 @@ export class CropModule implements PrymaModule {
       cursor,
     };
     this.hub.events.emit("crop:state", state);
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

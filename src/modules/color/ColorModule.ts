@@ -1,6 +1,7 @@
 import {
   attachLabelScrub,
   hexToPacked,
+  isInputFocused,
   packedToHex,
   packRgba,
   unpackRgba,
@@ -387,7 +388,7 @@ export class ColorModule implements PrymaModule {
     );
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
 
       if (this.hub.hotkeys.matches(e, "color.swap")) {
         e.preventDefault();
@@ -803,16 +804,5 @@ export class ColorModule implements PrymaModule {
       });
       this.historyGrid.appendChild(cell);
     }
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

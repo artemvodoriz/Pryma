@@ -1,3 +1,4 @@
+import type { TimelineNodeOverride } from "./timelineEval";
 import { compositeNodeTree } from "./blendOps";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
@@ -353,6 +354,43 @@ export class DocumentStore {
       valid.push(id);
     }
     this.selectedNodeIds = valid;
+  }
+
+  /**
+   * Returns true if any ancestor folder of `node` is hidden (`visible === false`).
+   */
+  isHiddenByAncestor(node: DocumentNode): boolean {
+    let parentId = node.parentId;
+    while (parentId) {
+      const parent = this.findNode(parentId);
+      if (!parent) break;
+      if (!parent.visible) return true;
+      parentId = parent.parentId;
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if `layer` and all of its ancestors are visible both in the
+   * layer tree and at the evaluated timeline frame (`overrides`).
+   */
+  isLayerDrawableAtFrame(
+    layer: LayerNode,
+    overrides: Map<string, TimelineNodeOverride>
+  ): boolean {
+    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
+      return false;
+    }
+    let curId = layer.parentId;
+    while (curId) {
+      const parent = this.findNode(curId);
+      if (!parent) break;
+      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
+        return false;
+      }
+      curId = parent.parentId;
+    }
+    return true;
   }
 
   /**

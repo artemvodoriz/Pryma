@@ -25,7 +25,6 @@ import {
   type PrymaModule,
   type Rect,
   type TimelineData,
-  type TimelineNodeOverride,
   type TimelineTransformKey,
   type ToggleSwitchHandle,
   type ToolId,
@@ -1236,25 +1235,6 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
-  private isLayerDrawableAtCurrentFrame(
-    layer: LayerNode,
-    overrides: Map<string, TimelineNodeOverride>
-  ): boolean {
-    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
-      return false;
-    }
-    let curId = layer.parentId;
-    while (curId) {
-      const parent = this.hub.doc.findNode(curId);
-      if (!parent) break;
-      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
-        return false;
-      }
-      curId = parent.parentId;
-    }
-    return true;
-  }
-
   private getDrawableTargetLayers(): LayerNode[] {
     const state = this.hub.doc.getState();
     const overrides = evaluateTimelineOverrides(state.timeline);
@@ -1279,12 +1259,12 @@ export class ToolsModule implements PrymaModule {
 
     if (selectedLayers.length > 1) {
       return selectedLayers.filter((l) =>
-        this.isLayerDrawableAtCurrentFrame(l, overrides)
+        this.hub.doc.isLayerDrawableAtFrame(l, overrides)
       );
     }
 
     if (selectedLayers.length === 1) {
-      if (this.isLayerDrawableAtCurrentFrame(selectedLayers[0], overrides)) {
+      if (this.hub.doc.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
         return [selectedLayers[0]];
       }
       // Single selection can trail behind a timeline scrub; allow active cel under scrubber if any
@@ -1292,7 +1272,7 @@ export class ToolsModule implements PrymaModule {
       if (
         active &&
         active.kind === "layer" &&
-        this.isLayerDrawableAtCurrentFrame(active, overrides)
+        this.hub.doc.isLayerDrawableAtFrame(active, overrides)
       ) {
         return [active];
       }
@@ -1303,7 +1283,7 @@ export class ToolsModule implements PrymaModule {
     if (
       active &&
       active.kind === "layer" &&
-      this.isLayerDrawableAtCurrentFrame(active, overrides)
+      this.hub.doc.isLayerDrawableAtFrame(active, overrides)
     ) {
       return [active];
     }

@@ -27,6 +27,7 @@ export {
   attachLabelScrub,
   createAnchorPicker,
   createToggleSwitch,
+  isInputFocused,
   type AnchorPickerHandle,
   type ToggleSwitchHandle,
 } from "./uiWidgets";

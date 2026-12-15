@@ -1,4 +1,4 @@
-import type { ToolId } from "../../core";
+import { isInputFocused, type ToolId } from "../../core";
 
 const SPRING_HOLD_MS = 250;
 
@@ -71,7 +71,7 @@ export class HotkeyController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (this.isInputFocused(e.target)) return;
+    if (isInputFocused(e.target)) return;
 
     // Brush size shortcuts [ and ]
     const isDec = this.callbacks.matchesBrushDec
@@ -198,16 +198,5 @@ export class HotkeyController {
       this.actionUsed = false;
       this.callbacks.setActiveTool(restore, false);
     }
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

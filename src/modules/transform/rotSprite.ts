@@ -18,7 +18,7 @@ function samePixel(a: number, b: number): boolean {
  * Performs a single 2x Scale2x (EPX) pass, smoothing diagonal staircases
  * without introducing anti-aliased colors.
  */
-export function scale2x(
+function scale2x(
   src: Uint32Array,
   w: number,
   h: number

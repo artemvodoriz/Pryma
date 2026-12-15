@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import type { PrymaHub, PrymaModule } from "../../core";
+import { isInputFocused, type PrymaHub, type PrymaModule } from "../../core";
 
 /**
  * History module: renders the History panel in the right dock
@@ -80,7 +80,7 @@ export class HistoryModule implements PrymaModule {
     const onKeyDown = (e: KeyboardEvent) => {
       if (this.isTransforming) return;
       if (!this.hub.doc.hasActiveDocument()) return;
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
       if (this.hub.hotkeys.matches(e, "edit.undo")) {
         e.preventDefault();
         this.lastUndoRedoAt = performance.now();
@@ -102,7 +102,7 @@ export class HistoryModule implements PrymaModule {
       void listen<string>("menu-action", (event) => {
         if (this.isTransforming) return;
         if (!this.hub.doc.hasActiveDocument()) return;
-        if (this.isInputFocused(document.activeElement)) return;
+        if (isInputFocused(document.activeElement)) return;
         if (performance.now() - this.lastUndoRedoAt < 80) return;
 
         if (event.payload === "edit-undo") {
@@ -175,16 +175,5 @@ export class HistoryModule implements PrymaModule {
       this.hub.history.jumpTo(index);
     });
     return btn;
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

@@ -6,6 +6,7 @@ import {
   evaluateTimelineOverrides,
   extractWindowFromUnified,
   getUiColors,
+  isInputFocused,
   MASK_MODE_LABELS,
   resolveUiColor,
   type BlendMode,
@@ -18,7 +19,6 @@ import {
   type PrymaModule,
   type TimelineCel,
   type TimelineData,
-  type TimelineNodeOverride,
   type TimelineOpacityKey,
   type TimelineTrack,
 } from "../../core";
@@ -315,7 +315,7 @@ export class LayersModule implements PrymaModule {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.hub.doc.hasActiveDocument()) return;
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
 
       if (this.hub.hotkeys.matches(e, "layers.new-layer")) {
         e.preventDefault();
@@ -355,7 +355,7 @@ export class LayersModule implements PrymaModule {
 
     const onCopy = (e: ClipboardEvent) => {
       if (!this.hub.doc.hasActiveDocument()) return;
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
       e.preventDefault();
       if (performance.now() - this.lastCopyAt < 80) return;
       this.handleCopy();
@@ -363,7 +363,7 @@ export class LayersModule implements PrymaModule {
 
     const onPaste = (e: ClipboardEvent) => {
       if (!this.hub.doc.hasActiveDocument()) return;
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
       e.preventDefault();
       if (performance.now() - this.lastPasteAt < 80) return;
       const items = e.clipboardData?.items;
@@ -1033,7 +1033,7 @@ export class LayersModule implements PrymaModule {
     const visBtn = document.createElement("button");
     visBtn.type = "button";
     visBtn.className = "pryma-layer-vis";
-    const hiddenByAncestor = node.visible && this.isHiddenByAncestor(node);
+    const hiddenByAncestor = node.visible && this.hub.doc.isHiddenByAncestor(node);
     const nodeEditable = this.isRowDrawEditable(node.id);
     if (nodeEditable) {
       row.classList.add("is-draw-editable");
@@ -1698,25 +1698,6 @@ export class LayersModule implements PrymaModule {
     }
   }
 
-  private isLayerDrawableAtFrame(
-    layer: LayerNode,
-    overrides: Map<string, TimelineNodeOverride>
-  ): boolean {
-    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
-      return false;
-    }
-    let curId = layer.parentId;
-    while (curId) {
-      const parent = this.hub.doc.findNode(curId);
-      if (!parent) break;
-      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
-        return false;
-      }
-      curId = parent.parentId;
-    }
-    return true;
-  }
-
   /**
    * Computes which layer rows and clone cel rows are currently draw-editable at `currentFrame`.
    * Matches ToolsModule.getDrawableTargetLayers():
@@ -1798,7 +1779,7 @@ export class LayersModule implements PrymaModule {
             frame >= c.startFrame && frame < c.startFrame + Math.max(1, c.duration);
           if (!inFrame) continue;
           const src = this.hub.doc.findNode(c.layerId);
-          if (src?.kind === "layer" && this.isLayerDrawableAtFrame(src, overrides)) {
+          if (src?.kind === "layer" && this.hub.doc.isLayerDrawableAtFrame(src, overrides)) {
             editableCloneIds.add(c.id);
           }
         }
@@ -1811,7 +1792,7 @@ export class LayersModule implements PrymaModule {
 
     if (selectedLayers.length + this.selectedCloneCelIds.size > 1) {
       for (const layer of selectedLayers) {
-        if (this.isLayerDrawableAtFrame(layer, overrides)) {
+        if (this.hub.doc.isLayerDrawableAtFrame(layer, overrides)) {
           markOriginalLayerIfAtFrame(layer);
         }
       }
@@ -1819,13 +1800,13 @@ export class LayersModule implements PrymaModule {
     }
 
     if (selectedLayers.length === 1) {
-      if (this.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
+      if (this.hub.doc.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
         markActiveLayerOrClone(selectedLayers[0]);
       } else {
         const active = this.hub.doc.getActiveNode();
         if (
           active?.kind === "layer" &&
-          this.isLayerDrawableAtFrame(active, overrides)
+          this.hub.doc.isLayerDrawableAtFrame(active, overrides)
         ) {
           markActiveLayerOrClone(active);
         }
@@ -1835,7 +1816,7 @@ export class LayersModule implements PrymaModule {
 
     if (this.selectedCloneCelIds.size === 0) {
       const active = this.hub.doc.getActiveNode();
-      if (active?.kind === "layer" && this.isLayerDrawableAtFrame(active, overrides)) {
+      if (active?.kind === "layer" && this.hub.doc.isLayerDrawableAtFrame(active, overrides)) {
         markActiveLayerOrClone(active);
       }
     }
@@ -1854,7 +1835,7 @@ export class LayersModule implements PrymaModule {
 
   private resolveEyeIconSvg(node: DocumentNode, isDrawEditable: boolean): string {
     if (!node.visible) return EYE_CLOSED_SVG;
-    if (this.isHiddenByAncestor(node)) return EYE_DOTTED_SVG;
+    if (this.hub.doc.isHiddenByAncestor(node)) return EYE_DOTTED_SVG;
     return isDrawEditable ? EYE_EDIT_SVG : EYE_OPEN_SVG;
   }
 
@@ -2289,12 +2270,6 @@ export class LayersModule implements PrymaModule {
       this.contextMenuEl.remove();
       this.contextMenuEl = null;
     }
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
   }
 
   private handleCopy(): void {
@@ -2740,17 +2715,6 @@ export class LayersModule implements PrymaModule {
 
     if (updates.length === 0) return;
     this.hub.history.execute(createSetNodeColorCommand(this.hub.doc, updates));
-  }
-
-  private isHiddenByAncestor(node: DocumentNode): boolean {
-    let parentId = node.parentId;
-    while (parentId) {
-      const parent = this.hub.doc.findNode(parentId);
-      if (!parent) return false;
-      if (!parent.visible) return true;
-      parentId = parent.parentId;
-    }
-    return false;
   }
 
   private copyPixelRect(

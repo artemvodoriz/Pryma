@@ -8,6 +8,7 @@ import {
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
   CURSOR_ROTATE,
+  isInputFocused,
   packRgba,
   type Command,
   type GuideLine,
@@ -387,7 +388,7 @@ export class TransformModule implements PrymaModule {
         }
       }
 
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
       if (this.hub.hotkeys.matches(e, "edit.transform")) {
         e.preventDefault();
         if (this.active) {
@@ -1565,11 +1566,5 @@ export class TransformModule implements PrymaModule {
     let a = ((deg + 180) % 360 + 360) % 360 - 180;
     if (a === -180) a = 180;
     return a;
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
   }
 }

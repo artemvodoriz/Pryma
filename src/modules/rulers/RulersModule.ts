@@ -6,6 +6,7 @@ import {
   CURSOR_NS_RESIZE,
   CURSOR_POINTER,
   getGuideColors,
+  isInputFocused,
   resolveUiColor,
   type GuideLine,
   type GuideLineStyle,
@@ -559,14 +560,14 @@ export class RulersModule implements PrymaModule {
       }
 
       if (this.hub.hotkeys.matches(e, "view.rulers")) {
-        if (this.isInputFocused(e.target)) return;
+        if (isInputFocused(e.target)) return;
         e.preventDefault();
         this.setVisible(!this.visible);
         return;
       }
 
       if (this.hub.hotkeys.matches(e, "view.guides")) {
-        if (this.isInputFocused(e.target)) return;
+        if (isInputFocused(e.target)) return;
         e.preventDefault();
         this.setGuidesVisible(!this.guidesVisible);
       }
@@ -1490,16 +1491,5 @@ export class RulersModule implements PrymaModule {
       if (step * zoom >= 42) return step;
     }
     return TICK_STEPS[TICK_STEPS.length - 1];
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

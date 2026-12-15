@@ -248,3 +248,18 @@ export function createToggleSwitch(options: {
     },
   };
 }
+
+/**
+ * Returns true when keyboard focus is inside a text input, textarea,
+ * select element, or contentEditable host.
+ */
+export function isInputFocused(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}

@@ -29,6 +29,7 @@ import {
   evaluateTransformAtFrame,
   getUiColors,
   hexToPacked,
+  isInputFocused,
   resolveUiColor,
   UI_COLORS,
   unpackRgba,
@@ -707,7 +708,7 @@ export class TimelineModule implements PrymaModule {
       "wheel",
       (e) => {
         if (this.collapsed || !this.hub.doc.hasActiveDocument()) return;
-        if (this.isInputFocused(e.target)) return;
+        if (isInputFocused(e.target)) return;
         e.preventDefault();
         const target = e.target instanceof Node ? e.target : null;
         if (target && this.tracksColEl.contains(target)) {
@@ -1041,7 +1042,7 @@ export class TimelineModule implements PrymaModule {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.hub.doc.hasActiveDocument() || this.isTransforming) return;
-      if (this.isInputFocused(e.target)) return;
+      if (isInputFocused(e.target)) return;
 
       if (this.hub.hotkeys.matches(e, "timeline.prev-frame")) {
         e.preventDefault();
@@ -1640,7 +1641,7 @@ export class TimelineModule implements PrymaModule {
 
   private isNodeVisibleInTree(nodeId: string): boolean {
     const node = this.hub.doc.findNode(nodeId);
-    return Boolean(node && node.visible && !this.isHiddenByAncestor(node));
+    return Boolean(node && node.visible && !this.hub.doc.isHiddenByAncestor(node));
   }
 
   private syncActiveLayerAtFrame(frame: number): void {
@@ -3178,7 +3179,7 @@ export class TimelineModule implements PrymaModule {
       const visBtn = document.createElement("button");
       visBtn.type = "button";
       visBtn.className = "pryma-layer-vis";
-      const hiddenByAncestor = row.node.visible && this.isHiddenByAncestor(row.node);
+      const hiddenByAncestor = row.node.visible && this.hub.doc.isHiddenByAncestor(row.node);
       visBtn.innerHTML = !row.node.visible
         ? EYE_CLOSED_SVG
         : hiddenByAncestor
@@ -3372,7 +3373,7 @@ export class TimelineModule implements PrymaModule {
           currentFrame < cel.startFrame + Math.max(1, cel.duration);
         const layerNode = this.hub.doc.findNode(cel.layerId);
         const layerVisible = Boolean(
-          layerNode?.visible && !this.isHiddenByAncestor(layerNode)
+          layerNode?.visible && !this.hub.doc.isHiddenByAncestor(layerNode)
         );
         const underScrubberVisible = containsCurrentFrame && layerVisible;
         const singleDrawActive =
@@ -4524,27 +4525,5 @@ export class TimelineModule implements PrymaModule {
       parentId = parent.parentId;
     }
     return false;
-  }
-
-  private isHiddenByAncestor(node: DocumentNode): boolean {
-    let parentId = node.parentId;
-    while (parentId) {
-      const parent = this.hub.doc.findNode(parentId);
-      if (!parent) break;
-      if (!parent.visible) return true;
-      parentId = parent.parentId;
-    }
-    return false;
-  }
-
-  private isInputFocused(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return (
-      tag === "INPUT" ||
-      tag === "TEXTAREA" ||
-      tag === "SELECT" ||
-      target.isContentEditable
-    );
   }
 }

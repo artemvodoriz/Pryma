@@ -1,8 +1,6 @@
 import type {
   Command,
-  DocumentNode,
   DocumentStore,
-  LayerNode,
   Rect,
 } from "../../core";
 import type { Point } from "./pixelOps";
@@ -262,38 +260,6 @@ export function shiftMask(
     }
   }
   return out;
-}
-
-export function shiftPixels(
-  src: Uint32Array,
-  dst: Uint32Array,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number
-): void {
-  dst.fill(0);
-  for (let y = 0; y < height; y++) {
-    const ny = y + dy;
-    if (ny < 0 || ny >= height) continue;
-    const srcRow = y * width;
-    const dstRow = ny * width;
-    for (let x = 0; x < width; x++) {
-      const nx = x + dx;
-      if (nx >= 0 && nx < width) {
-        dst[dstRow + nx] = src[srcRow + x];
-      }
-    }
-  }
-}
-
-export function collectLayersInNode(node: DocumentNode): LayerNode[] {
-  if (node.kind === "layer") return [node];
-  const result: LayerNode[] = [];
-  for (const child of node.children) {
-    result.push(...collectLayersInNode(child));
-  }
-  return result;
 }
 
 export function createSelectionCommand(
