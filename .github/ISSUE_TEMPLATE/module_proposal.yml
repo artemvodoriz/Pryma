@@ -1,0 +1,24 @@
+name: Module Proposal
+description: Propose a new GPL-3.0 module or core Hub API extension
+title: "[Module]: "
+labels: ["module"]
+body:
+  - type: input
+    id: module_id
+    attributes:
+      label: Proposed Module ID
+      placeholder: "mod-palette-generator"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What does this module do?
+      description: Describe the UI panel, tools, or workflow this module adds.
+    validations:
+      required: true
+  - type: textarea
+    id: hub_api
+    attributes:
+      label: Required Core / PrymaHub API changes (if any)
+      description: List any new events in CoreEventMap, DocumentStore methods, or LayoutSlots needed.

@@ -2,9 +2,30 @@
   "name": "pryma",
   "private": true,
   "version": "0.1.0",
+  "description": "Lightweight, modular pixel-art and frame-by-frame animation editor built with TypeScript and Tauri.",
   "type": "module",
+  "author": "Artem Vodoriz",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/artemvodoriz/Pryma.git"
+  },
+  "homepage": "https://github.com/artemvodoriz/Pryma#readme",
+  "bugs": {
+    "url": "https://github.com/artemvodoriz/Pryma/issues"
+  },
+  "keywords": [
+    "pixel-art",
+    "animation",
+    "sprite-editor",
+    "timeline",
+    "tauri",
+    "typescript",
+    "modular"
+  ],
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri"

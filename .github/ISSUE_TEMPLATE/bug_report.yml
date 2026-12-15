@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Pryma
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, shortcuts, or timeline/layer setup to reproduce the issue.
+      placeholder: |
+        1. Create a new document (64x64)
+        2. Add an animated folder
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & App Version
+      placeholder: "macOS 15.2 / Windows 11 / Ubuntu 24.04 — Pryma 0.1.0"
+    validations:
+      required: true

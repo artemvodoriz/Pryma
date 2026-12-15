@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new editor capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow need
+      description: Describe the workflow bottleneck or creative use case.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should this work in the UI, shortcuts, or timeline?
+    validations:
+      required: true
