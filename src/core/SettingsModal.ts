@@ -7,10 +7,19 @@ import {
   type HotkeyCategory,
 } from "./HotkeysRegistry";
 import type { PrymaHub } from "./Hub";
-import { getUiColors, type UiColorScheme } from "./types";
+import {
+  getOnionSkinPrefs,
+  getUiColors,
+  ONION_SKIN_COLOR_PAIRS,
+  setOnionSkinPrefs,
+  STORAGE_ONION_SKIN_KEY,
+  type OnionSkinColorPreset,
+  type OnionSkinRange,
+  type UiColorScheme,
+} from "./types";
 import { attachLabelScrub, createToggleSwitch } from "./uiWidgets";
 
-export type SettingsTabId = "general" | "hotkeys" | "modules";
+export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules";
 
 const STORAGE_LANG_KEY = "pryma:language";
 
@@ -25,6 +34,7 @@ const EXPORTABLE_SETTINGS_KEYS = [
   "pryma:pasteboard-prefs",
   "pryma:timeline:height",
   "pryma:timeline:tracks-width",
+  STORAGE_ONION_SKIN_KEY,
 ] as const;
 
 const CATEGORY_ORDER: HotkeyCategory[] = [
@@ -79,6 +89,7 @@ export class SettingsModal {
 
     const tabs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "General" },
+      { id: "animation", label: "Animation" },
       { id: "hotkeys", label: "Hotkeys" },
       { id: "modules", label: "Modules" },
     ];
@@ -162,6 +173,8 @@ export class SettingsModal {
     this.contentEl.innerHTML = "";
     if (this.activeTab === "general") {
       this.renderGeneralTab();
+    } else if (this.activeTab === "animation") {
+      this.renderAnimationTab();
     } else if (this.activeTab === "hotkeys") {
       this.renderHotkeysTab();
     } else {
@@ -454,6 +467,7 @@ export class SettingsModal {
       this.hub.setColorScheme(
         nextScheme === "vivid" || nextScheme === "acid" ? nextScheme : "pastel"
       );
+      this.hub.events.emit("settings:onion-skin-changed", getOnionSkinPrefs());
 
       const hasDirty = this.hub.doc.getTabs().some((t) => t.dirty);
       if (!hasDirty) {
@@ -465,6 +479,98 @@ export class SettingsModal {
     } catch {
       statusEl.textContent = "Invalid JSON settings file.";
     }
+  }
+
+  private renderAnimationTab(): void {
+    const current = getOnionSkinPrefs();
+
+    const updatePrefs = (
+      patch: Partial<{ range: OnionSkinRange; colors: OnionSkinColorPreset }>
+    ) => {
+      const next = { ...getOnionSkinPrefs(), ...patch };
+      setOnionSkinPrefs(next);
+      this.hub.events.emit("settings:onion-skin-changed", next);
+    };
+
+    const block = document.createElement("div");
+    block.className = "pryma-modal-field is-stacked";
+    const header = document.createElement("span");
+    header.textContent = "Onion Skin";
+
+    const rangeRow = document.createElement("label");
+    rangeRow.className = "pryma-modal-field";
+    const rangeLbl = document.createElement("span");
+    rangeLbl.textContent = "Frames Before & After";
+    const rangeSelect = document.createElement("select");
+    rangeSelect.className = "pryma-modal-input";
+    for (const frames of [1, 2, 3] as const) {
+      const o = document.createElement("option");
+      o.value = String(frames);
+      o.textContent = `${frames} ${frames === 1 ? "Frame" : "Frames"}`;
+      rangeSelect.appendChild(o);
+    }
+    rangeSelect.value = String(current.range);
+    rangeSelect.addEventListener("change", () => {
+      const v = Number.parseInt(rangeSelect.value, 10);
+      const nextRange: OnionSkinRange = v === 3 ? 3 : v === 2 ? 2 : 1;
+      updatePrefs({ range: nextRange });
+    });
+    rangeRow.append(rangeLbl, rangeSelect);
+
+    const colorRow = document.createElement("label");
+    colorRow.className = "pryma-modal-field";
+    const colorLbl = document.createElement("span");
+    colorLbl.textContent = "Onion Skin Colors";
+    const colorSelect = document.createElement("select");
+    colorSelect.className = "pryma-modal-input";
+    for (const preset of [
+      "red-blue",
+      "green-orange",
+      "yellow-purple",
+    ] as const) {
+      const o = document.createElement("option");
+      o.value = preset;
+      o.textContent = ONION_SKIN_COLOR_PAIRS[preset].label;
+      colorSelect.appendChild(o);
+    }
+    colorSelect.value = current.colors;
+
+    const colorPreview = document.createElement("div");
+    colorPreview.style.display = "grid";
+    colorPreview.style.gridTemplateColumns = "repeat(2, 12px)";
+    colorPreview.style.gap = "4px";
+    colorPreview.style.alignSelf = "flex-end";
+    colorPreview.style.marginTop = "4px";
+
+    const renderColorPreview = (preset: OnionSkinColorPreset) => {
+      colorPreview.innerHTML = "";
+      const pair = ONION_SKIN_COLOR_PAIRS[preset];
+      for (const [label, [r, g, b]] of [
+        ["Previous frames", pair.prev],
+        ["Next frames", pair.next],
+      ] as const) {
+        const dot = document.createElement("span");
+        dot.style.width = "12px";
+        dot.style.height = "12px";
+        dot.style.borderRadius = "3px";
+        dot.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+        dot.title = label;
+        colorPreview.appendChild(dot);
+      }
+    };
+    renderColorPreview(current.colors);
+
+    colorSelect.addEventListener("change", () => {
+      const v = colorSelect.value;
+      const nextPreset: OnionSkinColorPreset =
+        v === "green-orange" || v === "yellow-purple" ? v : "red-blue";
+      updatePrefs({ colors: nextPreset });
+      renderColorPreview(nextPreset);
+    });
+
+    colorRow.append(colorLbl, colorSelect);
+    block.append(header, rangeRow, colorRow, colorPreview);
+    this.contentEl!.append(block);
   }
 
   private renderHotkeysTab(): void {

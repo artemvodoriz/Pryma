@@ -2022,11 +2022,24 @@ export class LayersModule implements PrymaModule {
     const menu = document.createElement("div");
     menu.className = "pryma-context-menu";
 
-    const addItem = (label: string, onClick: () => void, disabled = false) => {
+    const addItem = (
+      label: string,
+      onClick: () => void,
+      disabled = false,
+      checked = false
+    ) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "pryma-context-item";
-      btn.textContent = label;
+      const labelEl = document.createElement("span");
+      labelEl.textContent = label;
+      btn.appendChild(labelEl);
+      if (checked) {
+        const checkEl = document.createElement("span");
+        checkEl.className = "pryma-context-check";
+        checkEl.textContent = "✓";
+        btn.appendChild(checkEl);
+      }
       btn.disabled = disabled;
       btn.addEventListener("click", () => {
         this.closeContextMenu();
@@ -2095,9 +2108,10 @@ export class LayersModule implements PrymaModule {
 
           for (const item of sub.items) {
             addItem(
-              `${item.checked ? "✓ " : "   "}${item.label}`,
+              item.label,
               item.onClick,
-              Boolean(item.disabled)
+              Boolean(item.disabled),
+              Boolean(item.checked)
             );
           }
         }

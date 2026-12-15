@@ -92,6 +92,7 @@ export interface TimelineTrack {
   id: string;
   nodeId: string;
   collapsed: boolean;
+  onionSkin?: boolean;
   cels: TimelineCel[];
   keyframes: TimelineTransformKey[];
   opacityKeyframes: TimelineOpacityKey[];
@@ -111,12 +112,12 @@ export interface TimelinePlayRange {
   locked?: boolean;
 }
 
-export type TimelineOnionSkinScope = "track" | "all";
+export type OnionSkinRange = 1 | 2 | 3;
+export type OnionSkinColorPreset = "red-blue" | "green-orange" | "yellow-purple";
 
-export interface TimelineOnionSkinSettings {
-  enabled: boolean;
-  range: 1 | 2;
-  scope: TimelineOnionSkinScope;
+export interface OnionSkinPrefs {
+  range: OnionSkinRange;
+  colors: OnionSkinColorPreset;
 }
 
 export interface TimelineData {
@@ -128,7 +129,6 @@ export interface TimelineData {
   tracks: TimelineTrack[];
   playRanges?: TimelinePlayRange[];
   activeRangeId?: string | null;
-  onionSkin?: TimelineOnionSkinSettings;
 }
 
 export type UiColorScheme = "pastel" | "vivid" | "acid";
@@ -199,6 +199,56 @@ export const GUIDE_GRAY = "#808080";
 export const GUIDE_BLACK = "#000000";
 
 let activeUiColorScheme: UiColorScheme = "pastel";
+
+export const STORAGE_ONION_SKIN_KEY = "pryma:onion-skin-prefs";
+
+export const ONION_SKIN_COLOR_PAIRS: Record<
+  OnionSkinColorPreset,
+  { prev: [number, number, number]; next: [number, number, number]; label: string }
+> = {
+  "red-blue": {
+    prev: [235, 80, 80],
+    next: [65, 165, 245],
+    label: "Red / Blue",
+  },
+  "green-orange": {
+    prev: [72, 204, 112],
+    next: [245, 148, 52],
+    label: "Green / Orange",
+  },
+  "yellow-purple": {
+    prev: [235, 206, 62],
+    next: [168, 96, 245],
+    label: "Yellow / Purple",
+  },
+};
+
+export function getOnionSkinPrefs(): OnionSkinPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_ONION_SKIN_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<OnionSkinPrefs>;
+      const range: OnionSkinRange =
+        parsed.range === 3 ? 3 : parsed.range === 2 ? 2 : 1;
+      const colors: OnionSkinColorPreset =
+        parsed.colors === "green-orange" || parsed.colors === "yellow-purple"
+          ? parsed.colors
+          : "red-blue";
+      return { range, colors };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { range: 1, colors: "red-blue" };
+}
+
+export function setOnionSkinPrefs(prefs: OnionSkinPrefs): void {
+  try {
+    localStorage.setItem(STORAGE_ONION_SKIN_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getUiColorScheme(): UiColorScheme {
   return activeUiColorScheme;
@@ -653,11 +703,9 @@ export interface CoreEventMap {
   "timeline:frame-changed": { frame: number };
   "timeline:playback-changed": { playing: boolean };
   "timeline:onion-skin-changed": {
-    enabled: boolean;
-    range: 1 | 2;
-    scope: TimelineOnionSkinScope;
-    activeTrackId: string | null;
+    enabledTrackIds: string[];
   };
+  "settings:onion-skin-changed": OnionSkinPrefs;
   "timeline:toggle-play": Record<string, never>;
   "timeline:clone-layer": { layerId: string };
   "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };

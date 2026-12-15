@@ -14,6 +14,8 @@ import {
   evaluateTimelineOverrides,
   getAirbrushMask,
   getBrushMask,
+  getOnionSkinPrefs,
+  ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   resolveUiColor,
   unpackRgba,
@@ -27,13 +29,13 @@ import {
   type GuideLine,
   type GuideLineStyle,
   type LayerNode,
+  type OnionSkinColorPreset,
+  type OnionSkinRange,
   type PixelGridMode,
   type PrymaHub,
   type PrymaModule,
   type SelectionPreview,
   type TimelineNodeOverride,
-  type TimelineOnionSkinScope,
-  type TimelineTrack,
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,
@@ -133,10 +135,9 @@ export class ViewportModule implements PrymaModule {
   private onionImageData: ImageData | null = null;
   private onionTintedBuffer: Uint32Array = new Uint32Array(0);
   private onionSourceBuffer: Uint32Array = new Uint32Array(0);
-  private onionEnabled = false;
-  private onionRange: 1 | 2 = 1;
-  private onionScope: TimelineOnionSkinScope = "track";
-  private onionActiveTrackId: string | null = null;
+  private onionRange: OnionSkinRange = getOnionSkinPrefs().range;
+  private onionColors: OnionSkinColorPreset = getOnionSkinPrefs().colors;
+  private onionEnabledTrackIds: string[] = [];
   private needsOnionComposite = true;
   private hasOnionPixels = false;
   private isTimelinePlaying = false;
@@ -215,6 +216,8 @@ export class ViewportModule implements PrymaModule {
   private drawOffCanvas = false;
   private pasteboardMenuEl: HTMLElement | null = null;
   private pasteboardOutsideHandler: ((e: PointerEvent) => void) | null = null;
+  private saveIndicatorEl!: HTMLElement;
+  private saveIndicatorRaf = 0;
   private overscanCanvas!: HTMLCanvasElement;
   private overscanCtx!: CanvasRenderingContext2D;
   private readonly unsubscribers: Array<() => void> = [];
@@ -251,6 +254,12 @@ export class ViewportModule implements PrymaModule {
     this.checkerPattern = this.buildCheckerPattern();
 
     hub.ui.viewport.appendChild(this.canvas);
+    this.saveIndicatorEl = document.createElement("div");
+    this.saveIndicatorEl.className = "pryma-save-indicator";
+    this.saveIndicatorEl.setAttribute("aria-hidden", "true");
+    this.saveIndicatorEl.innerHTML =
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h10l4 4v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2"/><path d="M12 14m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M14 4l0 4l-6 0l0 -4"/></svg>';
+    hub.ui.viewport.appendChild(this.saveIndicatorEl);
     this.mountControls(hub);
     this.allocateOffscreenBuffers();
 
@@ -269,6 +278,10 @@ export class ViewportModule implements PrymaModule {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    if (this.saveIndicatorRaf !== 0) {
+      cancelAnimationFrame(this.saveIndicatorRaf);
+      this.saveIndicatorRaf = 0;
+    }
     this.stopAntTimer();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -279,6 +292,7 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.length = 0;
 
     this.canvas.remove();
+    this.saveIndicatorEl.remove();
     this.zoomOptionsWrap.remove();
   }
 
@@ -439,11 +453,12 @@ export class ViewportModule implements PrymaModule {
     const onDocumentCreated = () => {
       this.allocateOffscreenBuffers();
       const docState = this.hub.doc.getState();
-      const onion = docState.timeline.onionSkin;
-      this.onionEnabled = Boolean(onion?.enabled);
-      this.onionRange = onion?.range === 2 ? 2 : 1;
-      this.onionScope = onion?.scope === "all" ? "all" : "track";
-      this.onionActiveTrackId = null;
+      const prefs = getOnionSkinPrefs();
+      this.onionRange = prefs.range;
+      this.onionColors = prefs.colors;
+      this.onionEnabledTrackIds = docState.timeline.tracks
+        .filter((t) => t.onionSkin)
+        .map((t) => t.id);
       this.needsOnionComposite = true;
 
       const savedCamera = docState.camera;
@@ -471,18 +486,24 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("timeline:changed", onDocumentDirty),
       this.hub.events.on(
         "timeline:onion-skin-changed",
-        ({ enabled, range, scope, activeTrackId }) => {
-          this.onionEnabled = enabled;
-          this.onionRange = range;
-          this.onionScope = scope;
-          this.onionActiveTrackId = activeTrackId;
+        ({ enabledTrackIds }) => {
+          this.onionEnabledTrackIds = enabledTrackIds;
           this.needsOnionComposite = true;
           this.scheduleRender();
         }
       ),
+      this.hub.events.on("settings:onion-skin-changed", ({ range, colors }) => {
+        this.onionRange = range;
+        this.onionColors = colors;
+        this.needsOnionComposite = true;
+        this.scheduleRender();
+      }),
       this.hub.events.on("timeline:playback-changed", ({ playing }) => {
         this.isTimelinePlaying = playing;
         this.scheduleRender();
+      }),
+      this.hub.events.on("file:saved", () => {
+        this.triggerSaveIndicator();
       }),
       this.hub.events.on("viewport:sync-camera", () => {
         if (!this.hub.doc.hasActiveDocument()) return;
@@ -1111,6 +1132,22 @@ export class ViewportModule implements PrymaModule {
     }
   }
 
+  private triggerSaveIndicator(): void {
+    if (!this.saveIndicatorEl) return;
+    if (this.saveIndicatorRaf !== 0) {
+      cancelAnimationFrame(this.saveIndicatorRaf);
+      this.saveIndicatorRaf = 0;
+    }
+    this.saveIndicatorEl.classList.remove("is-fading");
+    this.saveIndicatorEl.classList.add("is-visible");
+    void this.saveIndicatorEl.offsetWidth;
+    this.saveIndicatorRaf = requestAnimationFrame(() => {
+      this.saveIndicatorRaf = 0;
+      this.saveIndicatorEl.classList.remove("is-visible");
+      this.saveIndicatorEl.classList.add("is-fading");
+    });
+  }
+
   private scheduleRender(): void {
     if (this.rafId !== 0) return;
     this.rafId = requestAnimationFrame(() => {
@@ -1192,7 +1229,11 @@ export class ViewportModule implements PrymaModule {
     ctx.drawImage(this.offscreenCanvas, drawX, drawY, drawW, drawH);
 
     // 3.1. Onion Skin overlay (previous = warm red, next = cool blue)
-    if (this.onionEnabled && !this.isTimelinePlaying && state.timeline.tracks.length > 0) {
+    if (
+      this.onionEnabledTrackIds.length > 0 &&
+      !this.isTimelinePlaying &&
+      state.timeline.tracks.length > 0
+    ) {
       this.renderOnionSkin(ctx, state, docW, docH, drawX, drawY, drawW, drawH);
     }
 
@@ -2032,11 +2073,19 @@ export class ViewportModule implements PrymaModule {
     const menu = document.createElement("div");
     menu.className = "pryma-context-menu";
 
-    const addItem = (label: string, onClick: () => void) => {
+    const addItem = (label: string, onClick: () => void, checked = false) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "pryma-context-item";
-      btn.textContent = label;
+      const labelEl = document.createElement("span");
+      labelEl.textContent = label;
+      btn.appendChild(labelEl);
+      if (checked) {
+        const checkEl = document.createElement("span");
+        checkEl.className = "pryma-context-check";
+        checkEl.textContent = "✓";
+        btn.appendChild(checkEl);
+      }
       btn.addEventListener("click", () => {
         this.closePasteboardMenu();
         onClick();
@@ -2050,11 +2099,15 @@ export class ViewportModule implements PrymaModule {
       { id: "gray", label: "Gray" },
     ];
     for (const c of colors) {
-      addItem(`${this.pasteboardColor === c.id ? "✓ " : "   "}${c.label}`, () => {
-        this.pasteboardColor = c.id;
-        this.savePasteboardPrefs();
-        this.scheduleRender();
-      });
+      addItem(
+        c.label,
+        () => {
+          this.pasteboardColor = c.id;
+          this.savePasteboardPrefs();
+          this.scheduleRender();
+        },
+        this.pasteboardColor === c.id
+      );
     }
 
     const div = document.createElement("div");
@@ -2062,16 +2115,17 @@ export class ViewportModule implements PrymaModule {
     menu.appendChild(div);
 
     addItem(
-      `${this.pasteboardReveal50 ? "✓ " : "   "}Show Off-Canvas (50%)`,
+      "Show Off-Canvas (50%)",
       () => {
         this.pasteboardReveal50 = !this.pasteboardReveal50;
         this.savePasteboardPrefs();
         this.scheduleRender();
-      }
+      },
+      this.pasteboardReveal50
     );
 
     addItem(
-      `${this.drawOffCanvas ? "✓ " : "   "}Draw Off-Canvas`,
+      "Draw Off-Canvas",
       () => {
         this.drawOffCanvas = !this.drawOffCanvas;
         this.hub.drawOffCanvas = this.drawOffCanvas;
@@ -2080,7 +2134,8 @@ export class ViewportModule implements PrymaModule {
           enabled: this.drawOffCanvas,
         });
         this.scheduleRender();
-      }
+      },
+      this.drawOffCanvas
     );
 
     document.body.appendChild(menu);
@@ -2139,28 +2194,11 @@ export class ViewportModule implements PrymaModule {
 
   private resolveOnionTargetNodes(state: DocumentState): DocumentNode[] {
     const tl = state.timeline;
+    const enabledIds = new Set(this.onionEnabledTrackIds);
     const allowedIds = new Set<string>();
-    if (this.onionScope === "all") {
-      for (const track of tl.tracks) {
+    for (const track of tl.tracks) {
+      if (enabledIds.has(track.id) || track.onionSkin) {
         allowedIds.add(track.nodeId);
-      }
-    } else {
-      let targetTrack: TimelineTrack | undefined;
-      if (this.onionActiveTrackId) {
-        targetTrack = tl.tracks.find((t) => t.id === this.onionActiveTrackId);
-      }
-      if (!targetTrack && state.activeNodeId) {
-        targetTrack = tl.tracks.find(
-          (t) =>
-            t.nodeId === state.activeNodeId ||
-            t.cels.some((c) => c.layerId === state.activeNodeId)
-        );
-      }
-      if (!targetTrack) {
-        targetTrack = tl.tracks[0];
-      }
-      if (targetTrack) {
-        allowedIds.add(targetTrack.nodeId);
       }
     }
     if (allowedIds.size === 0) return [];
@@ -2203,7 +2241,13 @@ export class ViewportModule implements PrymaModule {
         }
 
         const tl = state.timeline;
-        const offsets = this.onionRange === 2 ? [-2, -1, 1, 2] : [-1, 1];
+        const offsets =
+          this.onionRange === 3
+            ? [-3, -2, -1, 1, 2, 3]
+            : this.onionRange === 2
+              ? [-2, -1, 1, 2]
+              : [-1, 1];
+        const colorPair = ONION_SKIN_COLOR_PAIRS[this.onionColors];
         const dst = this.onionTintedBuffer;
 
         for (const offset of offsets) {
@@ -2226,10 +2270,9 @@ export class ViewportModule implements PrymaModule {
           );
 
           const isPrev = offset < 0;
-          const tintR = isPrev ? 235 : 65;
-          const tintG = isPrev ? 80 : 165;
-          const tintB = isPrev ? 80 : 245;
-          const alphaScale = Math.abs(offset) === 1 ? 0.34 : 0.17;
+          const [tintR, tintG, tintB] = isPrev ? colorPair.prev : colorPair.next;
+          const dist = Math.abs(offset);
+          const alphaScale = dist === 1 ? 0.36 : dist === 2 ? 0.21 : 0.11;
           const src = this.onionSourceBuffer;
 
           for (let i = 0; i < pixelCount; i++) {
