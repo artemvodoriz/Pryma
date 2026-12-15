@@ -26,9 +26,12 @@ export {
 export {
   attachLabelScrub,
   createAnchorPicker,
+  createSegmentedToggle,
   createToggleSwitch,
   isInputFocused,
   type AnchorPickerHandle,
+  type SegmentedToggleHandle,
+  type SegmentedToggleOption,
   type ToggleSwitchHandle,
 } from "./uiWidgets";
 export {
@@ -130,6 +133,8 @@ export {
   type TimelineEaseSide,
   type TimelineEaseType,
   type TimelineLayerRole,
+  type TimelineOnionSkinScope,
+  type TimelineOnionSkinSettings,
   type TimelineOpacityKey,
   type TimelinePlayRange,
   type TimelineTrack,

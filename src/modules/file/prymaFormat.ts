@@ -210,6 +210,13 @@ function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
         })
       : [],
     activeRangeId: typeof raw?.activeRangeId === "string" ? raw.activeRangeId : null,
+    onionSkin: raw?.onionSkin
+      ? {
+          enabled: Boolean(raw.onionSkin.enabled),
+          range: raw.onionSkin.range === 2 ? 2 : 1,
+          scope: raw.onionSkin.scope === "all" ? "all" : "track",
+        }
+      : undefined,
   };
 }
 

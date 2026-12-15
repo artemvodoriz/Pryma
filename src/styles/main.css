@@ -552,6 +552,58 @@ body,
   color: #ffffff;
 }
 
+.pryma-segmented-toggle {
+  height: 22px;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-panel-elevated);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.pryma-segmented-toggle:hover:not(.is-disabled) {
+  border-color: var(--accent);
+}
+
+.pryma-segmented-toggle.is-disabled {
+  opacity: 0.45;
+}
+
+.pryma-segmented-btn {
+  height: 100%;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  cursor: var(--cursor-pointer);
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.pryma-segmented-btn + .pryma-segmented-btn {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.pryma-segmented-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.pryma-segmented-btn.is-active {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-segmented-btn:disabled {
+  cursor: var(--cursor-default, default);
+}
+
 /* Tool buttons in floating dock */
 .pryma-tool-btn {
   width: 26px;
@@ -2849,11 +2901,20 @@ body,
 }
 
 .pryma-timeline-controls {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.pryma-timeline-onion-group {
+  margin-left: auto;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .pryma-timeline-controls::-webkit-scrollbar {

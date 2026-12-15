@@ -111,6 +111,14 @@ export interface TimelinePlayRange {
   locked?: boolean;
 }
 
+export type TimelineOnionSkinScope = "track" | "all";
+
+export interface TimelineOnionSkinSettings {
+  enabled: boolean;
+  range: 1 | 2;
+  scope: TimelineOnionSkinScope;
+}
+
 export interface TimelineData {
   version: number;
   fps: number;
@@ -120,6 +128,7 @@ export interface TimelineData {
   tracks: TimelineTrack[];
   playRanges?: TimelinePlayRange[];
   activeRangeId?: string | null;
+  onionSkin?: TimelineOnionSkinSettings;
 }
 
 export type UiColorScheme = "pastel" | "vivid" | "acid";
@@ -643,6 +652,12 @@ export interface CoreEventMap {
   "timeline:changed": Record<string, never>;
   "timeline:frame-changed": { frame: number };
   "timeline:playback-changed": { playing: boolean };
+  "timeline:onion-skin-changed": {
+    enabled: boolean;
+    range: 1 | 2;
+    scope: TimelineOnionSkinScope;
+    activeTrackId: string | null;
+  };
   "timeline:toggle-play": Record<string, never>;
   "timeline:clone-layer": { layerId: string };
   "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };

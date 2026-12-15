@@ -32,6 +32,8 @@ import {
   type PrymaModule,
   type SelectionPreview,
   type TimelineNodeOverride,
+  type TimelineOnionSkinScope,
+  type TimelineTrack,
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,
@@ -126,6 +128,18 @@ export class ViewportModule implements PrymaModule {
   private offscreenCtx!: CanvasRenderingContext2D;
   private imageData!: ImageData;
   private compositeBuffer!: Uint32Array;
+  private readonly onionCanvas = document.createElement("canvas");
+  private readonly onionCtx = this.onionCanvas.getContext("2d")!;
+  private onionImageData: ImageData | null = null;
+  private onionTintedBuffer: Uint32Array = new Uint32Array(0);
+  private onionSourceBuffer: Uint32Array = new Uint32Array(0);
+  private onionEnabled = false;
+  private onionRange: 1 | 2 = 1;
+  private onionScope: TimelineOnionSkinScope = "track";
+  private onionActiveTrackId: string | null = null;
+  private needsOnionComposite = true;
+  private hasOnionPixels = false;
+  private isTimelinePlaying = false;
   private checkerPattern: CanvasPattern | null = null;
 
   private zoomOptionsWrap!: HTMLElement;
@@ -424,7 +438,15 @@ export class ViewportModule implements PrymaModule {
   private bindEvents(): void {
     const onDocumentCreated = () => {
       this.allocateOffscreenBuffers();
-      const savedCamera = this.hub.doc.getState().camera;
+      const docState = this.hub.doc.getState();
+      const onion = docState.timeline.onionSkin;
+      this.onionEnabled = Boolean(onion?.enabled);
+      this.onionRange = onion?.range === 2 ? 2 : 1;
+      this.onionScope = onion?.scope === "all" ? "all" : "track";
+      this.onionActiveTrackId = null;
+      this.needsOnionComposite = true;
+
+      const savedCamera = docState.camera;
       if (savedCamera) {
         this.setZoom(savedCamera.zoom);
         this.panX = savedCamera.panX;
@@ -438,6 +460,7 @@ export class ViewportModule implements PrymaModule {
 
     const onDocumentDirty = () => {
       this.needsComposite = true;
+      this.needsOnionComposite = true;
       this.scheduleRender();
     };
 
@@ -446,6 +469,21 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("document:dirty", onDocumentDirty),
       this.hub.events.on("timeline:frame-changed", onDocumentDirty),
       this.hub.events.on("timeline:changed", onDocumentDirty),
+      this.hub.events.on(
+        "timeline:onion-skin-changed",
+        ({ enabled, range, scope, activeTrackId }) => {
+          this.onionEnabled = enabled;
+          this.onionRange = range;
+          this.onionScope = scope;
+          this.onionActiveTrackId = activeTrackId;
+          this.needsOnionComposite = true;
+          this.scheduleRender();
+        }
+      ),
+      this.hub.events.on("timeline:playback-changed", ({ playing }) => {
+        this.isTimelinePlaying = playing;
+        this.scheduleRender();
+      }),
       this.hub.events.on("viewport:sync-camera", () => {
         if (!this.hub.doc.hasActiveDocument()) return;
         this.hub.doc.updateCameraState({
@@ -1152,6 +1190,11 @@ export class ViewportModule implements PrymaModule {
     // 3. Composited pixel document (crisp nearest-neighbor)
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.offscreenCanvas, drawX, drawY, drawW, drawH);
+
+    // 3.1. Onion Skin overlay (previous = warm red, next = cool blue)
+    if (this.onionEnabled && !this.isTimelinePlaying && state.timeline.tracks.length > 0) {
+      this.renderOnionSkin(ctx, state, docW, docH, drawX, drawY, drawW, drawH);
+    }
 
     // 3.2. Floating Reference Board images (above canvas & pasteboard)
     if (
@@ -2068,6 +2111,174 @@ export class ViewportModule implements PrymaModule {
       this.pasteboardMenuEl.remove();
       this.pasteboardMenuEl = null;
     }
+  }
+
+  private filterNodesForOnionSkin(
+    nodes: DocumentNode[],
+    allowedIds: Set<string>
+  ): DocumentNode[] {
+    const out: DocumentNode[] = [];
+    for (const node of nodes) {
+      if (!node.visible) continue;
+      if (allowedIds.has(node.id)) {
+        out.push(node);
+        continue;
+      }
+      if (node.kind === "folder") {
+        const filteredChildren = this.filterNodesForOnionSkin(
+          node.children,
+          allowedIds
+        );
+        if (filteredChildren.length > 0) {
+          out.push({ ...node, children: filteredChildren });
+        }
+      }
+    }
+    return out;
+  }
+
+  private resolveOnionTargetNodes(state: DocumentState): DocumentNode[] {
+    const tl = state.timeline;
+    const allowedIds = new Set<string>();
+    if (this.onionScope === "all") {
+      for (const track of tl.tracks) {
+        allowedIds.add(track.nodeId);
+      }
+    } else {
+      let targetTrack: TimelineTrack | undefined;
+      if (this.onionActiveTrackId) {
+        targetTrack = tl.tracks.find((t) => t.id === this.onionActiveTrackId);
+      }
+      if (!targetTrack && state.activeNodeId) {
+        targetTrack = tl.tracks.find(
+          (t) =>
+            t.nodeId === state.activeNodeId ||
+            t.cels.some((c) => c.layerId === state.activeNodeId)
+        );
+      }
+      if (!targetTrack) {
+        targetTrack = tl.tracks[0];
+      }
+      if (targetTrack) {
+        allowedIds.add(targetTrack.nodeId);
+      }
+    }
+    if (allowedIds.size === 0) return [];
+    return this.filterNodesForOnionSkin(state.nodes, allowedIds);
+  }
+
+  private renderOnionSkin(
+    ctx: CanvasRenderingContext2D,
+    state: DocumentState,
+    docW: number,
+    docH: number,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number
+  ): void {
+    const pixelCount = docW * docH;
+    const sizeChanged =
+      this.onionCanvas.width !== docW ||
+      this.onionCanvas.height !== docH ||
+      !this.onionImageData;
+
+    if (sizeChanged) {
+      this.onionCanvas.width = docW;
+      this.onionCanvas.height = docH;
+      this.onionImageData = this.onionCtx.createImageData(docW, docH);
+      this.onionTintedBuffer = new Uint32Array(this.onionImageData.data.buffer);
+      this.needsOnionComposite = true;
+    }
+
+    if (this.needsOnionComposite) {
+      this.needsOnionComposite = false;
+      this.hasOnionPixels = false;
+      this.onionTintedBuffer.fill(0);
+
+      const targetNodes = this.resolveOnionTargetNodes(state);
+      if (targetNodes.length > 0) {
+        if (this.onionSourceBuffer.length !== pixelCount) {
+          this.onionSourceBuffer = new Uint32Array(pixelCount);
+        }
+
+        const tl = state.timeline;
+        const offsets = this.onionRange === 2 ? [-2, -1, 1, 2] : [-1, 1];
+        const dst = this.onionTintedBuffer;
+
+        for (const offset of offsets) {
+          const targetFrame = tl.currentFrame + offset;
+          if (targetFrame < 0 || targetFrame >= tl.totalFrames) continue;
+
+          const frameOverrides = evaluateTimelineOverrides({
+            ...tl,
+            currentFrame: targetFrame,
+          });
+
+          this.onionSourceBuffer.fill(0);
+          compositeNodeTree(
+            targetNodes,
+            this.onionSourceBuffer,
+            docW,
+            docH,
+            1,
+            frameOverrides
+          );
+
+          const isPrev = offset < 0;
+          const tintR = isPrev ? 235 : 65;
+          const tintG = isPrev ? 80 : 165;
+          const tintB = isPrev ? 80 : 245;
+          const alphaScale = Math.abs(offset) === 1 ? 0.34 : 0.17;
+          const src = this.onionSourceBuffer;
+
+          for (let i = 0; i < pixelCount; i++) {
+            const px = src[i];
+            const a = (px >>> 24) & 0xff;
+            if (a === 0) continue;
+
+            this.hasOnionPixels = true;
+            const r = px & 0xff;
+            const g = (px >>> 8) & 0xff;
+            const b = (px >>> 16) & 0xff;
+            const sr = Math.round(r * 0.25 + tintR * 0.75);
+            const sg = Math.round(g * 0.25 + tintG * 0.75);
+            const sb = Math.round(b * 0.25 + tintB * 0.75);
+            const sa = Math.max(1, Math.round(a * alphaScale));
+
+            const dstPx = dst[i];
+            const da = (dstPx >>> 24) & 0xff;
+            if (da === 0) {
+              dst[i] = ((sa << 24) | (sb << 16) | (sg << 8) | sr) >>> 0;
+            } else {
+              const dr = dstPx & 0xff;
+              const dg = (dstPx >>> 8) & 0xff;
+              const db = (dstPx >>> 16) & 0xff;
+              const saF = sa / 255;
+              const daF = da / 255;
+              const outAF = saF + daF * (1 - saF);
+              const invSa = 1 - saF;
+              const outR = Math.round((sr * saF + dr * daF * invSa) / outAF);
+              const outG = Math.round((sg * saF + dg * daF * invSa) / outAF);
+              const outB = Math.round((sb * saF + db * daF * invSa) / outAF);
+              const outA = Math.round(outAF * 255);
+              dst[i] = ((outA << 24) | (outB << 16) | (outG << 8) | outR) >>> 0;
+            }
+          }
+        }
+      }
+
+      if (this.hasOnionPixels && this.onionImageData) {
+        this.onionCtx.putImageData(this.onionImageData, 0, 0);
+      }
+    }
+
+    if (!this.hasOnionPixels) return;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.onionCanvas, drawX, drawY, drawW, drawH);
+    ctx.restore();
   }
 
   private renderOffCanvasReveal(

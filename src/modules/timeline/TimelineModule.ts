@@ -25,6 +25,7 @@ import {
 } from "./TimelineModel";
 import {
   createDefaultEaseSide,
+  createSegmentedToggle,
   evaluateOpacityAtFrame,
   evaluateTransformAtFrame,
   getUiColors,
@@ -38,10 +39,12 @@ import {
   type LayerNode,
   type PrymaHub,
   type PrymaModule,
+  type SegmentedToggleHandle,
   type TimelineCel,
   type TimelineData,
   type TimelineEaseSide,
   type TimelineLayerRole,
+  type TimelineOnionSkinSettings,
   type TimelineOpacityKey,
   type TimelinePlayRange,
   type TimelineTrack,
@@ -155,6 +158,10 @@ export class TimelineModule implements PrymaModule {
   private speedIncBtn!: HTMLButtonElement;
   private frameReadoutEl!: HTMLElement;
   private addAnimBtn!: HTMLButtonElement;
+  private onionToggleBtn!: HTMLButtonElement;
+  private onionRangeToggle!: SegmentedToggleHandle<"1" | "2">;
+  private onionScopeToggle!: SegmentedToggleHandle<"track" | "all">;
+  private lastOnionEmitKey = "";
   private fpsButtons = new Map<number, HTMLButtonElement>();
   private workspaceEl!: HTMLElement;
   private tracksColEl!: HTMLElement;
@@ -393,6 +400,48 @@ export class TimelineModule implements PrymaModule {
     this.addAnimBtn.title = "Toggle animation on selected folder";
     this.addAnimBtn.addEventListener("click", () => this.handleToggleAnimActive());
 
+    const onionGroup = document.createElement("div");
+    onionGroup.className = "pryma-timeline-fps-group pryma-timeline-onion-group";
+
+    this.onionToggleBtn = document.createElement("button");
+    this.onionToggleBtn.type = "button";
+    this.onionToggleBtn.className = "pryma-btn-compact";
+    this.onionToggleBtn.textContent = "Onion";
+    this.onionToggleBtn.title = "Toggle Onion Skin (previous/next frames)";
+    this.onionToggleBtn.addEventListener("click", () =>
+      this.updateOnionSkin({ enabled: !this.getOnionSkinSettings().enabled })
+    );
+
+    this.onionRangeToggle = createSegmentedToggle({
+      options: [
+        { value: "1", label: "1F", title: "Onion Skin Range: ±1 frame" },
+        { value: "2", label: "2F", title: "Onion Skin Range: ±2 frames" },
+      ],
+      value: "1",
+      title: "Onion Skin Frame Range (1 or 2 frames)",
+      onChange: (val) => {
+        this.updateOnionSkin({ range: val === "2" ? 2 : 1 });
+      },
+    });
+
+    this.onionScopeToggle = createSegmentedToggle({
+      options: [
+        { value: "track", label: "Track", title: "Onion Skin: Current Track Only" },
+        { value: "all", label: "All", title: "Onion Skin: All Timeline Frames" },
+      ],
+      value: "track",
+      title: "Onion Skin Scope (Current Track or All Frames)",
+      onChange: (val) => {
+        this.updateOnionSkin({ scope: val });
+      },
+    });
+
+    onionGroup.append(
+      this.onionToggleBtn,
+      this.onionRangeToggle.element,
+      this.onionScopeToggle.element
+    );
+
     controlsGroup.append(
       speedGroup,
       this.frameReadoutEl,
@@ -405,7 +454,7 @@ export class TimelineModule implements PrymaModule {
 
     this.footerToolbarEl = document.createElement("div");
     this.footerToolbarEl.className = "pryma-timeline-footer";
-    this.footerToolbarEl.appendChild(controlsGroup);
+    this.footerToolbarEl.append(controlsGroup, onionGroup);
 
     // Workspace area: left tracks column + right static range tabs & scrollable ruler/grid
     this.workspaceEl = document.createElement("div");
@@ -2329,6 +2378,7 @@ export class TimelineModule implements PrymaModule {
 
     this.renderPlayRanges(tl);
     this.syncRangeButton(tl);
+    this.syncOnionSkinControls(tl);
 
     const playheadLeft = tl.currentFrame * CELL_WIDTH + 1;
     const playheadWidth = CELL_WIDTH - 3;
@@ -2615,6 +2665,66 @@ export class TimelineModule implements PrymaModule {
 
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  }
+
+  private getOnionSkinSettings(tl?: TimelineData): TimelineOnionSkinSettings {
+    const data = tl ?? (this.hub.doc.hasActiveDocument() ? this.getTimelineData() : undefined);
+    const raw = data?.onionSkin;
+    return {
+      enabled: Boolean(raw?.enabled),
+      range: raw?.range === 2 ? 2 : 1,
+      scope: raw?.scope === "all" ? "all" : "track",
+    };
+  }
+
+  private resolveActiveTrackId(tl: TimelineData): string | null {
+    const activeId = this.hub.doc.hasActiveDocument()
+      ? this.hub.doc.getState().activeNodeId
+      : null;
+    if (activeId) {
+      const owning = tl.tracks.find(
+        (t) => t.nodeId === activeId || t.cels.some((c) => c.layerId === activeId)
+      );
+      if (owning) return owning.id;
+    }
+    if (this.preferredTrackId && tl.tracks.some((t) => t.id === this.preferredTrackId)) {
+      return this.preferredTrackId;
+    }
+    return tl.tracks[0]?.id ?? null;
+  }
+
+  private updateOnionSkin(patch: Partial<TimelineOnionSkinSettings>): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const tl = this.getTimelineData();
+    const current = this.getOnionSkinSettings(tl);
+    const next: TimelineOnionSkinSettings = {
+      enabled: patch.enabled ?? current.enabled,
+      range: patch.range ?? current.range,
+      scope: patch.scope ?? current.scope,
+    };
+    this.hub.doc.setTimelineData({ ...tl, onionSkin: next }, false);
+    this.syncOnionSkinControls(this.getTimelineData(), true);
+  }
+
+  private syncOnionSkinControls(tl: TimelineData, forceEmit = false): void {
+    const settings = this.getOnionSkinSettings(tl);
+    const activeTrackId = this.resolveActiveTrackId(tl);
+    this.onionToggleBtn.classList.toggle("is-active", settings.enabled);
+    this.onionRangeToggle.setValue(settings.range === 2 ? "2" : "1");
+    this.onionRangeToggle.setDisabled(!settings.enabled);
+    this.onionScopeToggle.setValue(settings.scope);
+    this.onionScopeToggle.setDisabled(!settings.enabled);
+
+    const emitKey = `${settings.enabled}:${settings.range}:${settings.scope}:${activeTrackId ?? ""}`;
+    if (forceEmit || emitKey !== this.lastOnionEmitKey) {
+      this.lastOnionEmitKey = emitKey;
+      this.hub.events.emit("timeline:onion-skin-changed", {
+        enabled: settings.enabled,
+        range: settings.range,
+        scope: settings.scope,
+        activeTrackId,
+      });
+    }
   }
 
   private syncRangeButton(tl: TimelineData): void {

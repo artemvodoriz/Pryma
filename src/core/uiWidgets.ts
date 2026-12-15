@@ -249,6 +249,81 @@ export function createToggleSwitch(options: {
   };
 }
 
+export interface SegmentedToggleOption<T extends string> {
+  value: T;
+  label: string;
+  title?: string;
+}
+
+export interface SegmentedToggleHandle<T extends string> {
+  element: HTMLElement;
+  setValue(value: T): void;
+  setDisabled(disabled: boolean): void;
+}
+
+/**
+ * Shared compact dual-state segmented toggle (two halves joined into one pill).
+ * Clicking anywhere on the control toggles between the two states and highlights
+ * the active half.
+ */
+export function createSegmentedToggle<T extends string>(options: {
+  options: readonly [SegmentedToggleOption<T>, SegmentedToggleOption<T>];
+  value: T;
+  title?: string;
+  onChange: (value: T) => void;
+}): SegmentedToggleHandle<T> {
+  const [optA, optB] = options.options;
+  let currentValue: T = options.value;
+  let isDisabled = false;
+
+  const wrap = document.createElement("div");
+  wrap.className = "pryma-segmented-toggle";
+  wrap.setAttribute("role", "group");
+  if (options.title) wrap.title = options.title;
+
+  const makeHalf = (opt: SegmentedToggleOption<T>): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pryma-segmented-btn";
+    btn.textContent = opt.label;
+    if (opt.title) btn.title = opt.title;
+    btn.addEventListener("click", () => {
+      if (isDisabled) return;
+      currentValue = currentValue === optA.value ? optB.value : optA.value;
+      sync();
+      options.onChange(currentValue);
+    });
+    return btn;
+  };
+
+  const btnA = makeHalf(optA);
+  const btnB = makeHalf(optB);
+  wrap.append(btnA, btnB);
+
+  const sync = () => {
+    const aActive = currentValue === optA.value;
+    btnA.classList.toggle("is-active", aActive);
+    btnB.classList.toggle("is-active", !aActive);
+    btnA.setAttribute("aria-pressed", String(aActive));
+    btnB.setAttribute("aria-pressed", String(!aActive));
+  };
+  sync();
+
+  return {
+    element: wrap,
+    setValue(value: T) {
+      currentValue = value;
+      sync();
+    },
+    setDisabled(disabled: boolean) {
+      isDisabled = disabled;
+      wrap.classList.toggle("is-disabled", disabled);
+      btnA.disabled = disabled;
+      btnB.disabled = disabled;
+    },
+  };
+}
+
 /**
  * Returns true when keyboard focus is inside a text input, textarea,
  * select element, or contentEditable host.
