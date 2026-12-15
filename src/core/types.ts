@@ -46,6 +46,8 @@ export interface BaseNode {
   id: string;
   name: string;
   visible: boolean;
+  locked?: boolean;
+  alphaLocked?: boolean;
   /** Opacity in range 0..100 */
   opacity: number;
   blendMode: BlendMode;

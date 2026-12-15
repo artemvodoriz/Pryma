@@ -371,21 +371,36 @@ export class DocumentStore {
   }
 
   /**
+   * Returns true if `node` or any of its ancestors is locked.
+   */
+  isNodeLocked(node: DocumentNode): boolean {
+    if (node.locked) return true;
+    let parentId = node.parentId;
+    while (parentId) {
+      const parent = this.findNode(parentId);
+      if (!parent) break;
+      if (parent.locked) return true;
+      parentId = parent.parentId;
+    }
+    return false;
+  }
+
+  /**
    * Returns true if `layer` and all of its ancestors are visible both in the
-   * layer tree and at the evaluated timeline frame (`overrides`).
+   * layer tree and at the evaluated timeline frame (`overrides`), and not locked.
    */
   isLayerDrawableAtFrame(
     layer: LayerNode,
     overrides: Map<string, TimelineNodeOverride>
   ): boolean {
-    if (!layer.visible || overrides.get(layer.id)?.hiddenByTimeline) {
+    if (!layer.visible || layer.locked || overrides.get(layer.id)?.hiddenByTimeline) {
       return false;
     }
     let curId = layer.parentId;
     while (curId) {
       const parent = this.findNode(curId);
       if (!parent) break;
-      if (!parent.visible || overrides.get(parent.id)?.hiddenByTimeline) {
+      if (!parent.visible || parent.locked || overrides.get(parent.id)?.hiddenByTimeline) {
         return false;
       }
       curId = parent.parentId;
@@ -556,6 +571,8 @@ export class DocumentStore {
     patch: {
       name?: string;
       visible?: boolean;
+      locked?: boolean;
+      alphaLocked?: boolean;
       opacity?: number;
       blendMode?: BlendMode;
       maskMode?: MaskMode;
@@ -570,6 +587,12 @@ export class DocumentStore {
 
     if (patch.name !== undefined) node.name = patch.name;
     if (patch.visible !== undefined) node.visible = patch.visible;
+    if (patch.locked !== undefined) {
+      node.locked = patch.locked;
+    }
+    if (patch.alphaLocked !== undefined) {
+      node.alphaLocked = patch.alphaLocked;
+    }
     if (patch.opacity !== undefined) {
       node.opacity = Math.max(0, Math.min(100, Math.round(patch.opacity)));
     }
@@ -596,6 +619,8 @@ export class DocumentStore {
     if (
       patch.color !== undefined ||
       patch.isAnimated !== undefined ||
+      patch.locked !== undefined ||
+      patch.alphaLocked !== undefined ||
       "timelineRole" in patch
     ) {
       this.markActiveDirty();

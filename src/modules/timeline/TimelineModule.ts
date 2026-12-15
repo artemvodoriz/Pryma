@@ -24,6 +24,7 @@ import {
   type FlattenedTimelineRow,
 } from "./TimelineModel";
 import {
+  attachLabelScrub,
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
   evaluateTransformAtFrame,
@@ -35,6 +36,7 @@ import {
   unpackRgba,
   type Command,
   type DocumentNode,
+  type FolderNode,
   type LayerNode,
   type PrymaHub,
   type PrymaModule,
@@ -79,6 +81,10 @@ const EYE_DOTTED_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
 const LINK_ICON_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
+const MOVE_KEY_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9l3 3l-3 3"/><path d="M15 12h6"/><path d="M6 9l-3 3l3 3"/><path d="M3 12h6"/><path d="M9 18l3 3l3 -3"/><path d="M12 15v6"/><path d="M15 6l-3 -3l-3 3"/><path d="M12 3v6"/></svg>';
+const OPACITY_KEY_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="2"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
 const LOCK_ICON_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"/><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/><path d="M8 11v-4a4 4 0 1 1 8 0v4"/></svg>';
 
@@ -182,7 +188,8 @@ export class TimelineModule implements PrymaModule {
   private contextMenuEl: HTMLElement | null = null;
   private contextOutsideHandler: ((e: PointerEvent) => void) | null = null;
   private bezierPopover: BezierPopover | null = null;
-  private expandedKeyTracks = new Set<string>();
+  private expandedMoveTracks = new Set<string>();
+  private expandedOpacityTracks = new Set<string>();
 
   private collapsed = true;
   private dockHeight = DEFAULT_HEIGHT;
@@ -749,13 +756,6 @@ export class TimelineModule implements PrymaModule {
   private registerLayerExtensions(): void {
     const unsubBadge = this.hub.registerLayerBadgeContributor((node) => {
       if (node.kind === "folder") {
-        if (node.timelineRole === "ignore") {
-          const badge = document.createElement("span");
-          badge.className = "pryma-layer-role-badge is-ignore";
-          badge.textContent = "IGN";
-          badge.title = "Ignored in Timeline";
-          return badge;
-        }
         if (node.isAnimated) {
           const animBadge = document.createElement("span");
           animBadge.className = "pryma-layer-anim-badge";
@@ -773,20 +773,13 @@ export class TimelineModule implements PrymaModule {
         badge.title = "Independent timeline track";
         return badge;
       }
-      if (node.timelineRole === "ignore" && this.isInsideAnimatedFolder(node)) {
-        const badge = document.createElement("span");
-        badge.className = "pryma-layer-role-badge is-ignore";
-        badge.textContent = "IGN";
-        badge.title = "Ignored in Timeline";
-        return badge;
-      }
       return null;
     });
 
     const unsubMenu = this.hub.registerLayerContextMenuContributor((node) => {
       if (node.kind === "folder") {
-        const isAdded = Boolean(node.isAnimated) && node.timelineRole !== "ignore";
-        const isIgnored = !node.isAnimated || node.timelineRole === "ignore";
+        const isAdded = Boolean(node.isAnimated);
+        const isIgnored = !node.isAnimated;
         return {
           id: "timeline",
           label: "Timeline",
@@ -795,50 +788,25 @@ export class TimelineModule implements PrymaModule {
               label: "Add to Timeline",
               checked: isAdded,
               onClick: () => {
-                const prevAnim = Boolean(node.isAnimated);
-                const prevRole = node.timelineRole;
-                const cmd: Command = {
-                  id: crypto.randomUUID(),
-                  label: "Add Folder to Timeline",
-                  execute: () => {
-                    this.hub.doc.updateNodeProps(node.id, {
-                      isAnimated: true,
-                      timelineRole: "cel",
-                    });
-                  },
-                  undo: () => {
-                    this.hub.doc.updateNodeProps(node.id, {
-                      isAnimated: prevAnim,
-                      timelineRole: prevRole,
-                    });
-                  },
-                };
-                this.hub.history.execute(cmd);
+                this.executeFolderTimelineToggle(
+                  node.id,
+                  true,
+                  "cel",
+                  "Add Folder to Timeline"
+                );
               },
             },
             {
               label: "Ignore in Timeline",
               checked: isIgnored,
+              disabled: this.hasAnimatedDescendant(node),
               onClick: () => {
-                const prevAnim = Boolean(node.isAnimated);
-                const prevRole = node.timelineRole;
-                const cmd: Command = {
-                  id: crypto.randomUUID(),
-                  label: "Ignore Folder in Timeline",
-                  execute: () => {
-                    this.hub.doc.updateNodeProps(node.id, {
-                      isAnimated: false,
-                      timelineRole: "ignore",
-                    });
-                  },
-                  undo: () => {
-                    this.hub.doc.updateNodeProps(node.id, {
-                      isAnimated: prevAnim,
-                      timelineRole: prevRole,
-                    });
-                  },
-                };
-                this.hub.history.execute(cmd);
+                this.executeFolderTimelineToggle(
+                  node.id,
+                  false,
+                  undefined,
+                  "Ignore Folder in Timeline"
+                );
               },
             },
           ],
@@ -857,8 +825,7 @@ export class TimelineModule implements PrymaModule {
       const setLayerRole = (nextRole: "cel" | "track" | "ignore") => {
         if (effectiveRole === nextRole) return;
         const targetRole: TimelineLayerRole | undefined =
-          nextRole === "ignore" && !inAnimFolder ? undefined : nextRole;
-        if (curRole === targetRole) return;
+          nextRole === "ignore" ? undefined : nextRole;
 
         const parentFolder = node.parentId
           ? this.hub.doc.findNode(node.parentId)
@@ -869,25 +836,46 @@ export class TimelineModule implements PrymaModule {
           parentFolder.kind === "folder" &&
           Boolean(parentFolder.isAnimated);
 
-        const prevIndex =
-          parentFolder && parentFolder.kind === "folder"
-            ? parentFolder.children.findIndex((c) => c.id === node.id)
-            : -1;
+        const topAnim =
+          nextRole === "ignore" ? this.findTopAnimatedAncestor(node) : null;
+
+        const prevParentId = node.parentId;
+        const prevSiblings = prevParentId
+          ? (() => {
+              const p = this.hub.doc.findNode(prevParentId);
+              return p && p.kind === "folder" ? p.children : [];
+            })()
+          : this.hub.doc.getState().nodes;
+        const prevIndex = prevSiblings.findIndex((c) => c.id === node.id);
+
+        const beforeTl = cloneTimelineData(this.getTimelineData());
+        const beforeMeta = this.captureAllNodeMeta();
 
         const cmd: Command = {
           id: crypto.randomUUID(),
-          label: "Set Timeline Role",
+          label:
+            nextRole === "ignore" ? "Ignore Layer in Timeline" : "Set Timeline Role",
           execute: () => {
-            this.hub.doc.updateNodeProps(node.id, { timelineRole: targetRole });
-            if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
+            if (topAnim) {
+              this.hub.doc.moveNode(
+                node.id,
+                topAnim.parentId,
+                topAnim.indexInParent
+              );
+            } else if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
               this.hub.doc.moveNode(node.id, parentFolder.id, 0);
             }
+            this.hub.doc.updateNodeProps(node.id, { timelineRole: targetRole });
           },
           undo: () => {
-            this.hub.doc.updateNodeProps(node.id, { timelineRole: curRole });
-            if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
+            if (topAnim && prevIndex >= 0) {
+              this.hub.doc.moveNode(node.id, prevParentId, prevIndex);
+            } else if (shouldMoveToBottom && parentFolder && prevIndex > 0) {
               this.hub.doc.moveNode(node.id, parentFolder.id, prevIndex + 1);
             }
+            this.restoreAllNodeMeta(beforeMeta);
+            this.hub.doc.setTimelineData(cloneTimelineData(beforeTl), false);
+            this.hub.doc.updateNodeProps(node.id, { timelineRole: curRole });
           },
         };
         this.hub.history.execute(cmd);
@@ -1505,6 +1493,158 @@ export class TimelineModule implements PrymaModule {
     this.hub.history.pushExecuted(cmd);
   }
 
+  private captureAllNodeMeta(): Map<
+    string,
+    { timelineRole: TimelineLayerRole | undefined; name: string }
+  > {
+    const map = new Map<
+      string,
+      { timelineRole: TimelineLayerRole | undefined; name: string }
+    >();
+    if (!this.hub.doc.hasActiveDocument()) return map;
+    const walk = (nodes: DocumentNode[]) => {
+      for (const n of nodes) {
+        map.set(n.id, { timelineRole: n.timelineRole, name: n.name });
+        if (n.kind === "folder") walk(n.children);
+      }
+    };
+    walk(this.hub.doc.getState().nodes);
+    return map;
+  }
+
+  private restoreAllNodeMeta(
+    meta: Map<
+      string,
+      { timelineRole: TimelineLayerRole | undefined; name: string }
+    >
+  ): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const changedIds: string[] = [];
+    const walk = (nodes: DocumentNode[]) => {
+      for (const n of nodes) {
+        const prev = meta.get(n.id);
+        if (prev) {
+          n.timelineRole = prev.timelineRole;
+          if (n.name !== prev.name) {
+            n.name = prev.name;
+            changedIds.push(n.id);
+          }
+        }
+        if (n.kind === "folder") walk(n.children);
+      }
+    };
+    walk(this.hub.doc.getState().nodes);
+    if (changedIds.length > 0) {
+      this.isSyncingNames = true;
+      try {
+        for (const id of changedIds) {
+          this.hub.events.emit("layer:updated", { nodeId: id });
+        }
+      } finally {
+        this.isSyncingNames = false;
+      }
+    }
+  }
+
+  private hasAnimatedDescendant(folder: FolderNode): boolean {
+    for (const ch of folder.children) {
+      if (ch.kind === "folder") {
+        if (ch.isAnimated || this.hasAnimatedDescendant(ch)) return true;
+      } else if (ch.timelineRole === "track") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findTopAnimatedAncestor(node: DocumentNode): {
+    folder: FolderNode;
+    parentId: string | null;
+    indexInParent: number;
+  } | null {
+    let top: FolderNode | null = null;
+    let curId = node.parentId;
+    while (curId) {
+      const parent = this.hub.doc.findNode(curId);
+      if (!parent || parent.kind !== "folder") break;
+      if (parent.isAnimated) {
+        top = parent;
+      }
+      curId = parent.parentId;
+    }
+    if (!top) return null;
+    const list = top.parentId
+      ? (() => {
+          const p = this.hub.doc.findNode(top.parentId);
+          return p && p.kind === "folder" ? p.children : [];
+        })()
+      : this.hub.doc.getState().nodes;
+    const indexInParent = list.findIndex((n) => n.id === top!.id);
+    return {
+      folder: top,
+      parentId: top.parentId,
+      indexInParent: Math.max(0, indexInParent),
+    };
+  }
+
+  private executeFolderTimelineToggle(
+    folderId: string,
+    nextAnimated: boolean,
+    nextRole: TimelineLayerRole | undefined,
+    label: string
+  ): void {
+    const folder = this.hub.doc.findNode(folderId);
+    if (!folder || folder.kind !== "folder") return;
+    if (!nextAnimated && this.hasAnimatedDescendant(folder)) return;
+
+    const prevAnim = Boolean(folder.isAnimated);
+    const prevRole = folder.timelineRole;
+    const topAnim = !nextAnimated ? this.findTopAnimatedAncestor(folder) : null;
+    const prevParentId = folder.parentId;
+    const prevSiblings = prevParentId
+      ? (() => {
+          const p = this.hub.doc.findNode(prevParentId);
+          return p && p.kind === "folder" ? p.children : [];
+        })()
+      : this.hub.doc.getState().nodes;
+    const prevIndex = prevSiblings.findIndex((c) => c.id === folder.id);
+    const beforeTl = cloneTimelineData(this.getTimelineData());
+    const beforeMeta = this.captureAllNodeMeta();
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label,
+      execute: () => {
+        if (topAnim) {
+          this.hub.doc.moveNode(
+            folderId,
+            topAnim.parentId,
+            topAnim.indexInParent
+          );
+        }
+        this.hub.doc.updateNodeProps(folderId, {
+          isAnimated: nextAnimated,
+          timelineRole: nextRole,
+        });
+        if (nextAnimated) {
+          this.setCollapsed(false);
+        }
+      },
+      undo: () => {
+        if (topAnim && prevIndex >= 0) {
+          this.hub.doc.moveNode(folderId, prevParentId, prevIndex);
+        }
+        this.restoreAllNodeMeta(beforeMeta);
+        this.hub.doc.setTimelineData(cloneTimelineData(beforeTl), false);
+        this.hub.doc.updateNodeProps(folderId, {
+          isAnimated: prevAnim,
+          timelineRole: prevRole,
+        });
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
   private handleToggleAnimActive(): void {
     if (!this.hub.doc.hasActiveDocument()) return;
     const active = this.hub.doc.getActiveNode();
@@ -1520,12 +1660,12 @@ export class TimelineModule implements PrymaModule {
     if (!targetFolder || targetFolder.kind !== "folder") return;
 
     const next = !targetFolder.isAnimated;
-    this.hub.doc.updateNodeProps(targetFolder.id, { isAnimated: next });
-    if (next) {
-      this.setCollapsed(false);
-    }
-    this.syncAndRender();
-    this.applyFrameToDocument(this.getTimelineData().currentFrame);
+    this.executeFolderTimelineToggle(
+      targetFolder.id,
+      next,
+      next ? "cel" : undefined,
+      next ? "Add Folder to Timeline" : "Remove Folder from Timeline"
+    );
   }
 
   private stepFrame(delta: number): void {
@@ -2242,7 +2382,35 @@ export class TimelineModule implements PrymaModule {
     inAnimatedParent: boolean
   ): void {
     const updatedIds: string[] = [];
-    const walk = (list: DocumentNode[], parentAnimated: boolean) => {
+
+    // 1. Bottom-up: any folder containing an animated folder or Track layer
+    // automatically becomes animated so nested timeline data is never dropped.
+    const propagateUp = (list: DocumentNode[]): boolean => {
+      let anyAnimated = false;
+      for (const node of list) {
+        if (node.kind === "folder") {
+          const childHasAnim = propagateUp(node.children);
+          if (childHasAnim && !node.isAnimated) {
+            node.isAnimated = true;
+            if (node.timelineRole === "ignore") {
+              node.timelineRole = "cel";
+            }
+            updatedIds.push(node.id);
+          }
+          if (node.isAnimated || childHasAnim) {
+            anyAnimated = true;
+          }
+        } else if (node.timelineRole === "track") {
+          anyAnimated = true;
+        }
+      }
+      return anyAnimated;
+    };
+    propagateUp(nodes);
+
+    // 2. Top-down: nested folders inside an animated folder become animated
+    // unless explicitly ignored (and without animated descendants).
+    const walkDown = (list: DocumentNode[], parentAnimated: boolean) => {
       for (const node of list) {
         if (node.kind !== "folder") continue;
         if (node.timelineRole === "ignore") continue;
@@ -2250,10 +2418,10 @@ export class TimelineModule implements PrymaModule {
           node.isAnimated = true;
           updatedIds.push(node.id);
         }
-        walk(node.children, parentAnimated || Boolean(node.isAnimated));
+        walkDown(node.children, parentAnimated || Boolean(node.isAnimated));
       }
     };
-    walk(nodes, inAnimatedParent);
+    walkDown(nodes, inAnimatedParent);
 
     if (updatedIds.length > 0 && !this.isSyncingNames) {
       this.isSyncingNames = true;
@@ -3290,26 +3458,51 @@ export class TimelineModule implements PrymaModule {
       nameEl.textContent = row.node.name;
       trackRow.appendChild(nameEl);
 
-      const hasAnyKeys =
-        row.track.keyframes.length > 0 || row.track.opacityKeyframes.length > 0;
-      const isKeysExpanded = this.expandedKeyTracks.has(row.track.id);
-      const keysBtn = document.createElement("button");
-      keysBtn.type = "button";
-      keysBtn.className = "pryma-timeline-keys-btn";
-      if (hasAnyKeys) keysBtn.classList.add("has-keys");
-      if (isKeysExpanded) keysBtn.classList.add("is-active");
-      keysBtn.textContent = "◆";
-      keysBtn.title = "Toggle Movement (M) / Opacity (O) keyframe sub-tracks";
-      keysBtn.addEventListener("click", (e) => {
+      const hasMoveKeys = row.track.keyframes.length > 0;
+      const isMoveExpanded = this.expandedMoveTracks.has(row.track.id);
+      const moveBtn = document.createElement("button");
+      moveBtn.type = "button";
+      moveBtn.className = "pryma-timeline-keys-btn";
+      if (hasMoveKeys) {
+        moveBtn.classList.add("has-keys");
+        moveBtn.style.color = resolveUiColor("palette:3");
+      }
+      if (isMoveExpanded) moveBtn.classList.add("is-active");
+      moveBtn.innerHTML = MOVE_KEY_SVG;
+      moveBtn.title = "Toggle Movement sub-track";
+      moveBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (this.expandedKeyTracks.has(row.track.id)) {
-          this.expandedKeyTracks.delete(row.track.id);
+        if (this.expandedMoveTracks.has(row.track.id)) {
+          this.expandedMoveTracks.delete(row.track.id);
         } else {
-          this.expandedKeyTracks.add(row.track.id);
+          this.expandedMoveTracks.add(row.track.id);
         }
         this.renderTracksAndGrid();
       });
-      trackRow.appendChild(keysBtn);
+
+      const hasOpacityKeys = row.track.opacityKeyframes.length > 0;
+      const isOpacityExpanded = this.expandedOpacityTracks.has(row.track.id);
+      const opacityBtn = document.createElement("button");
+      opacityBtn.type = "button";
+      opacityBtn.className = "pryma-timeline-keys-btn";
+      if (hasOpacityKeys) {
+        opacityBtn.classList.add("has-keys");
+        opacityBtn.style.color = resolveUiColor("palette:2");
+      }
+      if (isOpacityExpanded) opacityBtn.classList.add("is-active");
+      opacityBtn.innerHTML = OPACITY_KEY_SVG;
+      opacityBtn.title = "Toggle Opacity sub-track";
+      opacityBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.expandedOpacityTracks.has(row.track.id)) {
+          this.expandedOpacityTracks.delete(row.track.id);
+        } else {
+          this.expandedOpacityTracks.add(row.track.id);
+        }
+        this.renderTracksAndGrid();
+      });
+
+      trackRow.append(moveBtn, opacityBtn);
 
       trackRow.addEventListener("click", () => {
         this.preferredTrackId = row.track.id;
@@ -3813,8 +4006,8 @@ export class TimelineModule implements PrymaModule {
 
       this.lanesEl.appendChild(laneRow);
 
-      if (isKeysExpanded) {
-        this.renderKeySubtracks(row);
+      if (isMoveExpanded || isOpacityExpanded) {
+        this.renderKeySubtracks(row, isMoveExpanded, isOpacityExpanded);
       }
     }
 
@@ -3844,16 +4037,24 @@ export class TimelineModule implements PrymaModule {
     }
   }
 
-  private renderKeySubtracks(row: FlattenedTimelineRow): void {
+  private renderKeySubtracks(
+    row: FlattenedTimelineRow,
+    showMove: boolean,
+    showOpacity: boolean
+  ): void {
     const tl = this.getTimelineData();
     const currentFrame = tl.currentFrame;
     const track = row.track;
 
-    // 1. Transform (T) sub-track
-    this.renderSingleKeySubtrack(row, "T", track.keyframes, currentFrame);
+    // 1. Transform / Movement sub-track (always first when visible)
+    if (showMove) {
+      this.renderSingleKeySubtrack(row, "T", track.keyframes, currentFrame);
+    }
 
-    // 2. Opacity (O) sub-track
-    this.renderSingleKeySubtrack(row, "O", track.opacityKeyframes, currentFrame);
+    // 2. Opacity sub-track (always second when visible)
+    if (showOpacity) {
+      this.renderSingleKeySubtrack(row, "O", track.opacityKeyframes, currentFrame);
+    }
   }
 
   private renderSingleKeySubtrack(
@@ -3866,17 +4067,11 @@ export class TimelineModule implements PrymaModule {
     const hasAtCurrent = keyframes.some((k) => k.frame === currentFrame);
 
     const channelName = channel === "T" ? "Movement" : "Opacity";
-    const channelCode = channel === "T" ? "M" : "O";
 
     // Left sub-track header
     const subRow = document.createElement("div");
     subRow.className = "pryma-timeline-subtrack-row";
     subRow.style.paddingLeft = `${16 + row.depth * 12}px`;
-
-    const lbl = document.createElement("span");
-    lbl.className = "pryma-timeline-subtrack-label";
-    lbl.textContent = channelCode;
-    lbl.title = channel === "T" ? "Movement (X / Y offset)" : "Opacity (%)";
 
     const nav = document.createElement("div");
     nav.className = "pryma-timeline-key-nav";
@@ -3925,15 +4120,31 @@ export class TimelineModule implements PrymaModule {
 
     if (channel === "T") {
       const val = evaluateTransformAtFrame(track.keyframes, currentFrame);
+      const xLbl = document.createElement("span");
+      xLbl.className = "pryma-timeline-key-lbl";
+      xLbl.textContent = "X:";
+      xLbl.title = "Drag horizontally to adjust X";
       const xIn = this.makeNumInput(Math.round(val.dx), "Movement X offset (px)", (nx) => {
         this.upsertTransformKey(track.id, currentFrame, nx, Math.round(val.dy));
       });
+      attachLabelScrub(xLbl, xIn, { dispatchChangeLive: false });
+
+      const yLbl = document.createElement("span");
+      yLbl.className = "pryma-timeline-key-lbl";
+      yLbl.textContent = "Y:";
+      yLbl.title = "Drag horizontally to adjust Y";
       const yIn = this.makeNumInput(Math.round(val.dy), "Movement Y offset (px)", (ny) => {
         this.upsertTransformKey(track.id, currentFrame, Math.round(val.dx), ny);
       });
-      inputsWrap.append(xIn, yIn);
+      attachLabelScrub(yLbl, yIn, { dispatchChangeLive: false });
+
+      inputsWrap.append(xLbl, xIn, yLbl, yIn);
     } else {
       const val = evaluateOpacityAtFrame(track.opacityKeyframes, currentFrame) ?? row.node.opacity;
+      const oLbl = document.createElement("span");
+      oLbl.className = "pryma-timeline-key-lbl";
+      oLbl.textContent = "Opacity:";
+      oLbl.title = "Drag horizontally to adjust Opacity";
       const oIn = this.makeNumInput(
         Math.round(val),
         "Opacity keyframe (%)",
@@ -3947,16 +4158,29 @@ export class TimelineModule implements PrymaModule {
         0,
         100
       );
-      inputsWrap.append(oIn);
+      attachLabelScrub(oLbl, oIn, { dispatchChangeLive: false });
+
+      inputsWrap.append(oLbl, oIn);
     }
 
-    subRow.append(lbl, nav, inputsWrap);
+    subRow.append(nav, inputsWrap);
     this.trackListEl.appendChild(subRow);
 
     // Right sub-track lane
     const subLane = document.createElement("div");
     subLane.className = "pryma-timeline-sublane-row";
-    subLane.title = `Double-click to add ${channelName} keyframe`;
+    subLane.title =
+      keyframes.length === 0
+        ? `Click to add first ${channelName} keyframe`
+        : `Double-click to add ${channelName} keyframe`;
+
+    subLane.addEventListener("click", (e) => {
+      if (keyframes.length > 0) return;
+      e.stopPropagation();
+      const rect = subLane.getBoundingClientRect();
+      const frame = Math.max(0, Math.floor((e.clientX - rect.left) / CELL_WIDTH));
+      this.addInterpolatedKeyAtFrame(track.id, channel, frame);
+    });
 
     subLane.addEventListener("dblclick", (e) => {
       e.stopPropagation();
@@ -3965,11 +4189,39 @@ export class TimelineModule implements PrymaModule {
       this.addInterpolatedKeyAtFrame(track.id, channel, frame);
     });
 
+    const channelColor = resolveUiColor(
+      channel === "T" ? "palette:3" : "palette:2"
+    );
+    const sortedKeys = [...keyframes].sort((a, b) => a.frame - b.frame);
+    for (let keyIdx = 0; keyIdx < sortedKeys.length - 1; keyIdx++) {
+      const a = sortedKeys[keyIdx];
+      const b = sortedKeys[keyIdx + 1];
+      const x1 = a.frame * CELL_WIDTH + CELL_WIDTH * 0.5;
+      const x2 = b.frame * CELL_WIDTH + CELL_WIDTH * 0.5;
+      if (x2 <= x1) continue;
+      const line = document.createElement("span");
+      line.className = "pryma-timeline-key-line";
+      if (a.outEase.type === "hold") {
+        line.classList.add("is-hold");
+        line.style.borderTopColor = channelColor;
+      } else {
+        if (a.outEase.type === "bezier" || b.inEase.type === "bezier") {
+          line.classList.add("is-bezier");
+        }
+        line.style.backgroundColor = channelColor;
+      }
+      line.style.opacity = "0.65";
+      line.style.left = `${x1}px`;
+      line.style.width = `${x2 - x1}px`;
+      subLane.appendChild(line);
+    }
+
     for (let keyIdx = 0; keyIdx < keyframes.length; keyIdx++) {
       const kf = keyframes[keyIdx];
       const diamond = document.createElement("button");
       diamond.type = "button";
       diamond.className = "pryma-timeline-key-diamond";
+      diamond.style.color = channelColor;
       if (kf.frame === currentFrame) {
         diamond.classList.add("is-current");
       }

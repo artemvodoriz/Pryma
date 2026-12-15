@@ -153,6 +153,7 @@ export class ToolsModule implements PrymaModule {
   private pendingPickedColor: PackedColor | null = null;
   private strokeTargets: Array<{
     layerId: string;
+    alphaLocked: boolean;
     startBuffer: Uint32Array;
     startOverscan: LayerOverscan | undefined;
     startUnified: UnifiedLayerBuffer | null;
@@ -1312,7 +1313,8 @@ export class ToolsModule implements PrymaModule {
         fillColor,
         state.hasSelection,
         state.selectionMask,
-        this.bucketOpacity
+        this.bucketOpacity,
+        Boolean(layer.alphaLocked)
       );
 
       if (!dirtyRect) continue;
@@ -1386,6 +1388,7 @@ export class ToolsModule implements PrymaModule {
         : 0;
       return {
         layerId: layer.id,
+        alphaLocked: Boolean(layer.alphaLocked),
         startBuffer: new Uint32Array(layer.pixels),
         startOverscan: offCanvas ? cloneLayerOverscan(layer.overscan) : undefined,
         startUnified,
@@ -2116,11 +2119,22 @@ export class ToolsModule implements PrymaModule {
         if (!this.airbrushBuildUp && target.touched) {
           const alphaByte = Math.max(1, Math.round(sa * 255));
           if (alphaByte <= target.touched[idx]) continue;
-          target.touched[idx] = alphaByte;
           const base = this.readTargetStartPixel(target, x, y, width);
-          buf[idx] = this.alphaOverPixel(base, sr, sg, sb, sa);
+          const baseA = (base >>> 24) & 0xff;
+          if (target.alphaLocked && baseA === 0) continue;
+          target.touched[idx] = alphaByte;
+          const nextPx = this.alphaOverPixel(base, sr, sg, sb, sa);
+          buf[idx] = target.alphaLocked
+            ? ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0
+            : nextPx;
         } else {
-          buf[idx] = this.alphaOverPixel(buf[idx], sr, sg, sb, sa);
+          const cur = buf[idx];
+          const curA = (cur >>> 24) & 0xff;
+          if (target.alphaLocked && curA === 0) continue;
+          const nextPx = this.alphaOverPixel(cur, sr, sg, sb, sa);
+          buf[idx] = target.alphaLocked
+            ? ((nextPx & 0x00ffffff) | (curA << 24)) >>> 0
+            : nextPx;
         }
 
         this.expandDirty(x, y);
@@ -2198,7 +2212,31 @@ export class ToolsModule implements PrymaModule {
         }
         const idx = rowOffset + (x - bufMinX);
 
-        if (fullOpacity) {
+        if (target.alphaLocked) {
+          const base = target.touched
+            ? this.readTargetStartPixel(target, x, y, width)
+            : buf[idx];
+          const baseA = (base >>> 24) & 0xff;
+          if (baseA === 0) continue;
+          if (fullOpacity) {
+            if (isEraser) {
+              buf[idx] = 0;
+            } else {
+              buf[idx] = ((this.strokeColor & 0x00ffffff) | (baseA << 24)) >>> 0;
+            }
+          } else if (target.touched) {
+            if (target.touched[idx] !== 0) continue;
+            target.touched[idx] = 1;
+            if (isEraser) {
+              const nextA = Math.round(baseA * (1 - opacityScale));
+              buf[idx] =
+                nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
+            } else {
+              const nextPx = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
+              buf[idx] = ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0;
+            }
+          }
+        } else if (fullOpacity) {
           buf[idx] = this.strokeColor;
         } else if (target.touched) {
           if (target.touched[idx] !== 0) continue;
@@ -2452,7 +2490,7 @@ export class ToolsModule implements PrymaModule {
 
     if (state.hasSelection) {
       const layer = this.hub.doc.getActiveLayer();
-      if (!layer || !layer.visible) return;
+      if (!layer || !layer.visible || this.hub.doc.isNodeLocked(layer)) return;
 
       const total = state.width * state.height;
       const staticBase = new Uint32Array(total);
@@ -2475,8 +2513,8 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    // When only timeline folders or independent Track layers are selected, record
-    // movement non-destructively into their Timeline Movement (M) keyframes.
+    // Record movement into Timeline Movement (M) keyframes only when the track
+    // already has at least one Movement keyframe enabled.
     const selectedIds = this.hub.doc.getSelectedNodeIds();
     if (selectedIds.length > 0) {
       const trackTargets: Array<{
@@ -2492,7 +2530,12 @@ export class ToolsModule implements PrymaModule {
         const track = isTrackOwner
           ? state.timeline.tracks.find((t) => t.nodeId === node.id)
           : undefined;
-        if (!isTrackOwner || !track) {
+        if (
+          !isTrackOwner ||
+          !track ||
+          track.keyframes.length === 0 ||
+          this.hub.doc.isNodeLocked(node)
+        ) {
           allTimelineTrackNodes = false;
           break;
         }
@@ -2516,7 +2559,15 @@ export class ToolsModule implements PrymaModule {
       }
     }
 
-    const layers = this.getDrawableTargetLayers();
+    let layers = this.getDrawableTargetLayers();
+    if (layers.length === 0 && selectedIds.length > 0) {
+      const selectedNodes = selectedIds
+        .map((id) => this.hub.doc.findNode(id))
+        .filter((n): n is NonNullable<typeof n> => n !== null);
+      layers = this.hub.doc
+        .collectLayersFromNodes(selectedNodes)
+        .filter((l) => l.visible && !this.hub.doc.isNodeLocked(l));
+    }
     if (layers.length === 0) return;
 
     this.isMoving = true;

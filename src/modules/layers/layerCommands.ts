@@ -15,6 +15,7 @@ function cloneTrack(t: TimelineTrack): TimelineTrack {
     id: t.id,
     nodeId: t.nodeId,
     collapsed: t.collapsed,
+    ...(t.onionSkin ? { onionSkin: true } : {}),
     cels: t.cels.map((c) => ({ ...c })),
     keyframes: t.keyframes.map((k) => ({
       ...k,
@@ -27,6 +28,48 @@ function cloneTrack(t: TimelineTrack): TimelineTrack {
       outEase: { ...k.outEase },
     })),
   };
+}
+
+function cloneTimelineSnapshot(src: TimelineData): TimelineData {
+  return {
+    ...src,
+    playRanges: src.playRanges?.map((r) => ({ ...r })),
+    tracks: src.tracks.map(cloneTrack),
+  };
+}
+
+interface NodeTimelineMeta {
+  timelineRole: TimelineLayerRole | undefined;
+  name: string;
+}
+
+function captureTimelineRoles(doc: DocumentStore): Map<string, NodeTimelineMeta> {
+  const map = new Map<string, NodeTimelineMeta>();
+  const walk = (nodes: DocumentNode[]) => {
+    for (const n of nodes) {
+      map.set(n.id, { timelineRole: n.timelineRole, name: n.name });
+      if (n.kind === "folder") walk(n.children);
+    }
+  };
+  walk(doc.getState().nodes);
+  return map;
+}
+
+function restoreTimelineRoles(
+  doc: DocumentStore,
+  roles: Map<string, NodeTimelineMeta>
+): void {
+  const walk = (nodes: DocumentNode[]) => {
+    for (const n of nodes) {
+      const prev = roles.get(n.id);
+      if (prev) {
+        n.timelineRole = prev.timelineRole;
+        n.name = prev.name;
+      }
+      if (n.kind === "folder") walk(n.children);
+    }
+  };
+  walk(doc.getState().nodes);
 }
 
 export function createAddNodeCommand(
@@ -123,6 +166,8 @@ export function createRemoveNodeCommand(
     index: number;
   } | null = null;
   const prevActiveId = doc.getState().activeNodeId;
+  const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
+  const beforeRoles = captureTimelineRoles(doc);
 
   return {
     id: crypto.randomUUID(),
@@ -136,6 +181,8 @@ export function createRemoveNodeCommand(
     undo(): void {
       if (!snapshot) return;
       doc.insertNode(snapshot.node, snapshot.parentId, snapshot.index);
+      restoreTimelineRoles(doc, beforeRoles);
+      doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
       doc.setActiveNode(prevActiveId);
     },
   };
@@ -149,6 +196,9 @@ export function createMoveNodeCommand(
   toParentId: string | null,
   toIndex: number
 ): Command {
+  const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
+  const beforeRoles = captureTimelineRoles(doc);
+
   return {
     id: crypto.randomUUID(),
     label: "Reorder Layer",
@@ -161,6 +211,8 @@ export function createMoveNodeCommand(
           ? fromIndex + 1
           : fromIndex;
       doc.moveNode(nodeId, fromParentId, reverseIndex);
+      restoreTimelineRoles(doc, beforeRoles);
+      doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
     },
   };
 }
@@ -168,6 +220,8 @@ export function createMoveNodeCommand(
 export interface NodePropPatch {
   name?: string;
   visible?: boolean;
+  locked?: boolean;
+  alphaLocked?: boolean;
   opacity?: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
@@ -229,6 +283,9 @@ export function createGroupNodesCommand(
   targetIndex: number,
   prevActiveId: string | null
 ): Command {
+  const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
+  const beforeRoles = captureTimelineRoles(doc);
+
   return {
     id: crypto.randomUUID(),
     label: "Group Layers",
@@ -246,6 +303,8 @@ export function createGroupNodesCommand(
         doc.moveNode(entry.id, entry.parentId, entry.index);
       }
       doc.removeNode(folder.id);
+      restoreTimelineRoles(doc, beforeRoles);
+      doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
       doc.setActiveNode(prevActiveId);
     },
   };
@@ -263,6 +322,8 @@ export function createUngroupFolderCommand(
     ...folder,
     children: [],
   };
+  const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
+  const beforeRoles = captureTimelineRoles(doc);
 
   return {
     id: crypto.randomUUID(),
@@ -285,6 +346,8 @@ export function createUngroupFolderCommand(
       for (let i = 0; i < childIds.length; i++) {
         doc.moveNode(childIds[i], folder.id, i);
       }
+      restoreTimelineRoles(doc, beforeRoles);
+      doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
       doc.setActiveNode(prevActiveId);
     },
   };

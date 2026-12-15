@@ -20,6 +20,8 @@ interface SerializedLayer {
   id: string;
   name: string;
   visible: boolean;
+  locked?: boolean;
+  alphaLocked?: boolean;
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
@@ -42,6 +44,8 @@ interface SerializedFolder {
   id: string;
   name: string;
   visible: boolean;
+  locked?: boolean;
+  alphaLocked?: boolean;
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
@@ -305,6 +309,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
       id: node.id,
       name: node.name,
       visible: node.visible,
+      ...(node.locked ? { locked: true } : {}),
+      ...(node.alphaLocked ? { alphaLocked: true } : {}),
       opacity: node.opacity,
       blendMode: node.blendMode,
       maskMode: node.maskMode,
@@ -331,6 +337,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
     id: node.id,
     name: node.name,
     visible: node.visible,
+    ...(node.locked ? { locked: true } : {}),
+    ...(node.alphaLocked ? { alphaLocked: true } : {}),
     opacity: node.opacity,
     blendMode: node.blendMode,
     maskMode: node.maskMode,
@@ -361,6 +369,8 @@ function deserializeNode(
       id: node.id,
       name: node.name,
       visible: node.visible,
+      ...(node.locked ? { locked: true } : {}),
+      ...(node.alphaLocked ? { alphaLocked: true } : {}),
       opacity: node.opacity,
       blendMode: node.blendMode ?? "normal",
       maskMode: node.maskMode ?? "normal",
@@ -397,6 +407,8 @@ function deserializeNode(
     id: node.id,
     name: node.name,
     visible: node.visible,
+    ...(node.locked ? { locked: true } : {}),
+    ...(node.alphaLocked ? { alphaLocked: true } : {}),
     opacity: node.opacity,
     blendMode: node.blendMode ?? "pass-through",
     maskMode: node.maskMode ?? "normal",

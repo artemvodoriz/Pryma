@@ -238,7 +238,8 @@ export function floodFill(
   fillColor: PackedColor,
   hasSelection: boolean,
   selectionMask: Uint8Array,
-  opacity = 100
+  opacity = 100,
+  alphaLocked = false
 ): Rect | null {
   if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
     return null;
@@ -250,11 +251,19 @@ export function floodFill(
   }
 
   const targetColor = pixels[startIdx];
+  const targetAlpha = (targetColor >>> 24) & 0xff;
+  if (alphaLocked && targetAlpha === 0) {
+    return null;
+  }
+
   let outColor = fillColor;
   if (opacity < 100) {
     const [r, g, b, a] = unpackRgba(fillColor);
     const scaled = packRgba(r, g, b, Math.round(a * (opacity / 100)));
     outColor = blendPackedPixel(targetColor, scaled, "normal");
+  }
+  if (alphaLocked) {
+    outColor = ((outColor & 0x00ffffff) | (targetAlpha << 24)) >>> 0;
   }
   if (targetColor === outColor) return null;
 

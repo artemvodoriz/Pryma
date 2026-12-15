@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  attachLabelScrub,
   BLEND_MODE_LABELS,
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
@@ -84,14 +85,17 @@ const EYE_DOTTED_SVG =
 const EYE_EDIT_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M11.192 17.966c-3.242 -.28 -5.972 -2.269 -8.192 -5.966c2.4 -4 5.4 -6 9 -6c3.326 0 6.14 1.707 8.442 5.122"/><path d="M18.42 15.61a2.1 2.1 0 0 1 2.97 2.97l-3.39 3.42h-3v-3l3.42 -3.39"/></svg>';
 
-const OPACITY_CIRCLE_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="1.75"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
-
 const FOLDER_CLOSED_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>';
 
 const FOLDER_OPEN_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/><path d="M9.5 12l2.5 2.5l2.5 -2.5"/></svg>';
+
+const LOCK_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"/><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/><path d="M8 11v-4a4 4 0 1 1 8 0v4"/></svg>';
+
+const ALPHA_LOCK_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h4v4h-4z" fill="currentColor" stroke="none"/><path d="M12 4h4v4h-4z" fill="currentColor" stroke="none"/><path d="M8 8h4v4h-4z" fill="currentColor" stroke="none"/><path d="M16 8h4v4h-4z" fill="currentColor" stroke="none"/><path d="M4 12h4v4h-4z" fill="currentColor" stroke="none"/><path d="M12 12h4v4h-4z" fill="currentColor" stroke="none"/><path d="M8 16h4v4h-4z" fill="currentColor" stroke="none"/><path d="M16 16h4v4h-4z" fill="currentColor" stroke="none"/></svg>';
 
 const MASK_DOWN_ARROW_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6h6a3 3 0 0 1 3 3v10l-4 -4m8 0l-4 4"/></svg>';
@@ -115,6 +119,9 @@ export class LayersModule implements PrymaModule {
   private hub!: PrymaHub;
   private panelEl!: HTMLElement;
   private treeEl!: HTMLElement;
+  private alphaLockBtn!: HTMLButtonElement;
+  private lockBtn!: HTMLButtonElement;
+  private opacityInput!: HTMLInputElement;
   private deleteBtn!: HTMLButtonElement;
 
   private pointerDrag: PointerDragState | null = null;
@@ -140,6 +147,7 @@ export class LayersModule implements PrymaModule {
     this.bindEvents();
     this.renderTree();
     this.syncDeleteButton();
+    this.syncTopToolbarButtons();
   }
 
   dispose(): void {
@@ -166,6 +174,67 @@ export class LayersModule implements PrymaModule {
     actions.className = "pryma-panel-actions";
     header.append(title, actions);
 
+    const topToolbar = document.createElement("div");
+    topToolbar.className = "pryma-layers-toolbar";
+
+    this.alphaLockBtn = document.createElement("button");
+    this.alphaLockBtn.type = "button";
+    this.alphaLockBtn.className = "pryma-icon-btn";
+    this.alphaLockBtn.innerHTML = ALPHA_LOCK_SVG;
+    this.alphaLockBtn.title = "Alpha Lock (preserve transparent pixels)";
+    this.alphaLockBtn.addEventListener("click", () =>
+      this.toggleSelectedAlphaLock()
+    );
+
+    this.lockBtn = document.createElement("button");
+    this.lockBtn.type = "button";
+    this.lockBtn.className = "pryma-icon-btn";
+    this.lockBtn.innerHTML = LOCK_SVG;
+    this.lockBtn.title = "Lock Layer / Folder";
+    this.lockBtn.addEventListener("click", () => this.toggleSelectedLock());
+
+    const opacityGroup = document.createElement("div");
+    opacityGroup.className = "pryma-layers-opacity-group";
+
+    const opacityLbl = document.createElement("span");
+    opacityLbl.className = "pryma-layers-opacity-label";
+    opacityLbl.textContent = "Opacity";
+
+    this.opacityInput = document.createElement("input");
+    this.opacityInput.type = "text";
+    this.opacityInput.inputMode = "numeric";
+    this.opacityInput.min = "0";
+    this.opacityInput.max = "100";
+    this.opacityInput.maxLength = 3;
+    this.opacityInput.value = "100";
+    this.opacityInput.className = "pryma-option-input pryma-layers-opacity-input";
+    this.opacityInput.title = "Selected Layer/Folder Opacity";
+
+    attachLabelScrub(opacityLbl, this.opacityInput, { dispatchChangeLive: false });
+
+    this.opacityInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.opacityInput.value.trim(), 10);
+      const nextVal = Number.isNaN(parsed)
+        ? 100
+        : Math.max(0, Math.min(100, parsed));
+      this.opacityInput.value = String(nextVal);
+      this.applySelectedOpacity(nextVal);
+    });
+    this.opacityInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.opacityInput.blur();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this.syncTopToolbarOpacity();
+        this.opacityInput.blur();
+      }
+    });
+
+    opacityGroup.append(opacityLbl, this.opacityInput);
+
+    topToolbar.append(this.alphaLockBtn, this.lockBtn, opacityGroup);
+
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
     this.treeEl.addEventListener("click", (e) => {
@@ -175,6 +244,7 @@ export class LayersModule implements PrymaModule {
       this.hub.doc.setSelectedNodeIds([]);
       this.hub.doc.setActiveNode(null);
       this.renderTree();
+      this.syncTopToolbarButtons();
     });
 
     const footer = document.createElement("div");
@@ -206,7 +276,7 @@ export class LayersModule implements PrymaModule {
 
     footer.append(addLayerBtn, addFolderBtn, this.deleteBtn);
 
-    this.panelEl.append(header, this.treeEl, footer);
+    this.panelEl.append(header, topToolbar, this.treeEl, footer);
     this.panelEl.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -226,6 +296,7 @@ export class LayersModule implements PrymaModule {
       this.syncSelectionWithDocument();
       this.renderTree();
       this.syncDeleteButton();
+      this.syncTopToolbarButtons();
     };
 
     this.unsubscribers.push(
@@ -281,6 +352,7 @@ export class LayersModule implements PrymaModule {
           }
         }
         this.syncDeleteButton();
+        this.syncTopToolbarButtons();
       }),
       this.hub.events.on("layers:delete-active", () => {
         this.handleDeleteActive();
@@ -307,6 +379,7 @@ export class LayersModule implements PrymaModule {
           }
           this.updateSelectionClasses();
           this.syncDeleteButton();
+          this.syncTopToolbarButtons();
         } finally {
           this.isSyncingMultiSelection = false;
         }
@@ -514,7 +587,8 @@ export class LayersModule implements PrymaModule {
     }
 
     for (const id of topTargets) {
-      if (this.hub.doc.findNode(id)) {
+      const targetNode = this.hub.doc.findNode(id);
+      if (targetNode && !this.hub.doc.isNodeLocked(targetNode)) {
         this.hub.history.execute(createRemoveNodeCommand(this.hub.doc, id));
       }
     }
@@ -525,123 +599,206 @@ export class LayersModule implements PrymaModule {
     const active = this.hub.doc.getActiveNode();
     const canDelete =
       this.selectedCloneCelIds.size > 0 ||
-      (active !== null && !(state.nodes.length <= 1 && active.parentId === null));
+      (active !== null &&
+        !this.hub.doc.isNodeLocked(active) &&
+        !(state.nodes.length <= 1 && active.parentId === null));
     this.deleteBtn.disabled = !canDelete;
   }
 
-  private startRowOpacityEdit(opBtn: HTMLButtonElement, node: DocumentNode): void {
-    const prevOpacity = this.resolveNodeDisplayOpacity(node);
-    const nodeId = node.id;
+  private getTargetSelectedNodes(): DocumentNode[] {
+    if (!this.hub.doc.hasActiveDocument()) return [];
+    const ids =
+      this.selectedIds.size > 0
+        ? Array.from(this.selectedIds)
+        : (() => {
+            const active = this.hub.doc.getActiveNode();
+            return active ? [active.id] : [];
+          })();
+    const out: DocumentNode[] = [];
+    for (const id of ids) {
+      const node = this.hub.doc.findNode(id);
+      if (node) out.push(node);
+    }
+    return out;
+  }
 
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "pryma-layer-opacity-input";
-    input.value = String(prevOpacity);
-    input.maxLength = 3;
+  private syncTopToolbarButtons(): void {
+    if (!this.alphaLockBtn || !this.lockBtn) return;
+    const targets = this.getTargetSelectedNodes();
+    const layerTargets = targets.filter((n) => n.kind === "layer");
 
-    let finished = false;
-    const finish = (apply: boolean) => {
-      if (finished) return;
-      finished = true;
+    const alphaActive =
+      layerTargets.length > 0 && layerTargets.every((l) => Boolean(l.alphaLocked));
+    this.alphaLockBtn.disabled = layerTargets.length === 0;
+    this.alphaLockBtn.classList.toggle("is-active", alphaActive);
 
-      const parsed = Number.parseInt(input.value.trim(), 10);
-      const nextOpacity =
-        apply && !Number.isNaN(parsed)
-          ? Math.max(0, Math.min(100, parsed))
-          : prevOpacity;
+    const lockActive =
+      targets.length > 0 && targets.every((n) => Boolean(n.locked));
+    this.lockBtn.disabled = targets.length === 0;
+    this.lockBtn.classList.toggle("is-active", lockActive);
 
-      this.updateOpacityButtonEl(opBtn, nextOpacity);
-      input.replaceWith(opBtn);
+    this.syncTopToolbarOpacity();
+  }
 
-      if (apply && nextOpacity !== prevOpacity) {
-        const state = this.hub.doc.getState();
-        const hasTrack = state.timeline.tracks.some((t) => t.nodeId === nodeId);
-        if (hasTrack) {
-          const prevNodeOpacity = node.opacity;
-          const frame = state.timeline.currentFrame;
-          const cloneTl = (src: TimelineData): TimelineData => ({
-            ...src,
-            playRanges: src.playRanges?.map((r) => ({ ...r })),
-            tracks: src.tracks.map((t) => ({
-              ...this.cloneTimelineTrack(t),
-              keyframes: t.keyframes.map((k) => ({
-                ...k,
-                inEase: { ...k.inEase },
-                outEase: { ...k.outEase },
-              })),
-              opacityKeyframes: t.opacityKeyframes.map((k) => ({
-                ...k,
-                inEase: { ...k.inEase },
-                outEase: { ...k.outEase },
-              })),
-            })),
-          });
-          const beforeTl = cloneTl(state.timeline);
-          const afterTl = cloneTl(state.timeline);
-          const targetTrack = afterTl.tracks.find((t) => t.nodeId === nodeId);
-          if (targetTrack) {
-            const existing = targetTrack.opacityKeyframes.find(
-              (k) => k.frame === frame
-            );
-            if (existing) {
-              existing.opacity = nextOpacity;
-            } else {
-              const key: TimelineOpacityKey = {
-                frame,
-                opacity: nextOpacity,
-                inEase: createDefaultEaseSide("linear"),
-                outEase: createDefaultEaseSide("linear"),
-              };
-              targetTrack.opacityKeyframes.push(key);
-              targetTrack.opacityKeyframes.sort((a, b) => a.frame - b.frame);
-            }
-            afterTl.totalFrames = Math.max(afterTl.totalFrames, frame + 1);
-          }
+  private syncTopToolbarOpacity(): void {
+    if (!this.opacityInput) return;
+    const targets = this.getTargetSelectedNodes();
+    this.opacityInput.disabled = targets.length === 0;
+    if (document.activeElement === this.opacityInput) return;
+    if (targets.length === 0) {
+      this.opacityInput.value = "100";
+      return;
+    }
+    const primary =
+      this.hub.doc.getActiveNode() ?? targets[0];
+    this.opacityInput.value = String(this.resolveNodeDisplayOpacity(primary));
+  }
 
-          const cmd: Command = {
-            id: crypto.randomUUID(),
-            label: "Layer Opacity",
-            execute: () => {
-              this.hub.doc.updateNodeProps(nodeId, { opacity: nextOpacity });
-              this.hub.doc.setTimelineData(cloneTl(afterTl), true);
-            },
-            undo: () => {
-              this.hub.doc.updateNodeProps(nodeId, { opacity: prevNodeOpacity });
-              this.hub.doc.setTimelineData(cloneTl(beforeTl), true);
-            },
-          };
-          this.hub.history.execute(cmd);
-        } else {
-          this.hub.history.execute(
-            createUpdateNodePropCommand(
-              this.hub.doc,
-              nodeId,
-              "Layer Opacity",
-              { opacity: prevOpacity },
-              { opacity: nextOpacity }
-            )
-          );
+  private toggleSelectedAlphaLock(): void {
+    const layers = this.getTargetSelectedNodes().filter((n) => n.kind === "layer");
+    if (layers.length === 0) return;
+    const nextVal = !layers.every((l) => Boolean(l.alphaLocked));
+    const snapshot = layers.map((l) => ({
+      id: l.id,
+      before: Boolean(l.alphaLocked),
+    }));
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: nextVal ? "Enable Alpha Lock" : "Disable Alpha Lock",
+      execute: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { alphaLocked: nextVal });
         }
-      }
+      },
+      undo: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { alphaLocked: item.before });
+        }
+      },
     };
+    this.hub.history.execute(cmd);
+  }
 
-    input.addEventListener("pointerdown", (e) => e.stopPropagation());
-    input.addEventListener("click", (e) => e.stopPropagation());
-    input.addEventListener("dblclick", (e) => e.stopPropagation());
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        finish(true);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        finish(false);
-      }
+  private toggleSelectedLock(): void {
+    const nodes = this.getTargetSelectedNodes();
+    if (nodes.length === 0) return;
+    const nextVal = !nodes.every((n) => Boolean(n.locked));
+    const snapshot = nodes.map((n) => ({
+      id: n.id,
+      before: Boolean(n.locked),
+    }));
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: nextVal ? "Lock" : "Unlock",
+      execute: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { locked: nextVal });
+        }
+      },
+      undo: () => {
+        for (const item of snapshot) {
+          this.hub.doc.updateNodeProps(item.id, { locked: item.before });
+        }
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
+  private applySelectedOpacity(nextOpacity: number): void {
+    const targets = this.getTargetSelectedNodes();
+    if (targets.length === 0) return;
+
+    const state = this.hub.doc.getState();
+    const frame = state.timeline.currentFrame;
+    const clamped = Math.max(0, Math.min(100, Math.round(nextOpacity)));
+
+    const cloneTl = (src: TimelineData): TimelineData => ({
+      ...src,
+      playRanges: src.playRanges?.map((r) => ({ ...r })),
+      tracks: src.tracks.map((t) => ({
+        ...this.cloneTimelineTrack(t),
+        keyframes: t.keyframes.map((k) => ({
+          ...k,
+          inEase: { ...k.inEase },
+          outEase: { ...k.outEase },
+        })),
+        opacityKeyframes: t.opacityKeyframes.map((k) => ({
+          ...k,
+          inEase: { ...k.inEase },
+          outEase: { ...k.outEase },
+        })),
+      })),
     });
-    input.addEventListener("blur", () => finish(true));
 
-    opBtn.replaceWith(input);
-    input.focus();
-    input.select();
+    const nodeSnapshots = targets.map((node) => {
+      const tr = state.timeline.tracks.find((t) => t.nodeId === node.id);
+      return {
+        id: node.id,
+        prevOpacity: node.opacity,
+        hasAnimatedOpacity: Boolean(tr && tr.opacityKeyframes.length > 0),
+      };
+    });
+
+    const anyHasTrack = nodeSnapshots.some((s) => s.hasAnimatedOpacity);
+    if (anyHasTrack) {
+      const beforeTl = cloneTl(state.timeline);
+      const afterTl = cloneTl(state.timeline);
+      for (const snap of nodeSnapshots) {
+        if (!snap.hasAnimatedOpacity) continue;
+        const targetTrack = afterTl.tracks.find((t) => t.nodeId === snap.id);
+        if (!targetTrack) continue;
+        const existing = targetTrack.opacityKeyframes.find(
+          (k) => k.frame === frame
+        );
+        if (existing) {
+          existing.opacity = clamped;
+        } else {
+          const key: TimelineOpacityKey = {
+            frame,
+            opacity: clamped,
+            inEase: createDefaultEaseSide("linear"),
+            outEase: createDefaultEaseSide("linear"),
+          };
+          targetTrack.opacityKeyframes.push(key);
+          targetTrack.opacityKeyframes.sort((a, b) => a.frame - b.frame);
+        }
+        afterTl.totalFrames = Math.max(afterTl.totalFrames, frame + 1);
+      }
+
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label: "Layer Opacity",
+        execute: () => {
+          for (const snap of nodeSnapshots) {
+            this.hub.doc.updateNodeProps(snap.id, { opacity: clamped });
+          }
+          this.hub.doc.setTimelineData(cloneTl(afterTl), true);
+        },
+        undo: () => {
+          for (const snap of nodeSnapshots) {
+            this.hub.doc.updateNodeProps(snap.id, { opacity: snap.prevOpacity });
+          }
+          this.hub.doc.setTimelineData(cloneTl(beforeTl), true);
+        },
+      };
+      this.hub.history.execute(cmd);
+    } else {
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label: "Layer Opacity",
+        execute: () => {
+          for (const snap of nodeSnapshots) {
+            this.hub.doc.updateNodeProps(snap.id, { opacity: clamped });
+          }
+        },
+        undo: () => {
+          for (const snap of nodeSnapshots) {
+            this.hub.doc.updateNodeProps(snap.id, { opacity: snap.prevOpacity });
+          }
+        },
+      };
+      this.hub.history.execute(cmd);
+    }
   }
 
   private renderTree(): void {
@@ -1162,18 +1319,55 @@ export class LayersModule implements PrymaModule {
       warnIcon.title = fxWarning;
       row.appendChild(warnIcon);
     }
-    row.appendChild(fxBtn);
+    if (node.kind === "layer" && node.alphaLocked) {
+      const alphaBadge = document.createElement("button");
+      alphaBadge.type = "button";
+      alphaBadge.className = "pryma-layer-state-badge is-alpha-lock";
+      alphaBadge.innerHTML = ALPHA_LOCK_SVG;
+      alphaBadge.title = "Alpha Lock enabled (click to unlock)";
+      alphaBadge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hub.history.execute(
+          createUpdateNodePropCommand(
+            this.hub.doc,
+            node.id,
+            "Disable Alpha Lock",
+            { alphaLocked: true },
+            { alphaLocked: false }
+          )
+        );
+      });
+      row.appendChild(alphaBadge);
+    }
 
-    const opBtn = document.createElement("button");
-    opBtn.type = "button";
-    opBtn.className = "pryma-layer-opacity-btn";
-    opBtn.title = "Layer Opacity (Click to edit, Enter to confirm)";
-    this.updateOpacityButtonEl(opBtn, this.resolveNodeDisplayOpacity(node));
-    opBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.startRowOpacityEdit(opBtn, node);
-    });
-    row.appendChild(opBtn);
+    const lockedByAncestor = !node.locked && this.hub.doc.isNodeLocked(node);
+    if (node.locked || lockedByAncestor) {
+      const lockBadge = document.createElement("button");
+      lockBadge.type = "button";
+      lockBadge.className = "pryma-layer-state-badge is-lock";
+      if (lockedByAncestor) lockBadge.classList.add("is-inherited");
+      lockBadge.innerHTML = LOCK_SVG;
+      lockBadge.title = node.locked
+        ? "Locked (click to unlock)"
+        : "Locked by parent folder";
+      if (node.locked) {
+        lockBadge.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.hub.history.execute(
+            createUpdateNodePropCommand(
+              this.hub.doc,
+              node.id,
+              node.kind === "folder" ? "Unlock Folder" : "Unlock Layer",
+              { locked: true },
+              { locked: false }
+            )
+          );
+        });
+      }
+      row.appendChild(lockBadge);
+    }
+
+    row.appendChild(fxBtn);
 
     row.addEventListener("dblclick", (e) => {
       const target = e.target as HTMLElement;
@@ -1855,17 +2049,6 @@ export class LayersModule implements PrymaModule {
     return node.opacity;
   }
 
-  private updateOpacityButtonEl(opBtn: HTMLElement, opacity: number): void {
-    const val = Math.max(0, Math.min(100, Math.round(opacity)));
-    if (val < 100) {
-      opBtn.classList.add("has-value");
-      opBtn.textContent = `${val}%`;
-    } else {
-      opBtn.classList.remove("has-value");
-      opBtn.innerHTML = OPACITY_CIRCLE_SVG;
-    }
-  }
-
   private updateDrawEditableIconsInDom(): void {
     const { editableLayerIds, editableCloneIds } = this.computeDrawEditableSets();
     const rows = this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row");
@@ -1880,13 +2063,8 @@ export class LayersModule implements PrymaModule {
       row.classList.toggle("is-draw-editable", editable);
       visEl.classList.toggle("is-draw-editable", editable);
       visEl.innerHTML = this.resolveEyeIconSvg(meta.node, editable);
-      if (!cloneId) {
-        const opBtn = row.querySelector<HTMLElement>(".pryma-layer-opacity-btn");
-        if (opBtn && !row.querySelector(".pryma-layer-opacity-input")) {
-          this.updateOpacityButtonEl(opBtn, this.resolveNodeDisplayOpacity(meta.node));
-        }
-      }
     }
+    this.syncTopToolbarOpacity();
   }
 
   private updateSelectionClasses(): void {
@@ -2096,6 +2274,50 @@ export class LayersModule implements PrymaModule {
       if (node.kind === "folder") {
         addItem("Ungroup", () => this.handleUngroupFolder(node));
       }
+
+      addDivider();
+      if (node.kind === "layer") {
+        const nextAlpha = !node.alphaLocked;
+        addItem(
+          "Alpha Lock",
+          () => {
+            this.hub.history.execute(
+              createUpdateNodePropCommand(
+                this.hub.doc,
+                node.id,
+                nextAlpha ? "Enable Alpha Lock" : "Disable Alpha Lock",
+                { alphaLocked: Boolean(node.alphaLocked) },
+                { alphaLocked: nextAlpha }
+              )
+            );
+          },
+          false,
+          Boolean(node.alphaLocked)
+        );
+      }
+      const nextLock = !node.locked;
+      addItem(
+        node.kind === "folder" ? "Lock Folder" : "Lock Layer",
+        () => {
+          this.hub.history.execute(
+            createUpdateNodePropCommand(
+              this.hub.doc,
+              node.id,
+              nextLock
+                ? node.kind === "folder"
+                  ? "Lock Folder"
+                  : "Lock Layer"
+                : node.kind === "folder"
+                  ? "Unlock Folder"
+                  : "Unlock Layer",
+              { locked: Boolean(node.locked) },
+              { locked: nextLock }
+            )
+          );
+        },
+        false,
+        Boolean(node.locked)
+      );
 
       const submenus = this.hub.getLayerContextSubmenus(node);
       if (submenus.length > 0) {

@@ -1001,9 +1001,21 @@ export class ViewportModule implements PrymaModule {
       this.activeTool === "eraser" ||
       this.activeTool === "airbrush" ||
       this.activeTool === "bucket";
-    if (!isDrawOrFill) return false;
-    const layers = this.hub.doc.getSelectedLayers();
-    return !layers.some((layer) => layer.visible);
+    if (isDrawOrFill) {
+      const layers = this.hub.doc.getSelectedLayers();
+      return !layers.some(
+        (layer) => layer.visible && !this.hub.doc.isNodeLocked(layer)
+      );
+    }
+    if (this.activeTool === "move") {
+      const selectedIds = this.hub.doc.getSelectedNodeIds();
+      if (selectedIds.length === 0) return false;
+      return selectedIds.every((id) => {
+        const node = this.hub.doc.findNode(id);
+        return !node || this.hub.doc.isNodeLocked(node);
+      });
+    }
+    return false;
   }
 
   private isLayerPickActive(): boolean {
@@ -2249,10 +2261,30 @@ export class ViewportModule implements PrymaModule {
               : [-1, 1];
         const colorPair = ONION_SKIN_COLOR_PAIRS[this.onionColors];
         const dst = this.onionTintedBuffer;
+        const activeRange = tl.activeRangeId
+          ? tl.playRanges?.find((r) => r.id === tl.activeRangeId)
+          : undefined;
+        const wrapRange =
+          activeRange &&
+          activeRange.endFrame > activeRange.startFrame &&
+          tl.currentFrame >= activeRange.startFrame &&
+          tl.currentFrame <= activeRange.endFrame
+            ? activeRange
+            : null;
+        const rangeLen = wrapRange
+          ? wrapRange.endFrame - wrapRange.startFrame + 1
+          : 0;
 
         for (const offset of offsets) {
-          const targetFrame = tl.currentFrame + offset;
-          if (targetFrame < 0 || targetFrame >= tl.totalFrames) continue;
+          let targetFrame = tl.currentFrame + offset;
+          if (wrapRange) {
+            const rel = targetFrame - wrapRange.startFrame;
+            targetFrame =
+              wrapRange.startFrame + (((rel % rangeLen) + rangeLen) % rangeLen);
+            if (targetFrame === tl.currentFrame) continue;
+          } else if (targetFrame < 0 || targetFrame >= tl.totalFrames) {
+            continue;
+          }
 
           const frameOverrides = evaluateTimelineOverrides({
             ...tl,

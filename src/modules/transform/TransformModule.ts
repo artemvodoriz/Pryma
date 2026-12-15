@@ -464,12 +464,13 @@ export class TransformModule implements PrymaModule {
 
   private startTransform(layerId?: string): void {
     const state = this.hub.doc.getState();
-    const layers = layerId
+    const layers = (layerId
       ? (() => {
           const target = this.hub.doc.findNode(layerId);
           return target ? this.hub.doc.collectLayersFromNodes([target]) : [];
         })()
-      : this.hub.doc.getSelectedLayers();
+      : this.hub.doc.getSelectedLayers()
+    ).filter((l) => !this.hub.doc.isNodeLocked(l));
     if (layers.length === 0) return;
 
     const docW = state.width;

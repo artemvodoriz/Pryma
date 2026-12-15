@@ -212,6 +212,7 @@ export function syncTimelineWithDocument(
   collectCelLayerIdsInAnimatedFolders(docNodes, false, activeFolderCelLayerIds);
 
   const migratedCelsByLayerId = new Map<string, TimelineCel[]>();
+  const relocatedCelByLayerId = new Map<string, TimelineCel>();
   const promotedLayerIds: string[] = [];
 
   for (const track of data.tracks) {
@@ -225,7 +226,12 @@ export function syncTimelineWithDocument(
 
       const isPulledOut = !activeFolderCelLayerIds.has(cel.layerId);
       const isSwitchedToTrack = layer.timelineRole === "track";
-      if (!isPulledOut && !isSwitchedToTrack) continue;
+      if (!isPulledOut && !isSwitchedToTrack) {
+        if (layer.parentId !== owner.id && !relocatedCelByLayerId.has(layer.id)) {
+          relocatedCelByLayerId.set(layer.id, { ...cel });
+        }
+        continue;
+      }
 
       if (isPulledOut && layer.timelineRole !== "track") {
         layer.timelineRole = "track";
@@ -293,14 +299,16 @@ export function syncTimelineWithDocument(
             cursorFrame = findNextFreeFrame(nextCels);
             continue;
           }
+          const relocated = relocatedCelByLayerId.get(layer.id);
+          const dur = Math.max(1, relocated?.duration ?? 1);
           nextCels.push({
             id: `cel_${layer.id}`,
             layerId: layer.id,
             startFrame: cursorFrame,
-            duration: 1,
+            duration: dur,
             isClone: false,
           });
-          cursorFrame += 1;
+          cursorFrame += dur;
         }
       } else {
         for (let idx = 0; idx < celLayers.length; idx++) {
@@ -333,13 +341,15 @@ export function syncTimelineWithDocument(
               : findNextFreeFrame(nextCels);
           }
 
+          const relocated = relocatedCelByLayerId.get(layer.id);
+          const dur = Math.max(1, relocated?.duration ?? 1);
           nextCels = insertCelAtFrame(
             nextCels,
             {
               id: `cel_${layer.id}`,
               layerId: layer.id,
               startFrame: insertAt,
-              duration: 1,
+              duration: dur,
               isClone: false,
             },
             insertAt
