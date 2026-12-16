@@ -19,6 +19,7 @@ import {
   type Command,
   type LayerNode,
   type LayerOverscan,
+  type MoveOverlayState,
   type PackedColor,
   type PixelPatch,
   type PrymaHub,
@@ -197,6 +198,8 @@ export class ToolsModule implements PrymaModule {
   // Active move state (V)
   private isMoving = false;
   private moveStart: Point = { x: 0, y: 0 };
+  private moveLockedAxis: "h" | "v" | "nwse" | "nesw" | null = null;
+  private moveOverlayOrigin: Omit<MoveOverlayState, "dx" | "dy"> | null = null;
   private moveDelta: Point = { x: 0, y: 0 };
   private moveMode: "selection" | "node" | "timeline-folder" = "node";
   private moveLayers: Array<{
@@ -2486,6 +2489,8 @@ export class ToolsModule implements PrymaModule {
   private beginMove(e: ViewportPointerPayload): void {
     const state = this.hub.doc.getState();
     this.moveStart = { x: e.x, y: e.y };
+    this.moveLockedAxis = null;
+    this.hub.events.emit("tool:move-axis-lock", { axis: null });
     this.moveDelta = { x: 0, y: 0 };
 
     if (state.hasSelection) {
@@ -2510,6 +2515,23 @@ export class ToolsModule implements PrymaModule {
       this.moveStaticBase = staticBase;
       this.moveFloating = floating;
       this.moveMaskBefore = new Uint8Array(state.selectionMask);
+      const bounds = this.computePixelBufferBounds(
+        floating,
+        state.width,
+        state.height
+      );
+      this.moveOverlayOrigin = bounds
+        ? {
+            ...bounds,
+            ghostCanvas: this.buildBufferGhostCanvas(
+              bounds,
+              floating,
+              state.width,
+              state.height
+            ),
+          }
+        : null;
+      this.emitMoveOverlay(0, 0);
       return;
     }
 
@@ -2555,6 +2577,35 @@ export class ToolsModule implements PrymaModule {
         this.moveFolderTracks = trackTargets;
         this.moveFolderFrame = state.timeline.currentFrame;
         this.moveFolderBeforeTl = this.cloneTimelineSnapshot(state.timeline);
+        const selectedNodes = selectedIds
+          .map((id) => this.hub.doc.findNode(id))
+          .filter((n): n is NonNullable<typeof n> => n !== null);
+        const folderLayers = this.hub.doc.collectLayersFromNodes(selectedNodes);
+        const rawBounds = this.computeLayersBounds(
+          folderLayers,
+          state.width,
+          state.height
+        );
+        this.moveOverlayOrigin = rawBounds
+          ? {
+              ...rawBounds,
+              originX: rawBounds.originX + trackTargets[0].baseDx,
+              originY: rawBounds.originY + trackTargets[0].baseDy,
+              ghostCanvas: this.buildLayersGhostCanvas(
+                {
+                  ...rawBounds,
+                  originX: rawBounds.originX + trackTargets[0].baseDx,
+                  originY: rawBounds.originY + trackTargets[0].baseDy,
+                },
+                folderLayers,
+                state.width,
+                state.height,
+                trackTargets[0].baseDx,
+                trackTargets[0].baseDy
+              ),
+            }
+          : null;
+        this.emitMoveOverlay(0, 0);
         return;
       }
     }
@@ -2579,13 +2630,70 @@ export class ToolsModule implements PrymaModule {
         ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
         : undefined,
     }));
+    const bounds = this.computeLayersBounds(
+      layers,
+      state.width,
+      state.height
+    );
+    this.moveOverlayOrigin = bounds
+      ? {
+          ...bounds,
+          ghostCanvas: this.buildLayersGhostCanvas(
+            bounds,
+            layers,
+            state.width,
+            state.height,
+            0,
+            0
+          ),
+        }
+      : null;
+    this.emitMoveOverlay(0, 0);
   }
 
   private continueMove(e: ViewportPointerPayload): void {
-    const dx = e.x - this.moveStart.x;
-    const dy = e.y - this.moveStart.y;
+    let dx = e.x - this.moveStart.x;
+    let dy = e.y - this.moveStart.y;
+    if (!e.shiftKey) {
+      if (this.moveLockedAxis !== null) {
+        this.moveLockedAxis = null;
+        this.hub.events.emit("tool:move-axis-lock", { axis: null });
+      }
+    } else if (e.metaKey || e.ctrlKey) {
+      if (this.moveLockedAxis !== "nwse" && this.moveLockedAxis !== "nesw") {
+        if (dx === 0 || dy === 0) return;
+        this.moveLockedAxis =
+          Math.abs(dx + dy) >= Math.abs(dx - dy) ? "nwse" : "nesw";
+        this.hub.events.emit("tool:move-axis-lock", {
+          axis: this.moveLockedAxis,
+        });
+      }
+      if (this.moveLockedAxis === "nwse") {
+        const t = Math.round((dx + dy) / 2);
+        dx = t;
+        dy = t;
+      } else {
+        const t = Math.round((dx - dy) / 2);
+        dx = t;
+        dy = -t;
+      }
+    } else {
+      if (this.moveLockedAxis !== "h" && this.moveLockedAxis !== "v") {
+        if (dx === 0 && dy === 0) return;
+        this.moveLockedAxis = Math.abs(dx) >= Math.abs(dy) ? "h" : "v";
+        this.hub.events.emit("tool:move-axis-lock", {
+          axis: this.moveLockedAxis,
+        });
+      }
+      if (this.moveLockedAxis === "h") {
+        dy = 0;
+      } else {
+        dx = 0;
+      }
+    }
     if (dx === this.moveDelta.x && dy === this.moveDelta.y) return;
     this.moveDelta = { x: dx, y: dy };
+    this.emitMoveOverlay(dx, dy);
 
     const state = this.hub.doc.getState();
     const { width, height } = state;
@@ -2757,12 +2865,192 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.emit("timeline:frame-changed", { frame });
     }
     this.isMoving = false;
+    this.moveLockedAxis = null;
+    this.moveOverlayOrigin = null;
+    this.hub.events.emit("tool:move-axis-lock", { axis: null });
+    this.hub.events.emit("tool:move-overlay", null);
     this.moveLayers = [];
     this.moveFolderTracks = [];
     this.moveFolderBeforeTl = null;
     this.moveStaticBase = null;
     this.moveFloating = null;
     this.moveMaskBefore = null;
+  }
+
+  private emitMoveOverlay(dx: number, dy: number): void {
+    if (!this.moveOverlayOrigin) {
+      this.hub.events.emit("tool:move-overlay", null);
+      return;
+    }
+    this.hub.events.emit("tool:move-overlay", {
+      ...this.moveOverlayOrigin,
+      dx,
+      dy,
+    });
+  }
+
+  private computePixelBufferBounds(
+    pixels: Uint32Array,
+    width: number,
+    height: number
+  ): Omit<MoveOverlayState, "dx" | "dy"> | null {
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        if (pixels[row + x] !== 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX) return null;
+    return {
+      originX: minX,
+      originY: minY,
+      width: maxX - minX + 1,
+      height: maxY - minY + 1,
+    };
+  }
+
+  private computeLayersBounds(
+    layers: LayerNode[],
+    docW: number,
+    docH: number
+  ): Omit<MoveOverlayState, "dx" | "dy"> | null {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const layer of layers) {
+      const px = layer.pixels;
+      for (let y = 0; y < docH; y++) {
+        const row = y * docW;
+        for (let x = 0; x < docW; x++) {
+          if (px[row + x] !== 0) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (layer.overscan) {
+        const ov = layer.overscan;
+        for (let y = 0; y < ov.height; y++) {
+          const row = y * ov.width;
+          for (let x = 0; x < ov.width; x++) {
+            if (ov.pixels[row + x] !== 0) {
+              const gx = ov.offsetX + x;
+              const gy = ov.offsetY + y;
+              if (gx < minX) minX = gx;
+              if (gx > maxX) maxX = gx;
+              if (gy < minY) minY = gy;
+              if (gy > maxY) maxY = gy;
+            }
+          }
+        }
+      }
+    }
+
+    if (!Number.isFinite(minX)) return null;
+    return {
+      originX: minX,
+      originY: minY,
+      width: maxX - minX + 1,
+      height: maxY - minY + 1,
+    };
+  }
+
+  private buildBufferGhostCanvas(
+    bounds: Omit<MoveOverlayState, "dx" | "dy" | "ghostCanvas">,
+    pixels: Uint32Array,
+    docW: number,
+    docH: number
+  ): HTMLCanvasElement | undefined {
+    const canvas = document.createElement("canvas");
+    canvas.width = bounds.width;
+    canvas.height = bounds.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    const img = ctx.createImageData(bounds.width, bounds.height);
+    const out = new Uint32Array(img.data.buffer);
+
+    for (let y = 0; y < bounds.height; y++) {
+      const sy = bounds.originY + y;
+      if (sy < 0 || sy >= docH) continue;
+      const srcRow = sy * docW;
+      const dstRow = y * bounds.width;
+      for (let x = 0; x < bounds.width; x++) {
+        const sx = bounds.originX + x;
+        if (sx < 0 || sx >= docW) continue;
+        out[dstRow + x] = pixels[srcRow + sx];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  private buildLayersGhostCanvas(
+    bounds: Omit<MoveOverlayState, "dx" | "dy" | "ghostCanvas">,
+    layers: LayerNode[],
+    docW: number,
+    docH: number,
+    offsetX: number,
+    offsetY: number
+  ): HTMLCanvasElement | undefined {
+    const canvas = document.createElement("canvas");
+    canvas.width = bounds.width;
+    canvas.height = bounds.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    const img = ctx.createImageData(bounds.width, bounds.height);
+    const out = new Uint32Array(img.data.buffer);
+
+    const stamp = (
+      src: Uint32Array,
+      srcW: number,
+      srcH: number,
+      baseX: number,
+      baseY: number
+    ) => {
+      for (let y = 0; y < srcH; y++) {
+        const dy = baseY + y + offsetY - bounds.originY;
+        if (dy < 0 || dy >= bounds.height) continue;
+        const srcRow = y * srcW;
+        const dstRow = dy * bounds.width;
+        for (let x = 0; x < srcW; x++) {
+          const dx = baseX + x + offsetX - bounds.originX;
+          if (dx < 0 || dx >= bounds.width) continue;
+          const px = src[srcRow + x];
+          if (px !== 0) {
+            out[dstRow + dx] = px;
+          }
+        }
+      }
+    };
+
+    for (const layer of layers) {
+      if (layer.overscan) {
+        stamp(
+          layer.overscan.pixels,
+          layer.overscan.width,
+          layer.overscan.height,
+          layer.overscan.offsetX,
+          layer.overscan.offsetY
+        );
+      }
+      stamp(layer.pixels, docW, docH, 0, 0);
+    }
+
+    ctx.putImageData(img, 0, 0);
+    return canvas;
   }
 
   private buildMovedFolderTimeline(

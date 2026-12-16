@@ -8,8 +8,10 @@ import {
   CURSOR_GRABBING,
   CURSOR_LAYER_PICK,
   CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
   CURSOR_NOT_ALLOWED,
   CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
   getAirbrushMask,
@@ -29,6 +31,7 @@ import {
   type GuideLine,
   type GuideLineStyle,
   type LayerNode,
+  type MoveOverlayState,
   type OnionSkinColorPreset,
   type OnionSkinRange,
   type PixelGridMode,
@@ -194,6 +197,7 @@ export class ViewportModule implements PrymaModule {
   private cursorInViewport = false;
   private mouseViewX = 0;
   private mouseViewY = 0;
+  private moveAxisLock: "h" | "v" | "nwse" | "nesw" | null = null;
 
   private needsComposite = true;
   private rafId = 0;
@@ -202,6 +206,7 @@ export class ViewportModule implements PrymaModule {
   private resizePreview: BrushResizePreview | null = null;
   private transformOverlay: TransformOverlayState | null = null;
   private cropOverlay: CropOverlayState | null = null;
+  private moveOverlay: MoveOverlayState | null = null;
   private guides: GuideLine[] = [];
   private guidePreview: GuideLine | null = null;
   private guidesVisible = true;
@@ -564,6 +569,16 @@ export class ViewportModule implements PrymaModule {
         this.lassoPolygonal = polygonal;
         this.lassoMode = mode;
         this.updateCursorStyle();
+      }),
+      this.hub.events.on("tool:move-axis-lock", ({ axis }) => {
+        if (this.moveAxisLock !== axis) {
+          this.moveAxisLock = axis;
+          this.updateCursorStyle();
+        }
+      }),
+      this.hub.events.on("tool:move-overlay", (overlay) => {
+        this.moveOverlay = overlay;
+        this.scheduleRender();
       }),
       this.hub.events.on("tool:brush-resize-preview", (preview) => {
         this.resizePreview = preview;
@@ -1094,6 +1109,14 @@ export class ViewportModule implements PrymaModule {
       this.canvas.style.cursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
       this.canvas.style.cursor = CURSOR_NOT_ALLOWED;
+    } else if (this.activeTool === "move" && this.moveAxisLock === "h") {
+      this.canvas.style.cursor = CURSOR_EW_RESIZE;
+    } else if (this.activeTool === "move" && this.moveAxisLock === "v") {
+      this.canvas.style.cursor = CURSOR_NS_RESIZE;
+    } else if (this.activeTool === "move" && this.moveAxisLock === "nwse") {
+      this.canvas.style.cursor = CURSOR_NWSE_RESIZE;
+    } else if (this.activeTool === "move" && this.moveAxisLock === "nesw") {
+      this.canvas.style.cursor = CURSOR_NESW_RESIZE;
     } else if (this.activeTool === "lasso") {
       const poly = this.lassoPolygonal !== this.isCmdDown;
       const effectiveMode = this.isShiftDown
@@ -1324,6 +1347,8 @@ export class ViewportModule implements PrymaModule {
       this.renderTransformBox(ctx, drawX, drawY, this.refTransformOverlay);
     } else if (this.cropOverlay?.active && this.cropOverlay.rect) {
       this.renderCropOverlay(ctx, drawX, drawY, this.cropOverlay.rect);
+    } else if (this.moveOverlay) {
+      this.renderMoveOverlay(ctx, drawX, drawY, this.moveOverlay);
     } else if (this.resizePreview) {
       if (this.activeTool === "airbrush") {
         this.renderAirbrushPreview(
@@ -1981,6 +2006,152 @@ export class ViewportModule implements PrymaModule {
     }
     if (this.guidePreview) {
       drawLine(this.guidePreview, true);
+    }
+
+    ctx.restore();
+  }
+
+  private renderMoveOverlay(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    overlay: MoveOverlayState
+  ): void {
+    const left = Math.round(drawX + (overlay.originX + overlay.dx) * this.zoom) + 0.5;
+    const top = Math.round(drawY + (overlay.originY + overlay.dy) * this.zoom) + 0.5;
+    const bw = Math.max(1, Math.round(overlay.width * this.zoom));
+    const bh = Math.max(1, Math.round(overlay.height * this.zoom));
+
+    const origCX = overlay.originX + overlay.width / 2;
+    const origCY = overlay.originY + overlay.height / 2;
+    const ox = Math.round(drawX + origCX * this.zoom) + 0.5;
+    const oy = Math.round(drawY + origCY * this.zoom) + 0.5;
+    const cx = Math.round(drawX + (origCX + overlay.dx) * this.zoom) + 0.5;
+    const cy = Math.round(drawY + (origCY + overlay.dy) * this.zoom) + 0.5;
+
+    ctx.save();
+
+    // 0. 20% opacity ghost of the sprite at its initial position
+    if (overlay.ghostCanvas && (overlay.dx !== 0 || overlay.dy !== 0)) {
+      ctx.save();
+      ctx.globalAlpha = 0.2;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        overlay.ghostCanvas,
+        drawX + overlay.originX * this.zoom,
+        drawY + overlay.originY * this.zoom,
+        overlay.width * this.zoom,
+        overlay.height * this.zoom
+      );
+      ctx.restore();
+    }
+
+    // 1. Thin bounding box around the moving sprite
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, bw, bh);
+    ctx.strokeStyle = "rgba(79, 143, 247, 0.9)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(left, top, bw, bh);
+
+    // 2. Current center dot (without dashed connector line)
+    if (overlay.dx !== 0 || overlay.dy !== 0) {
+      ctx.fillStyle = "#4f8ff7";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 3. Origin center crosshair
+    const arm = 5;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(ox - arm, oy);
+    ctx.lineTo(ox + arm, oy);
+    ctx.moveTo(ox, oy - arm);
+    ctx.lineTo(ox, oy + arm);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(ox - arm, oy);
+    ctx.lineTo(ox + arm, oy);
+    ctx.moveTo(ox, oy - arm);
+    ctx.lineTo(ox, oy + arm);
+    ctx.stroke();
+
+    // 4. Origin canvas position badge (to the left of the origin point)
+    ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+    const origPosX = Math.round(origCX);
+    const origPosY = Math.round(origCY);
+    const origLabel = `${origPosX}, ${origPosY}`;
+    const origTextW = ctx.measureText(origLabel).width;
+    const origPadX = 6;
+    const origPillW = origTextW + origPadX * 2;
+    const origPillH = 20;
+    const origPillX = Math.max(
+      6,
+      Math.min(this.viewWidth - origPillW - 6, ox - origPillW - 10)
+    );
+    const origPillY = Math.max(
+      6,
+      Math.min(this.viewHeight - origPillH - 6, oy - origPillH / 2)
+    );
+
+    ctx.fillStyle = "rgba(18, 20, 26, 0.84)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(origPillX, origPillY, origPillW, origPillH, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#cbd5e1";
+    ctx.textBaseline = "middle";
+    ctx.fillText(origLabel, origPillX + origPadX, origPillY + origPillH / 2 + 0.5);
+
+    // 5. Current displacement & canvas position badge
+    if (overlay.dx !== 0 || overlay.dy !== 0) {
+      const signX = overlay.dx > 0 ? "+" : "";
+      const signY = overlay.dy > 0 ? "+" : "";
+      const deltaLabel = `ΔX: ${signX}${overlay.dx}  ΔY: ${signY}${overlay.dy}`;
+      const curPosX = Math.round(origCX + overlay.dx);
+      const curPosY = Math.round(origCY + overlay.dy);
+      const posLabel = `Pos: ${curPosX}, ${curPosY}`;
+      const textW = Math.max(
+        ctx.measureText(deltaLabel).width,
+        ctx.measureText(posLabel).width
+      );
+      const padX = 7;
+      const pillW = textW + padX * 2;
+      const pillH = 34;
+      const pillX = Math.max(
+        6,
+        Math.min(this.viewWidth - pillW - 6, cx + 10)
+      );
+      const pillY = Math.max(
+        6,
+        Math.min(this.viewHeight - pillH - 6, cy + 10)
+      );
+
+      ctx.fillStyle = "rgba(18, 20, 26, 0.88)";
+      ctx.strokeStyle = "rgba(79, 143, 247, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(deltaLabel, pillX + padX, pillY + 11);
+      ctx.fillStyle = "#93c5fd";
+      ctx.fillText(posLabel, pillX + padX, pillY + 24);
     }
 
     ctx.restore();

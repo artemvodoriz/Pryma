@@ -1893,6 +1893,197 @@ body,
   background-size: 12px 12px;
 }
 
+.pryma-save-modal {
+  width: 430px;
+  max-width: calc(100vw - 32px);
+  gap: 10px;
+}
+
+.pryma-save-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pryma-save-field-label {
+  width: 46px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.pryma-save-name-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  overflow: hidden;
+}
+
+.pryma-save-name-input-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.pryma-save-name-input {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.pryma-save-ext-badge {
+  padding: 0 8px 0 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.pryma-save-folder-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-save-folder-path {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-save-folder-path.is-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.pryma-save-recent-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pryma-save-recent-wrap:empty {
+  display: none;
+}
+
+.pryma-save-recent-title {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.pryma-save-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pryma-save-recent-chip {
+  height: 22px;
+  max-width: 190px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-save-recent-chip:hover {
+  border-color: var(--accent);
+}
+
+.pryma-save-recent-chip.is-active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-save-recent-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.85;
+}
+
+.pryma-save-recent-icon svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-save-recent-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-save-overwrite-bar {
+  padding: 6px 8px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  border-radius: 4px;
+  background-color: rgba(251, 191, 36, 0.12);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-save-overwrite-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: #fde68a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-save-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pryma-btn-compact.is-primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-btn-compact.is-danger {
+  background-color: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
 .pryma-modal-bg-grid {
   flex: 1;
   min-width: 0;

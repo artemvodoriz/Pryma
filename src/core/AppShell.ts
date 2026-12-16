@@ -7,6 +7,7 @@ import {
   resolveUiColor,
   type DocumentTabInfo,
   type LayoutSlots,
+  type MenuDropdownController,
   type ToolId,
 } from "./types";
 
@@ -47,6 +48,10 @@ export class AppShell {
   private readonly statusTool: HTMLElement;
   private readonly statusHint: HTMLElement;
   private readonly rightDock: RightDockManager;
+  private activeMenuEntry: {
+    btn: HTMLButtonElement;
+    setOpen: (open: boolean) => void;
+  } | null = null;
   private readonly disposeScrollbars: () => void;
   private tabContextMenu: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
@@ -148,6 +153,8 @@ export class AppShell {
       timeline: timelineHost,
       rightPanels: this.rightPanels,
       registerRightPanel: (config) => this.rightDock.register(config),
+      registerMenuDropdown: (btn, dropdown) =>
+        this.registerMenuDropdown(btn, dropdown),
       gallery: this.galleryHost,
     };
 
@@ -199,6 +206,8 @@ export class AppShell {
         return "LMB: Primary Color  •  RMB: Secondary Color";
       case "bucket":
         return "LMB: Fill Primary  •  RMB: Fill Secondary";
+      case "move":
+        return `Hold Shift: Lock H/V  •  Hold ${cmd}+Shift: Lock 45°  •  Arrows: Nudge`;
       case "crop":
         return "Enter: Apply  •  Esc: Draw Crop Box";
       default:
@@ -213,8 +222,65 @@ export class AppShell {
     return el;
   }
 
+  private registerMenuDropdown(
+    btn: HTMLButtonElement,
+    dropdown: HTMLElement
+  ): MenuDropdownController {
+    let open = false;
+    dropdown.style.display = "none";
+
+    const setOpen = (next: boolean) => {
+      if (open === next) return;
+      if (next && this.activeMenuEntry && this.activeMenuEntry.btn !== btn) {
+        this.activeMenuEntry.setOpen(false);
+      }
+      open = next;
+      dropdown.style.display = open ? "flex" : "none";
+      btn.classList.toggle("is-active", open);
+      if (open) {
+        this.activeMenuEntry = { btn, setOpen };
+      } else if (this.activeMenuEntry?.btn === btn) {
+        this.activeMenuEntry = null;
+      }
+    };
+
+    const onBtnPointerDown = (e: PointerEvent) => e.stopPropagation();
+    const onBtnClick = (e: MouseEvent) => {
+      e.stopPropagation();
+      setOpen(!open);
+    };
+    const onBtnPointerEnter = () => {
+      if (this.activeMenuEntry && this.activeMenuEntry.btn !== btn) {
+        setOpen(true);
+      }
+    };
+    const onDropdownPointerDown = (e: PointerEvent) => e.stopPropagation();
+
+    btn.addEventListener("pointerdown", onBtnPointerDown);
+    btn.addEventListener("click", onBtnClick);
+    btn.addEventListener("pointerenter", onBtnPointerEnter);
+    dropdown.addEventListener("pointerdown", onDropdownPointerDown);
+
+    return {
+      setOpen,
+      isOpen: () => open,
+      dispose: () => {
+        setOpen(false);
+        btn.removeEventListener("pointerdown", onBtnPointerDown);
+        btn.removeEventListener("click", onBtnClick);
+        btn.removeEventListener("pointerenter", onBtnPointerEnter);
+        dropdown.removeEventListener("pointerdown", onDropdownPointerDown);
+      },
+    };
+  }
+
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.activeMenuEntry) {
+        e.preventDefault();
+        this.activeMenuEntry.setOpen(false);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === "KeyW") {
         e.preventDefault();
         const activeId = this.doc.getActiveTabId();
@@ -223,10 +289,20 @@ export class AppShell {
         }
       }
     };
+    const onMenuOutsidePointer = (e: PointerEvent) => {
+      if (!this.activeMenuEntry) return;
+      if (e.target instanceof Node && !this.menuBar.contains(e.target)) {
+        this.activeMenuEntry.setOpen(false);
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onMenuOutsidePointer);
 
     this.unsubscribers.push(
-      () => window.removeEventListener("keydown", onKeyDown),
+      () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("pointerdown", onMenuOutsidePointer);
+      },
       this.events.on("settings:color-scheme-changed", () => {
         this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
       }),

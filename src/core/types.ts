@@ -502,6 +502,12 @@ export interface RightPanelConfig {
   element: HTMLElement;
 }
 
+export interface MenuDropdownController {
+  setOpen(open: boolean): void;
+  isOpen(): boolean;
+  dispose(): void;
+}
+
 export interface LayoutSlots {
   menuBar: HTMLElement;
   topMenu: HTMLElement;
@@ -511,6 +517,10 @@ export interface LayoutSlots {
   timeline: HTMLElement;
   rightPanels: HTMLElement;
   registerRightPanel(config: RightPanelConfig): void;
+  registerMenuDropdown(
+    btn: HTMLButtonElement,
+    dropdown: HTMLElement
+  ): MenuDropdownController;
   gallery: HTMLElement;
 }
 
@@ -626,6 +636,16 @@ export interface CropOverlayState {
   cursor: string;
 }
 
+export interface MoveOverlayState {
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+  dx: number;
+  dy: number;
+  ghostCanvas?: HTMLCanvasElement;
+}
+
 export interface TransformOverlayState {
   x: number;
   y: number;
@@ -662,6 +682,8 @@ export interface CoreEventMap {
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
   "tool:lasso-state": { polygonal: boolean; mode: "replace" | "add" | "subtract" };
+  "tool:move-axis-lock": { axis: "h" | "v" | "nwse" | "nesw" | null };
+  "tool:move-overlay": MoveOverlayState | null;
   "hotkeys:changed": Record<string, never>;
   "modules:changed": Record<string, never>;
   "settings:open": { tab?: "general" | "hotkeys" | "modules" };

@@ -386,6 +386,18 @@ export class TransformModule implements PrymaModule {
           this.cancelTransform();
           return;
         }
+        if (
+          !isInputFocused(e.target) &&
+          (e.key === "ArrowLeft" ||
+            e.key === "ArrowRight" ||
+            e.key === "ArrowUp" ||
+            e.key === "ArrowDown")
+        ) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.handleArrowKey(e);
+          return;
+        }
       }
 
       if (isInputFocused(e.target)) return;
@@ -1405,6 +1417,50 @@ export class TransformModule implements PrymaModule {
     tr.height = nextH;
     tr.x = newCX - nextW / 2;
     tr.y = newCY - nextH / 2;
+  }
+
+  private handleArrowKey(e: KeyboardEvent): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const isMod = e.metaKey || e.ctrlKey;
+    const isAlt = e.altKey;
+    const step = e.shiftKey ? 10 : 1;
+
+    if (isAlt && !isMod) {
+      if (e.key === "ArrowLeft") {
+        tr.skewXDeg = Math.max(-75, Math.min(75, tr.skewXDeg - step));
+      } else if (e.key === "ArrowRight") {
+        tr.skewXDeg = Math.max(-75, Math.min(75, tr.skewXDeg + step));
+      } else if (e.key === "ArrowUp") {
+        tr.skewYDeg = Math.max(-75, Math.min(75, tr.skewYDeg - step));
+      } else if (e.key === "ArrowDown") {
+        tr.skewYDeg = Math.max(-75, Math.min(75, tr.skewYDeg + step));
+      }
+    } else if (isMod && !isAlt) {
+      if (e.key === "ArrowLeft") {
+        this.setAngleAroundAnchor(tr, this.normalizeAngle(tr.angleDeg - step));
+      } else if (e.key === "ArrowRight") {
+        this.setAngleAroundAnchor(tr, this.normalizeAngle(tr.angleDeg + step));
+      } else {
+        return;
+      }
+    } else if (!isMod && !isAlt) {
+      if (e.key === "ArrowLeft") {
+        tr.x -= step;
+      } else if (e.key === "ArrowRight") {
+        tr.x += step;
+      } else if (e.key === "ArrowUp") {
+        tr.y -= step;
+      } else if (e.key === "ArrowDown") {
+        tr.y += step;
+      }
+    } else {
+      return;
+    }
+
+    this.applyPreview();
+    this.syncInputs();
+    this.pushLocalSnapshot();
   }
 
   private openAnchorPopover(clientX: number, clientY: number): void {

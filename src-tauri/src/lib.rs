@@ -37,6 +37,11 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+fn path_exists(path: String) -> bool {
+  std::path::Path::new(&path).exists()
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
   app.exit(0);
 }
@@ -45,7 +50,13 @@ fn quit_app(app: tauri::AppHandle) {
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![write_pryma_file, read_pryma_file, read_clipboard_image, quit_app])
+    .invoke_handler(tauri::generate_handler![
+      write_pryma_file,
+      read_pryma_file,
+      read_clipboard_image,
+      path_exists,
+      quit_app
+    ])
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {

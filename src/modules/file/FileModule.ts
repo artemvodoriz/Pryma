@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   attachLabelScrub,
   formatHotkeyCombo,
   packRgba,
+  type MenuDropdownController,
   type PrymaHub,
   type PrymaModule,
 } from "../../core";
@@ -12,6 +13,11 @@ import {
   deserializePrymaDocument,
   serializePrymaDocument,
 } from "./prymaFormat";
+import {
+  getParentDir,
+  openSaveFileModal,
+  recordRecentSaveDir,
+} from "./SaveFileModal";
 
 const LINK_ON_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
@@ -34,7 +40,7 @@ export class FileModule implements PrymaModule {
   private fileBtn: HTMLButtonElement | null = null;
   private saveMenuItem: HTMLButtonElement | null = null;
   private saveAsMenuItem: HTMLButtonElement | null = null;
-  private dropdownOpen = false;
+  private menuCtrl: MenuDropdownController | null = null;
   private modalOverlay: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -61,16 +67,10 @@ export class FileModule implements PrymaModule {
     this.fileBtn.type = "button";
     this.fileBtn.className = "pryma-menubar-btn";
     this.fileBtn.textContent = "File";
-    this.fileBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-    this.fileBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.setDropdownOpen(!this.dropdownOpen);
-    });
 
     this.dropdownEl = document.createElement("div");
     this.dropdownEl.className = "pryma-menubar-dropdown";
-    this.dropdownEl.style.display = "none";
-    this.dropdownEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.menuCtrl = this.hub.ui.registerMenuDropdown(this.fileBtn, this.dropdownEl);
 
     const newItem = this.createDropdownItem(
       "New Canvas...",
@@ -139,11 +139,7 @@ export class FileModule implements PrymaModule {
   }
 
   private setDropdownOpen(open: boolean): void {
-    this.dropdownOpen = open;
-    if (this.dropdownEl) {
-      this.dropdownEl.style.display = open ? "flex" : "none";
-    }
-    this.fileBtn?.classList.toggle("is-active", open);
+    this.menuCtrl?.setOpen(open);
   }
 
   private syncMenuState(): void {
@@ -154,11 +150,6 @@ export class FileModule implements PrymaModule {
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && this.dropdownOpen) {
-        this.setDropdownOpen(false);
-        return;
-      }
-
       if (this.hub.hotkeys.matches(e, "file.new")) {
         if (e.shiftKey || !this.hub.doc.hasActiveDocument()) {
           e.preventDefault();
@@ -176,15 +167,7 @@ export class FileModule implements PrymaModule {
       }
     };
 
-    const onOutsidePointer = (e: PointerEvent) => {
-      if (!this.dropdownOpen || !this.menuWrap) return;
-      if (e.target instanceof Node && !this.menuWrap.contains(e.target)) {
-        this.setDropdownOpen(false);
-      }
-    };
-
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onOutsidePointer);
 
     if (this.isTauriRuntime()) {
       void listen<string>("menu-action", (event) => {
@@ -206,7 +189,7 @@ export class FileModule implements PrymaModule {
     this.unsubscribers.push(
       () => {
         window.removeEventListener("keydown", onKeyDown);
-        window.removeEventListener("pointerdown", onOutsidePointer);
+        this.menuCtrl?.dispose();
       },
       this.hub.events.on("tabs:changed", () => this.syncMenuState()),
       this.hub.events.on("file:new-request", () => this.openNewDialog()),
@@ -467,12 +450,13 @@ export class FileModule implements PrymaModule {
     const state = this.hub.doc.getState();
 
     if (this.isTauriRuntime()) {
-      let targetPath = forceSaveAs ? null : this.hub.doc.getActiveFilePath();
+      const existingPath = this.hub.doc.getActiveFilePath();
+      let targetPath = forceSaveAs ? null : existingPath;
       if (!targetPath) {
-        const selected = await saveDialog({
-          title: "Save Pryma Project",
-          defaultPath: `${state.name}.pryma`,
-          filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
+        const selected = await openSaveFileModal({
+          title: forceSaveAs ? "Save As" : "Save Pryma Project",
+          defaultName: state.name,
+          initialDir: existingPath ? getParentDir(existingPath) : null,
         });
         if (!selected) return;
         targetPath = selected;
@@ -490,6 +474,7 @@ export class FileModule implements PrymaModule {
         path: targetPath,
         data: Array.from(bytes),
       });
+      recordRecentSaveDir(targetPath);
       this.hub.doc.markActiveSaved();
       this.hub.events.emit("file:saved", {
         documentId: state.id,

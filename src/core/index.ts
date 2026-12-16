@@ -123,6 +123,8 @@ export {
   type LayerOverscan,
   type LayoutSlots,
   type MaskMode,
+  type MenuDropdownController,
+  type MoveOverlayState,
   type OnionSkinColorPreset,
   type OnionSkinPrefs,
   type OnionSkinRange,
