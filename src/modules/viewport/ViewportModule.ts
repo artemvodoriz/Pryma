@@ -1,5 +1,7 @@
 import {
-  buildSvgCursor,
+  blendPackedPixel,
+  buildIconCursor,
+  buildToolCursorFromIcon,
   buildUnifiedLayerBuffer,
   compositeNodeTree,
   CURSOR_CROSSHAIR,
@@ -20,6 +22,9 @@ import {
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   resolveUiColor,
+  sampleRawLayerPixel,
+  sampleReferenceColorAt,
+  setIcon,
   unpackRgba,
   type AirbrushParams,
   type BrushResizePreview,
@@ -27,9 +32,11 @@ import {
   type CropOverlayState,
   type DocumentNode,
   type DocumentState,
+  type EyedropperSampleMode,
   type FolderNode,
   type GuideLine,
   type GuideLineStyle,
+  type IconSet,
   type LayerNode,
   type MoveOverlayState,
   type OnionSkinColorPreset,
@@ -57,65 +64,34 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
 const AUTO_GRID_THRESHOLD = 8;
 
-function buildToolCursor(paths: string, badge?: "add" | "subtract"): string {
-  const crosshair = '<path d="M1 20h6M4 17v6"/>';
-  const badgePath =
-    badge === "add"
-      ? '<path d="M16 19h6M19 16v6"/>'
-      : badge === "subtract"
-        ? '<path d="M16 19h6"/>'
-        : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}${badgePath}</g><g transform="translate(4, 0) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g></svg>`;
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 20, crosshair`;
+let LASSO_CURSORS: Record<string, string> = {};
+let BUCKET_ROLLER_CURSOR = "";
+let TOOL_CURSORS: Partial<Record<ToolId, string>> = {};
+
+function rebuildToolCursors(iconSet?: IconSet): void {
+  LASSO_CURSORS = {
+    "free-replace": buildToolCursorFromIcon("lasso", undefined, iconSet),
+    "free-add": buildToolCursorFromIcon("lasso", "add", iconSet),
+    "free-subtract": buildToolCursorFromIcon("lasso", "subtract", iconSet),
+    "poly-replace": buildToolCursorFromIcon("lassoPoly", undefined, iconSet),
+    "poly-add": buildToolCursorFromIcon("lassoPoly", "add", iconSet),
+    "poly-subtract": buildToolCursorFromIcon("lassoPoly", "subtract", iconSet),
+  };
+  BUCKET_ROLLER_CURSOR = buildToolCursorFromIcon("bucketRoller", undefined, iconSet);
+  TOOL_CURSORS = {
+    pencil: buildToolCursorFromIcon("pencil", undefined, iconSet),
+    eraser: buildToolCursorFromIcon("eraser", undefined, iconSet),
+    airbrush: buildToolCursorFromIcon("airbrush", undefined, iconSet),
+    bucket: buildToolCursorFromIcon("bucket", undefined, iconSet),
+    eyedropper: buildToolCursorFromIcon("eyedropper", undefined, iconSet),
+    move: buildToolCursorFromIcon("move", undefined, iconSet),
+    marquee: buildToolCursorFromIcon("marquee", undefined, iconSet),
+    lasso: buildToolCursorFromIcon("lasso", undefined, iconSet),
+    zoom: buildIconCursor("zoom", 10, 10, "zoom-in", true, iconSet),
+  };
 }
 
-const FREE_LASSO_PATHS =
-  '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
-const POLY_LASSO_PATHS =
-  '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>';
-
-const LASSO_CURSORS: Record<string, string> = {
-  "free-replace": buildToolCursor(FREE_LASSO_PATHS),
-  "free-add": buildToolCursor(FREE_LASSO_PATHS, "add"),
-  "free-subtract": buildToolCursor(FREE_LASSO_PATHS, "subtract"),
-  "poly-replace": buildToolCursor(POLY_LASSO_PATHS),
-  "poly-add": buildToolCursor(POLY_LASSO_PATHS, "add"),
-  "poly-subtract": buildToolCursor(POLY_LASSO_PATHS, "subtract"),
-};
-
-const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
-  pencil: buildToolCursor(
-    '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/>'
-  ),
-  eraser: buildToolCursor(
-    '<path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3"/><path d="M18 13.3l-6.3 -6.3"/>'
-  ),
-  airbrush: buildToolCursor(
-    '<g transform="translate(24, 0) scale(-1, 1)"><path d="M4 10h8v10a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-10z"/><path d="M6 10v-2a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v2"/><path d="M15 7h.01"/><path d="M18 9h.01"/><path d="M18 5h.01"/><path d="M21 11h.01"/><path d="M21 7h.01"/><path d="M21 3h.01"/></g>'
-  ),
-  bucket: buildToolCursor(
-    '<path d="M5 16l1.465 1.638a2 2 0 1 1 -3.015 .099l1.55 -1.737"/><path d="M13.737 9.737c2.299 -2.3 3.23 -5.095 2.081 -6.245c-1.15 -1.15 -3.945 -.217 -6.244 2.082c-2.3 2.299 -3.231 5.095 -2.082 6.244c1.15 1.15 3.946 .218 6.245 -2.081"/><path d="M7.492 11.818c.362 .362 .768 .676 1.208 .934l6.895 4.047c1.078 .557 2.255 -.075 3.692 -1.512c1.437 -1.437 2.07 -2.614 1.512 -3.692c-.372 -.718 -1.72 -3.017 -4.047 -6.895a6.015 6.015 0 0 0 -.934 -1.208"/>'
-  ),
-  eyedropper: buildToolCursor(
-    '<path d="M11 7l6 6"/><path d="M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4"/>'
-  ),
-  move: buildToolCursor(
-    '<path d="M18 9l3 3l-3 3"/><path d="M15 12h6"/><path d="M6 9l-3 3l3 3"/><path d="M3 12h6"/><path d="M9 18l3 3l3 -3"/><path d="M12 15v6"/><path d="M15 6l-3 -3l-3 3"/><path d="M12 3v6"/>'
-  ),
-  marquee: buildToolCursor(
-    '<path d="M4 6a2 2 0 0 1 2 -2m3 0h1.5m3 0h1.5m3 0a2 2 0 0 1 2 2m0 3v1.5m0 3v1.5m0 3a2 2 0 0 1 -2 2m-3 0h-1.5m-3 0h-1.5m-3 0a2 2 0 0 1 -2 -2m0 -3v-1.5m0 -3v-1.5m0 -3"/>'
-  ),
-  lasso: buildToolCursor(
-    '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>'
-  ),
-  zoom: buildSvgCursor(
-    '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>',
-    10,
-    10,
-    "zoom-in",
-    true
-  ),
-};
+rebuildToolCursors();
 
 /**
  * Viewport module: composites the document tree, renders pixelated canvas,
@@ -165,6 +141,7 @@ export class ViewportModule implements PrymaModule {
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private brushShape: BrushShape = "circle";
+  private brushOpacity = 100;
   private airbrushParams: AirbrushParams = {
     shape: "circle",
     softness: 80,
@@ -184,6 +161,7 @@ export class ViewportModule implements PrymaModule {
   private isCtrlDown = false;
   private lassoPolygonal = false;
   private lassoMode: "replace" | "add" | "subtract" = "replace";
+  private bucketContiguous = true;
   private spacePressTime = 0;
   private spaceUsedPan = false;
   private panStartX = 0;
@@ -197,9 +175,18 @@ export class ViewportModule implements PrymaModule {
   private cursorInViewport = false;
   private mouseViewX = 0;
   private mouseViewY = 0;
+  private eyedropperSide: "left" | "right" = "left";
+  private eyedropperMode: EyedropperSampleMode = "composite";
+  private isTemporaryTool = false;
   private moveAxisLock: "h" | "v" | "nwse" | "nesw" | null = null;
 
   private needsComposite = true;
+  private readonly eraseBgCanvas = document.createElement("canvas");
+  private readonly eraseBgCtx = this.eraseBgCanvas.getContext("2d")!;
+  private eraseBgImageData: ImageData | null = null;
+  private eraseBgBuffer: Uint32Array | null = null;
+  private needsEraseBgComposite = true;
+  private eraseBgCacheKey = "";
   private rafId = 0;
   private selectionPreview: SelectionPreview = null;
   private pixelPreview: ToolPixelPreview | null = null;
@@ -229,6 +216,7 @@ export class ViewportModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
+    this.eyedropperSide = hub.handedness === "left" ? "right" : "left";
 
     this.canvas = document.createElement("canvas");
     this.canvas.className = "pryma-viewport-canvas";
@@ -262,9 +250,9 @@ export class ViewportModule implements PrymaModule {
     this.saveIndicatorEl = document.createElement("div");
     this.saveIndicatorEl.className = "pryma-save-indicator";
     this.saveIndicatorEl.setAttribute("aria-hidden", "true");
-    this.saveIndicatorEl.innerHTML =
-      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h10l4 4v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2"/><path d="M12 14m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M14 4l0 4l-6 0l0 -4"/></svg>';
+    setIcon(this.saveIndicatorEl, "save", { size: 16 });
     hub.ui.viewport.appendChild(this.saveIndicatorEl);
+    rebuildToolCursors(hub.iconSet);
     this.mountControls(hub);
     this.allocateOffscreenBuffers();
 
@@ -372,6 +360,8 @@ export class ViewportModule implements PrymaModule {
     this.imageData = this.offscreenCtx.createImageData(width, height);
     this.compositeBuffer = new Uint32Array(this.imageData.data.buffer);
     this.needsComposite = true;
+    this.needsEraseBgComposite = true;
+    this.eraseBgCacheKey = "";
   }
 
   private handleResize(): void {
@@ -481,6 +471,7 @@ export class ViewportModule implements PrymaModule {
     const onDocumentDirty = () => {
       this.needsComposite = true;
       this.needsOnionComposite = true;
+      this.needsEraseBgComposite = true;
       this.scheduleRender();
     };
 
@@ -507,7 +498,7 @@ export class ViewportModule implements PrymaModule {
         this.isTimelinePlaying = playing;
         this.scheduleRender();
       }),
-      this.hub.events.on("file:saved", () => {
+      this.hub.events.on("file:saving", () => {
         this.triggerSaveIndicator();
       }),
       this.hub.events.on("viewport:sync-camera", () => {
@@ -520,6 +511,7 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
+        this.isTemporaryTool = temporary;
         if (!temporary) {
           const isZoom = toolId === "zoom";
           this.zoomGroup.style.display = isZoom ? "flex" : "none";
@@ -549,6 +541,14 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.scheduleRender();
       }),
+      this.hub.events.on("settings:handedness-changed", ({ handedness }) => {
+        this.eyedropperSide = handedness === "left" ? "right" : "left";
+        this.scheduleRender();
+      }),
+      this.hub.events.on("settings:icon-set-changed", ({ iconSet }) => {
+        rebuildToolCursors(iconSet);
+        this.updateCursorStyle();
+      }),
       this.hub.events.on("viewport:grid-mode", ({ mode }) => {
         this.gridMode = mode;
         this.scheduleRender();
@@ -561,6 +561,10 @@ export class ViewportModule implements PrymaModule {
         this.brushShape = shape;
         this.scheduleRender();
       }),
+      this.hub.events.on("tool:brush-opacity", ({ opacity }) => {
+        this.brushOpacity = Math.max(1, Math.min(100, opacity));
+        this.scheduleRender();
+      }),
       this.hub.events.on("tool:airbrush-params", (params) => {
         this.airbrushParams = params;
         this.scheduleRender();
@@ -569,6 +573,16 @@ export class ViewportModule implements PrymaModule {
         this.lassoPolygonal = polygonal;
         this.lassoMode = mode;
         this.updateCursorStyle();
+      }),
+      this.hub.events.on("tool:bucket-contiguous", ({ contiguous }) => {
+        this.bucketContiguous = contiguous;
+        this.updateCursorStyle();
+      }),
+      this.hub.events.on("tool:eyedropper-mode", ({ mode }) => {
+        this.eyedropperMode = mode;
+        if (this.activeTool === "eyedropper") {
+          this.scheduleRender();
+        }
       }),
       this.hub.events.on("tool:move-axis-lock", ({ axis }) => {
         if (this.moveAxisLock !== axis) {
@@ -661,6 +675,7 @@ export class ViewportModule implements PrymaModule {
         return;
       }
 
+      this.updateEyedropperSideFromEvent(e);
       this.canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -682,6 +697,7 @@ export class ViewportModule implements PrymaModule {
         return;
       }
 
+      this.updateEyedropperSideFromEvent(e);
       this.canvas.setPointerCapture(e.pointerId);
       const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
       this.hub.events.emit("viewport:pointerdown", {
@@ -707,11 +723,13 @@ export class ViewportModule implements PrymaModule {
       }
 
       this.updateCursorCoords(e.clientX, e.clientY);
+      this.updateEyedropperSideFromEvent(e);
+      this.isShiftDown = e.shiftKey;
       this.updateGuideHoverCursor(e.clientX, e.clientY);
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouseViewX = e.clientX - rect.left;
+      this.mouseViewY = e.clientY - rect.top;
       if (this.activeTool === "eyedropper") {
-        const rect = this.canvas.getBoundingClientRect();
-        this.mouseViewX = e.clientX - rect.left;
-        this.mouseViewY = e.clientY - rect.top;
         this.scheduleRender();
       }
       const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
@@ -874,8 +892,15 @@ export class ViewportModule implements PrymaModule {
           changed = true;
         }
       }
+      if (this.isShiftDown !== e.shiftKey) {
+        this.isShiftDown = e.shiftKey;
+        changed = true;
+      }
       if (changed) {
         this.updateCursorStyle();
+        if (this.activeTool === "eyedropper") {
+          this.scheduleRender();
+        }
       }
     };
 
@@ -906,8 +931,15 @@ export class ViewportModule implements PrymaModule {
           changed = true;
         }
       }
+      if (this.isShiftDown !== e.shiftKey) {
+        this.isShiftDown = e.shiftKey;
+        changed = true;
+      }
       if (changed) {
         this.updateCursorStyle();
+        if (this.activeTool === "eyedropper") {
+          this.scheduleRender();
+        }
       }
     };
 
@@ -1126,6 +1158,11 @@ export class ViewportModule implements PrymaModule {
           : this.lassoMode;
       const key = `${poly ? "poly" : "free"}-${effectiveMode}`;
       this.canvas.style.cursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
+    } else if (this.activeTool === "bucket") {
+      const contiguous = this.bucketContiguous !== this.isCmdDown;
+      this.canvas.style.cursor = contiguous
+        ? TOOL_CURSORS.bucket!
+        : BUCKET_ROLLER_CURSOR;
     } else {
       this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? CURSOR_CROSSHAIR;
     }
@@ -1332,7 +1369,14 @@ export class ViewportModule implements PrymaModule {
       this.renderMarchingAnts(ctx, drawX, drawY, docW, docH, state.selectionMask, state.selectionBounds);
     }
     if (this.selectionPreview) {
-      this.renderSelectionPreview(ctx, drawX, drawY, this.selectionPreview);
+      this.renderSelectionPreview(
+        ctx,
+        drawX,
+        drawY,
+        docW,
+        docH,
+        this.selectionPreview
+      );
     }
 
     // 6.5. Guide lines
@@ -1379,8 +1423,7 @@ export class ViewportModule implements PrymaModule {
       !this.isPanning &&
       !this.isSpaceDown &&
       this.activeTool === "eyedropper" &&
-      this.cursorInViewport &&
-      this.cursorInside
+      this.cursorInViewport
     ) {
       this.renderEyedropperLoupe(ctx, docW, docH, state.primaryColor);
     } else if (
@@ -1562,11 +1605,14 @@ export class ViewportModule implements PrymaModule {
     ctx: CanvasRenderingContext2D,
     drawX: number,
     drawY: number,
+    _docW: number,
+    _docH: number,
     preview: NonNullable<SelectionPreview>
   ): void {
     ctx.save();
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -this.antOffset;
     ctx.strokeStyle = "#ffffff";
 
     if (preview.kind === "rect") {
@@ -1577,14 +1623,44 @@ export class ViewportModule implements PrymaModule {
       const sh = Math.round(h * this.zoom);
       ctx.strokeRect(sx, sy, sw, sh);
     } else if (preview.points.length > 1) {
+      const z = this.zoom;
       ctx.beginPath();
-      const first = preview.points[0];
-      ctx.moveTo(drawX + (first.x + 0.5) * this.zoom, drawY + (first.y + 0.5) * this.zoom);
+      let curX = Math.round(preview.points[0].x);
+      let curY = Math.round(preview.points[0].y);
+      ctx.moveTo(
+        Math.round(drawX + curX * z) + 0.5,
+        Math.round(drawY + curY * z) + 0.5
+      );
+
       for (let i = 1; i < preview.points.length; i++) {
-        const pt = preview.points[i];
-        ctx.lineTo(drawX + (pt.x + 0.5) * this.zoom, drawY + (pt.y + 0.5) * this.zoom);
+        const tx = Math.round(preview.points[i].x);
+        const ty = Math.round(preview.points[i].y);
+        let dx = Math.abs(tx - curX);
+        let dy = Math.abs(ty - curY);
+        const sx = curX < tx ? 1 : -1;
+        const sy = curY < ty ? 1 : -1;
+        let err = dx - dy;
+
+        while (curX !== tx || curY !== ty) {
+          const e2 = 2 * err;
+          if (e2 > -dy) {
+            err -= dy;
+            curX += sx;
+            ctx.lineTo(
+              Math.round(drawX + curX * z) + 0.5,
+              Math.round(drawY + curY * z) + 0.5
+            );
+          }
+          if (e2 < dx) {
+            err += dx;
+            curY += sy;
+            ctx.lineTo(
+              Math.round(drawX + curX * z) + 0.5,
+              Math.round(drawY + curY * z) + 0.5
+            );
+          }
+        }
       }
-      ctx.closePath();
       ctx.stroke();
     }
 
@@ -1645,14 +1721,11 @@ export class ViewportModule implements PrymaModule {
 
       if (mode === "color" && fillColor !== undefined) {
         const [r, g, b, a] = unpackRgba(fillColor);
-        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+        const effAlpha = (a / 255) * (this.brushOpacity / 100);
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${effAlpha})`;
         ctx.fill();
-      } else if (this.checkerPattern) {
-        ctx.save();
-        ctx.translate(drawX, drawY);
-        ctx.fillStyle = this.checkerPattern;
-        ctx.fill();
-        ctx.restore();
+      } else {
+        this.fillErasePreview(ctx, drawX, drawY);
       }
     }
 
@@ -1754,8 +1827,8 @@ export class ViewportModule implements PrymaModule {
 
     const { shape, softness, angle, opacity } = this.airbrushParams;
     const mask = getAirbrushMask(s, shape, softness, angle);
-    const [r, g, b] = unpackRgba(primaryColor);
-    const opacityScale = opacity / 100;
+    const [r, g, b, pa] = unpackRgba(primaryColor);
+    const opacityScale = (opacity / 100) * (pa / 255);
 
     if (this.airbrushPreviewCanvas.width !== s || this.airbrushPreviewCanvas.height !== s) {
       this.airbrushPreviewCanvas.width = s;
@@ -1870,12 +1943,122 @@ export class ViewportModule implements PrymaModule {
       const [r, g, b, a] = unpackRgba(preview.color);
       ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a / 255})`;
       ctx.fill();
-    } else if (this.checkerPattern) {
+    } else {
+      this.fillErasePreview(ctx, drawX, drawY);
+    }
+
+    ctx.restore();
+  }
+
+  private getEraseTargetLayerIds(state: DocumentState): string[] {
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+    const selectedLayers: LayerNode[] = [];
+    let hasSelectedFolder = false;
+    for (const id of selectedIds) {
+      const node = this.hub.doc.findNode(id);
+      if (!node) continue;
+      if (node.kind === "folder") {
+        hasSelectedFolder = true;
+      } else {
+        selectedLayers.push(node);
+      }
+    }
+
+    if (hasSelectedFolder && selectedLayers.length === 0) return [];
+    if (selectedLayers.length > 1) {
+      return selectedLayers
+        .filter((l) => this.hub.doc.isLayerDrawableAtFrame(l, overrides))
+        .map((l) => l.id);
+    }
+    if (selectedLayers.length === 1) {
+      if (this.hub.doc.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
+        return [selectedLayers[0].id];
+      }
+    }
+    const active = this.hub.doc.getActiveNode();
+    if (
+      active &&
+      active.kind === "layer" &&
+      this.hub.doc.isLayerDrawableAtFrame(active, overrides)
+    ) {
+      return [active.id];
+    }
+    return [];
+  }
+
+  private getEraseBgCanvas(state: DocumentState): HTMLCanvasElement {
+    const targetIds = this.getEraseTargetLayerIds(state);
+    const key = `${state.width}x${state.height}:${targetIds.join(",")}`;
+    if (this.needsEraseBgComposite || this.eraseBgCacheKey !== key) {
+      if (
+        this.eraseBgCanvas.width !== state.width ||
+        this.eraseBgCanvas.height !== state.height ||
+        !this.eraseBgImageData ||
+        !this.eraseBgBuffer
+      ) {
+        this.eraseBgCanvas.width = state.width;
+        this.eraseBgCanvas.height = state.height;
+        this.eraseBgImageData = this.eraseBgCtx.createImageData(
+          state.width,
+          state.height
+        );
+        this.eraseBgBuffer = new Uint32Array(this.eraseBgImageData.data.buffer);
+      }
+
+      const overrides = evaluateTimelineOverrides(state.timeline);
+      for (const id of targetIds) {
+        const prev = overrides.get(id);
+        overrides.set(id, {
+          dx: prev?.dx ?? 0,
+          dy: prev?.dy ?? 0,
+          opacityOverride: prev?.opacityOverride,
+          hiddenByTimeline: true,
+        });
+      }
+
+      this.eraseBgBuffer.fill(0);
+      compositeNodeTree(
+        state.nodes,
+        this.eraseBgBuffer,
+        state.width,
+        state.height,
+        1,
+        overrides
+      );
+      this.eraseBgCtx.putImageData(this.eraseBgImageData, 0, 0);
+      this.needsEraseBgComposite = false;
+      this.eraseBgCacheKey = key;
+    }
+    return this.eraseBgCanvas;
+  }
+
+  private fillErasePreview(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number
+  ): void {
+    const state = this.hub.doc.getState();
+    ctx.save();
+    ctx.clip();
+
+    if (this.checkerPattern) {
+      ctx.save();
       ctx.translate(drawX, drawY);
       ctx.fillStyle = this.checkerPattern;
       ctx.fill();
+      ctx.restore();
     }
 
+    const bgCanvas = this.getEraseBgCanvas(state);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      bgCanvas,
+      drawX,
+      drawY,
+      state.width * this.zoom,
+      state.height * this.zoom
+    );
     ctx.restore();
   }
 
@@ -2838,28 +3021,104 @@ export class ViewportModule implements PrymaModule {
     ctx.restore();
   }
 
+  private updateEyedropperSideFromEvent(e: PointerEvent): void {
+    // Positive tiltX = pen top tilts right (right-handed) -> show loupe on the left.
+    // Negative tiltX = pen top tilts left (left-handed) -> show loupe on the right.
+    let tiltX = e.tiltX;
+    if (
+      tiltX === 0 &&
+      "altitudeAngle" in e &&
+      "azimuthAngle" in e &&
+      typeof (e as PointerEvent & { altitudeAngle?: number }).altitudeAngle ===
+        "number" &&
+      typeof (e as PointerEvent & { azimuthAngle?: number }).azimuthAngle ===
+        "number"
+    ) {
+      const alt = (e as PointerEvent & { altitudeAngle: number }).altitudeAngle;
+      const azm = (e as PointerEvent & { azimuthAngle: number }).azimuthAngle;
+      if (alt < Math.PI / 2 - 0.08) {
+        tiltX = Math.cos(azm) * ((Math.PI / 2 - alt) * (180 / Math.PI));
+      }
+    }
+
+    if (tiltX <= -5) {
+      this.eyedropperSide = "right";
+    } else if (tiltX >= 5) {
+      this.eyedropperSide = "left";
+    }
+  }
+
   private renderEyedropperLoupe(
     ctx: CanvasRenderingContext2D,
     docW: number,
     docH: number,
     primaryColor: number
   ): void {
+    const useRaw = this.isTemporaryTool
+      ? this.isShiftDown
+      : this.eyedropperMode === "raw" || this.isShiftDown;
+    const state = this.hub.doc.getState();
+    const activeNode = useRaw ? this.hub.doc.getActiveNode() : null;
+    const hasRefs =
+      state.references.length > 0 && this.hub.registry.isLoaded("mod-refboard");
+    const onRefReady = () => this.scheduleRender();
+
+    const sampleAt = (px: number, py: number): number => {
+      const inCanvas = px >= 0 && py >= 0 && px < docW && py < docH;
+      const canvasPx = inCanvas ? (this.compositeBuffer[py * docW + px] ?? 0) : 0;
+
+      if (useRaw) {
+        const rawPx = inCanvas
+          ? sampleRawLayerPixel(state.nodes, activeNode, docW, docH, px, py)
+          : 0;
+        if (((rawPx >>> 24) & 0xff) > 0) return rawPx;
+        return hasRefs
+          ? sampleReferenceColorAt(state.references, px + 0.5, py + 0.5, onRefReady)
+          : 0;
+      }
+
+      if (hasRefs) {
+        const refPx = sampleReferenceColorAt(
+          state.references,
+          px + 0.5,
+          py + 0.5,
+          onRefReady
+        );
+        const refAlpha = (refPx >>> 24) & 0xff;
+        if (refAlpha === 255) return refPx;
+        if (refAlpha > 0) {
+          return ((canvasPx >>> 24) & 0xff) > 0
+            ? blendPackedPixel(canvasPx, refPx, "normal")
+            : refPx;
+        }
+      }
+      return canvasPx;
+    };
+
     const outerR = 38;
     const innerR = 25;
-    const pillW = 64;
+    const pillW = useRaw ? 84 : 64;
     const pillH = 20;
     const pillGap = 8;
-    const cx = Math.max(
-      outerR + 8,
-      Math.min(this.viewWidth - outerR - pillW - pillGap - 8, Math.round(this.mouseViewX + 46))
-    );
+    const isLeft = this.eyedropperSide === "left";
+    const cx = isLeft
+      ? Math.max(
+          outerR + pillW + pillGap + 8,
+          Math.min(this.viewWidth - outerR - 8, Math.round(this.mouseViewX - 46))
+        )
+      : Math.max(
+          outerR + 8,
+          Math.min(
+            this.viewWidth - outerR - pillW - pillGap - 8,
+            Math.round(this.mouseViewX + 46)
+          )
+        );
     const cy = Math.max(
       outerR + 8,
       Math.min(this.viewHeight - outerR - 8, Math.round(this.mouseViewY - 42))
     );
 
-    const sampleIdx = this.cursorPy * docW + this.cursorPx;
-    const sampledColor = this.compositeBuffer[sampleIdx] ?? 0;
+    const sampledColor = sampleAt(this.cursorPx, this.cursorPy);
     const [pr, pg, pb, pa] = unpackRgba(primaryColor);
     const [sr, sg, sb, sa] = unpackRgba(sampledColor);
 
@@ -2909,8 +3168,7 @@ export class ViewportModule implements PrymaModule {
       for (let dx = -sampleRadius; dx <= sampleRadius; dx++) {
         const px = this.cursorPx + dx;
         const py = this.cursorPy + dy;
-        if (px < 0 || py < 0 || px >= docW || py >= docH) continue;
-        const col = this.compositeBuffer[py * docW + px] ?? 0;
+        const col = sampleAt(px, py);
         const [cr, cg, cb, ca] = unpackRgba(col);
         if (ca === 0) continue;
         ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${ca / 255})`;
@@ -2942,28 +3200,32 @@ export class ViewportModule implements PrymaModule {
     ctx.lineTo(cx + outerR, cy);
     ctx.stroke();
 
-    // Two color hex readout pills to the right of the ring
+    // Two color hex readout pills next to the ring (left or right depending on pen tilt)
     const currentHex = packedToHex(primaryColor).toUpperCase();
-    const sampleHex = sa === 0 ? "EMPTY" : packedToHex(sampledColor).toUpperCase();
-    const pillX = cx + outerR + pillGap;
-    const drawCodePill = (py: number, hex: string) => {
+    const rawSampleText =
+      sa === 0 ? "EMPTY" : packedToHex(sampledColor).toUpperCase();
+    const sampleHex = useRaw ? `RAW ${rawSampleText}` : rawSampleText;
+    const pillX = isLeft ? cx - outerR - pillGap - pillW : cx + outerR + pillGap;
+    const drawCodePill = (py: number, hex: string, highlightRaw = false) => {
       ctx.fillStyle = "rgba(28, 28, 34, 0.92)";
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.strokeStyle = highlightRaw
+        ? "rgba(244, 114, 182, 0.75)"
+        : "rgba(255, 255, 255, 0.16)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(pillX, py, pillW, pillH, 4);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = "#f4f4f5";
+      ctx.fillStyle = highlightRaw ? "#fbcfe8" : "#f4f4f5";
       ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(hex, pillX + pillW / 2, py + pillH / 2 + 0.5);
     };
 
-    drawCodePill(cy - pillH - 2, currentHex);
-    drawCodePill(cy + 2, sampleHex);
+    drawCodePill(cy - pillH - 2, currentHex, false);
+    drawCodePill(cy + 2, sampleHex, useRaw);
 
     ctx.restore();
   }

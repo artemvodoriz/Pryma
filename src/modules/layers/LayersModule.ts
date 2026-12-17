@@ -6,14 +6,19 @@ import {
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
   extractWindowFromUnified,
+  getIconSvg,
   getUiColors,
+  isDefaultHsb,
+  isDefaultLevels,
   isInputFocused,
   MASK_MODE_LABELS,
   resolveUiColor,
+  setIcon,
   type BlendMode,
   type Command,
   type DocumentNode,
   type FolderNode,
+  type IconId,
   type LayerNode,
   type MaskMode,
   type PrymaHub,
@@ -33,6 +38,8 @@ import {
   createUpdateNodePropCommand,
   type GroupEntrySource,
 } from "./layerCommands";
+import { openHsbModal } from "./HsbModal";
+import { openLevelsModal } from "./LevelsModal";
 
 type DropPosition = "above" | "below" | "inside";
 
@@ -73,39 +80,6 @@ type LayerClipboardItem =
       height: number;
     };
 
-const EYE_OPEN_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>';
-
-const EYE_CLOSED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4"/><path d="M3 15l2.5 -3.8"/><path d="M21 14.976l-2.492 -3.776"/><path d="M9 17l.5 -4"/><path d="M15 17l-.5 -4"/></svg>';
-
-const EYE_DOTTED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
-
-const EYE_EDIT_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M11.192 17.966c-3.242 -.28 -5.972 -2.269 -8.192 -5.966c2.4 -4 5.4 -6 9 -6c3.326 0 6.14 1.707 8.442 5.122"/><path d="M18.42 15.61a2.1 2.1 0 0 1 2.97 2.97l-3.39 3.42h-3v-3l3.42 -3.39"/></svg>';
-
-const FOLDER_CLOSED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>';
-
-const FOLDER_OPEN_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/><path d="M9.5 12l2.5 2.5l2.5 -2.5"/></svg>';
-
-const LOCK_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"/><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/><path d="M8 11v-4a4 4 0 1 1 8 0v4"/></svg>';
-
-const ALPHA_LOCK_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h4v4h-4z" fill="currentColor" stroke="none"/><path d="M12 4h4v4h-4z" fill="currentColor" stroke="none"/><path d="M8 8h4v4h-4z" fill="currentColor" stroke="none"/><path d="M16 8h4v4h-4z" fill="currentColor" stroke="none"/><path d="M4 12h4v4h-4z" fill="currentColor" stroke="none"/><path d="M12 12h4v4h-4z" fill="currentColor" stroke="none"/><path d="M8 16h4v4h-4z" fill="currentColor" stroke="none"/><path d="M16 16h4v4h-4z" fill="currentColor" stroke="none"/></svg>';
-
-const MASK_DOWN_ARROW_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6h6a3 3 0 0 1 3 3v10l-4 -4m8 0l-4 4"/></svg>';
-
-const MASK_INDICATOR_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/></svg>';
-
-const WARNING_TRIANGLE_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"/><path d="M12 16h.01"/></svg>';
-
 const MASK_RAIL_COLORS: Record<Exclude<MaskMode, "normal">, string> = {
   clip: "#4f8ff7",
   erase: "#f87171",
@@ -143,6 +117,8 @@ export class LayersModule implements PrymaModule {
   private lastPasteAt = 0;
   private isSyncingMultiSelection = false;
   private isTimelinePlaying = false;
+  private soloTriggerNodeId: string | null = null;
+  private soloHiddenNodeIds = new Set<string>();
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -183,7 +159,7 @@ export class LayersModule implements PrymaModule {
     this.alphaLockBtn = document.createElement("button");
     this.alphaLockBtn.type = "button";
     this.alphaLockBtn.className = "pryma-icon-btn";
-    this.alphaLockBtn.innerHTML = ALPHA_LOCK_SVG;
+    setIcon(this.alphaLockBtn, "alphaLock");
     this.alphaLockBtn.title = "Alpha Lock (preserve transparent pixels)";
     this.alphaLockBtn.addEventListener("click", () =>
       this.toggleSelectedAlphaLock()
@@ -192,7 +168,7 @@ export class LayersModule implements PrymaModule {
     this.lockBtn = document.createElement("button");
     this.lockBtn.type = "button";
     this.lockBtn.className = "pryma-icon-btn";
-    this.lockBtn.innerHTML = LOCK_SVG;
+    setIcon(this.lockBtn, "lock");
     this.lockBtn.title = "Lock Layer / Folder";
     this.lockBtn.addEventListener("click", () => this.toggleSelectedLock());
 
@@ -279,24 +255,21 @@ export class LayersModule implements PrymaModule {
     const addLayerBtn = document.createElement("button");
     addLayerBtn.type = "button";
     addLayerBtn.className = "pryma-icon-btn";
-    addLayerBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12h6"/><path d="M12 9v6"/><path d="M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/></svg>';
+    setIcon(addLayerBtn, "plusSquare");
     addLayerBtn.title = "New Layer (Cmd/Ctrl+Shift+N)";
     addLayerBtn.addEventListener("click", () => this.handleAddNode("layer"));
 
     const addFolderBtn = document.createElement("button");
     addFolderBtn.type = "button";
     addFolderBtn.className = "pryma-icon-btn";
-    addFolderBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5"/><path d="M16 19h6"/><path d="M19 16v6"/></svg>';
+    setIcon(addFolderBtn, "folderPlus");
     addFolderBtn.title = "New Folder (Cmd/Ctrl+Shift+F)";
     addFolderBtn.addEventListener("click", () => this.handleAddNode("folder"));
 
     this.deleteBtn = document.createElement("button");
     this.deleteBtn.type = "button";
     this.deleteBtn.className = "pryma-icon-btn";
-    this.deleteBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l16 0"/><path d="M10 11l0 6"/><path d="M14 11l0 6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/></svg>';
+    setIcon(this.deleteBtn, "trash");
     this.deleteBtn.title = "Delete Active Layer/Folder";
     this.deleteBtn.addEventListener("click", () => this.handleDeleteActive());
 
@@ -311,8 +284,8 @@ export class LayersModule implements PrymaModule {
     this.hub.ui.registerRightPanel({
       id: "layers",
       title: "Layers",
-      iconSvg:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l-8 4l8 4l8 -4l-8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/></svg>',
+      iconId: "layersPanel",
+      iconSvg: getIconSvg("layersPanel"),
       element: this.panelEl,
     });
   }
@@ -326,7 +299,11 @@ export class LayersModule implements PrymaModule {
     };
 
     this.unsubscribers.push(
-      this.hub.events.on("document:created", refresh),
+      this.hub.events.on("document:created", () => {
+        this.soloTriggerNodeId = null;
+        this.soloHiddenNodeIds.clear();
+        refresh();
+      }),
       this.hub.events.on("layer:added", refresh),
       this.hub.events.on("layer:removed", refresh),
       this.hub.events.on("layer:updated", refresh),
@@ -383,6 +360,12 @@ export class LayersModule implements PrymaModule {
       this.hub.events.on("layers:delete-active", () => {
         this.handleDeleteActive();
       }),
+      this.hub.events.on("levels:open", ({ nodeId, frame }) => {
+        this.handleOpenLevels(nodeId, frame);
+      }),
+      this.hub.events.on("hsb:open", ({ nodeId, frame }) => {
+        this.handleOpenHsb(nodeId, frame);
+      }),
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.renderTree();
       }),
@@ -429,6 +412,26 @@ export class LayersModule implements PrymaModule {
       if (this.hub.hotkeys.matches(e, "layers.duplicate")) {
         e.preventDefault();
         this.handleDuplicate();
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.levels-last")) {
+        e.preventDefault();
+        this.handleOpenLevels(undefined, undefined, true);
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.levels")) {
+        e.preventDefault();
+        this.handleOpenLevels();
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.hsb-last")) {
+        e.preventDefault();
+        this.handleOpenHsb(undefined, undefined, true);
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.hsb")) {
+        e.preventDefault();
+        this.handleOpenHsb();
         return;
       }
 
@@ -526,6 +529,53 @@ export class LayersModule implements PrymaModule {
     this.hub.history.execute(
       createAddNodeCommand(this.hub.doc, node, parentId, insertIndex, prevActiveId)
     );
+  }
+
+  private resolveAdjustmentTarget(nodeId?: string): DocumentNode | null {
+    if (!this.hub.doc.hasActiveDocument()) return null;
+    const targets = this.getTargetSelectedNodes();
+    const target = nodeId
+      ? this.hub.doc.findNode(nodeId)
+      : (this.hub.doc.getActiveNode() ?? targets[0] ?? null);
+    if (!target || this.hub.doc.isNodeLocked(target)) return null;
+    if (
+      !nodeId &&
+      target.kind === "layer" &&
+      !this.isRowDrawEditable(target.id) &&
+      !this.selectedIds.has(target.id)
+    ) {
+      return null;
+    }
+    return target;
+  }
+
+  private handleOpenLevels(
+    nodeId?: string,
+    frame?: number,
+    applyLast = false
+  ): void {
+    const target = this.resolveAdjustmentTarget(nodeId);
+    if (!target) return;
+    openLevelsModal({
+      hub: this.hub,
+      node: target,
+      timelineFrame: frame,
+      applyLast,
+    });
+  }
+
+  private handleOpenHsb(
+    nodeId?: string,
+    frame?: number,
+    applyLast = false
+  ): void {
+    const target = this.resolveAdjustmentTarget(nodeId);
+    if (!target) return;
+    openHsbModal(this.hub, {
+      nodeId: target.id,
+      frame,
+      applyLast,
+    });
   }
 
   private handleDeleteActive(): void {
@@ -1255,7 +1305,7 @@ export class LayersModule implements PrymaModule {
       row.classList.add("is-draw-editable");
       visStub.classList.add("is-draw-editable");
     }
-    visStub.innerHTML = this.resolveEyeIconSvg(source, cloneEditable);
+    setIcon(visStub, this.resolveEyeIconId(source, cloneEditable));
     if (source.color) {
       visStub.style.color = resolveUiColor(source.color);
     }
@@ -1389,18 +1439,27 @@ export class LayersModule implements PrymaModule {
       row.classList.add("is-draw-editable");
       visBtn.classList.add("is-draw-editable");
     }
-    visBtn.innerHTML = this.resolveEyeIconSvg(node, nodeEditable);
-    visBtn.title = !node.visible
+    setIcon(visBtn, this.resolveEyeIconId(node, nodeEditable));
+    const baseVisTitle = !node.visible
       ? "Show"
       : hiddenByAncestor
         ? "Hidden by parent folder"
         : "Hide";
+    visBtn.title = `${baseVisTitle} (Cmd/Ctrl+Click: Select Pixels, Alt+Click: Solo)`;
     if (hiddenByAncestor) row.classList.add("is-ancestor-hidden");
     if (node.color) {
       visBtn.style.color = resolveUiColor(node.color);
     }
     visBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (e.metaKey || e.ctrlKey) {
+        this.selectNodePixelsOnCanvas(node, e.shiftKey);
+        return;
+      }
+      if (e.altKey) {
+        this.toggleSoloVisibility(node);
+        return;
+      }
       this.hub.history.execute(
         createUpdateNodePropCommand(
           this.hub.doc,
@@ -1431,7 +1490,7 @@ export class LayersModule implements PrymaModule {
     if (node.maskMode !== "normal") {
       const maskArrow = document.createElement("span");
       maskArrow.className = `pryma-layer-mask-arrow mask-${node.maskMode}`;
-      maskArrow.innerHTML = MASK_DOWN_ARROW_SVG;
+      setIcon(maskArrow, "maskArrow");
       const baseNode = maskBaseId ? this.hub.doc.findNode(maskBaseId) : null;
       maskArrow.title = baseNode
         ? `${MASK_MODE_LABELS[node.maskMode]} → ${baseNode.name}`
@@ -1445,7 +1504,7 @@ export class LayersModule implements PrymaModule {
       const expBtn = document.createElement("button");
       expBtn.type = "button";
       expBtn.className = "pryma-folder-toggle";
-      expBtn.innerHTML = isExpandedWithChildren ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG;
+      setIcon(expBtn, isExpandedWithChildren ? "folderOpen" : "folder");
       expBtn.title = !hasChildren
         ? "Empty group"
         : node.expanded
@@ -1470,37 +1529,43 @@ export class LayersModule implements PrymaModule {
 
     const defaultBlend: BlendMode = node.kind === "folder" ? "pass-through" : "normal";
     const hasCustomBlend = node.blendMode !== defaultBlend;
+    const hasCustomLevels = Boolean(node.levels && !isDefaultLevels(node.levels));
+    const hasCustomHsb = Boolean(node.hsb && !isDefaultHsb(node.hsb));
     const hasCustomMask = node.maskMode !== "normal";
 
     if (fxWarning) {
       const warnIcon = document.createElement("span");
       warnIcon.className = "pryma-layer-fx-warning";
-      warnIcon.innerHTML = WARNING_TRIANGLE_SVG;
+      setIcon(warnIcon, "warning");
       warnIcon.title = fxWarning;
       row.appendChild(warnIcon);
     }
     if (hasCustomMask) {
       const maskIcon = document.createElement("span");
       maskIcon.className = `pryma-layer-mask-indicator mask-${node.maskMode}`;
-      maskIcon.innerHTML = MASK_INDICATOR_SVG;
+      setIcon(maskIcon, "maskFrame");
       const baseNode = maskBaseId ? this.hub.doc.findNode(maskBaseId) : null;
       maskIcon.title = baseNode
         ? `Mask: ${MASK_MODE_LABELS[node.maskMode]} → ${baseNode.name}`
         : `Mask: ${MASK_MODE_LABELS[node.maskMode]}`;
       row.appendChild(maskIcon);
     }
-    if (hasCustomBlend) {
+    if (hasCustomBlend || hasCustomLevels || hasCustomHsb) {
       const fxIndicator = document.createElement("span");
       fxIndicator.className = "pryma-layer-fx-indicator";
       fxIndicator.textContent = "fx";
-      fxIndicator.title = `Blend Mode: ${BLEND_MODE_LABELS[node.blendMode]}`;
+      const fxParts: string[] = [];
+      if (hasCustomBlend) fxParts.push(`Blend Mode: ${BLEND_MODE_LABELS[node.blendMode]}`);
+      if (hasCustomLevels) fxParts.push("Levels");
+      if (hasCustomHsb) fxParts.push("Hue / Saturation");
+      fxIndicator.title = fxParts.join(" • ");
       row.appendChild(fxIndicator);
     }
     if (node.kind === "layer" && node.alphaLocked) {
       const alphaBadge = document.createElement("button");
       alphaBadge.type = "button";
       alphaBadge.className = "pryma-layer-state-badge is-alpha-lock";
-      alphaBadge.innerHTML = ALPHA_LOCK_SVG;
+      setIcon(alphaBadge, "alphaLock");
       alphaBadge.title = "Alpha Lock enabled (click to unlock)";
       alphaBadge.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1523,7 +1588,7 @@ export class LayersModule implements PrymaModule {
       lockBadge.type = "button";
       lockBadge.className = "pryma-layer-state-badge is-lock";
       if (lockedByAncestor) lockBadge.classList.add("is-inherited");
-      lockBadge.innerHTML = LOCK_SVG;
+      setIcon(lockBadge, "lock");
       lockBadge.title = node.locked
         ? "Locked (click to unlock)"
         : "Locked by parent folder";
@@ -1669,14 +1734,27 @@ export class LayersModule implements PrymaModule {
     }
 
     if (drag.ghostEl) {
-      drag.ghostEl.style.left = `${e.clientX + 12}px`;
-      drag.ghostEl.style.top = `${e.clientY + 12}px`;
+      const isCopy = e.altKey && !drag.cloneCel;
+      drag.ghostEl.textContent = isCopy ? `+ ${drag.label}` : drag.label;
+      drag.ghostEl.classList.toggle("is-copy", isCopy);
+
+      const ghostRect = drag.ghostEl.getBoundingClientRect();
+      const left =
+        this.hub.handedness === "right"
+          ? Math.max(8, e.clientX - ghostRect.width - 12)
+          : Math.min(window.innerWidth - ghostRect.width - 8, e.clientX + 12);
+      const top = Math.min(
+        window.innerHeight - ghostRect.height - 8,
+        Math.max(8, e.clientY + 12)
+      );
+      drag.ghostEl.style.left = `${left}px`;
+      drag.ghostEl.style.top = `${top}px`;
     }
 
     this.updatePointerDropTarget(e.clientX, e.clientY);
   };
 
-  private readonly onWindowPointerUp = (): void => {
+  private readonly onWindowPointerUp = (e: PointerEvent): void => {
     const drag = this.pointerDrag;
     if (!drag) return;
     this.pointerDrag = null;
@@ -1697,11 +1775,21 @@ export class LayersModule implements PrymaModule {
       return;
     }
 
+    const isCopyDrag = e.altKey;
     const state = this.hub.doc.getState();
     const fromLoc = this.findLocation(state.nodes, drag.sourceId, null);
     if (!fromLoc) return;
+    const srcNode = this.hub.doc.findNode(drag.sourceId);
+    if (!srcNode) return;
 
     if (drag.dropRootBottom) {
+      if (isCopyDrag) {
+        const copy = this.cloneNode(srcNode, null, true, `${srcNode.name} copy`);
+        this.hub.history.execute(
+          createAddNodeCommand(this.hub.doc, copy, null, 0, state.activeNodeId)
+        );
+        return;
+      }
       if (fromLoc.parentId === null && fromLoc.index === 0) return;
       this.hub.history.execute(
         createMoveNodeCommand(
@@ -1718,7 +1806,8 @@ export class LayersModule implements PrymaModule {
 
     if (!drag.targetRow || !drag.dropPos) return;
     const meta = this.rowMeta.get(drag.targetRow);
-    if (!meta || meta.node.id === drag.sourceId) return;
+    if (!meta) return;
+    if (!isCopyDrag && meta.node.id === drag.sourceId) return;
 
     let destParentId = meta.parentId;
     let destIndex = meta.index;
@@ -1736,6 +1825,25 @@ export class LayersModule implements PrymaModule {
     } else if (drag.dropPos === "above") {
       // UI renders higher array indices at the top
       destIndex = meta.index + 1;
+    }
+
+    if (isCopyDrag) {
+      const copy = this.cloneNode(
+        srcNode,
+        destParentId,
+        true,
+        `${srcNode.name} copy`
+      );
+      this.hub.history.execute(
+        createAddNodeCommand(
+          this.hub.doc,
+          copy,
+          destParentId,
+          destIndex,
+          state.activeNodeId
+        )
+      );
+      return;
     }
 
     if (destParentId === fromLoc.parentId && destIndex === fromLoc.index) {
@@ -2202,10 +2310,10 @@ export class LayersModule implements PrymaModule {
       : editableLayerIds.has(nodeId);
   }
 
-  private resolveEyeIconSvg(node: DocumentNode, isDrawEditable: boolean): string {
-    if (!node.visible) return EYE_CLOSED_SVG;
-    if (this.hub.doc.isHiddenByAncestor(node)) return EYE_DOTTED_SVG;
-    return isDrawEditable ? EYE_EDIT_SVG : EYE_OPEN_SVG;
+  private resolveEyeIconId(node: DocumentNode, isDrawEditable: boolean): IconId {
+    if (!node.visible) return "eyeClosed";
+    if (this.hub.doc.isHiddenByAncestor(node)) return "eyeDotted";
+    return isDrawEditable ? "eyeEdit" : "eyeOpen";
   }
 
   private resolveNodeDisplayOpacity(node: DocumentNode): number {
@@ -2237,7 +2345,7 @@ export class LayersModule implements PrymaModule {
         : editableLayerIds.has(meta.node.id);
       row.classList.toggle("is-draw-editable", editable);
       visEl.classList.toggle("is-draw-editable", editable);
-      visEl.innerHTML = this.resolveEyeIconSvg(meta.node, editable);
+      setIcon(visEl, this.resolveEyeIconId(meta.node, editable));
     }
     this.syncTopToolbarOpacity();
     this.syncTopToolbarFx();
@@ -2264,6 +2372,152 @@ export class LayersModule implements PrymaModule {
     }
     this.updateDrawEditableIconsInDom();
     this.emitSelectionChanged();
+  }
+
+  private selectNodePixelsOnCanvas(
+    node: DocumentNode,
+    additive: boolean
+  ): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    const total = state.width * state.height;
+    const layers =
+      node.kind === "layer"
+        ? [node]
+        : this.hub.doc.collectLayersFromNodes([node]);
+
+    const mask =
+      additive && state.hasSelection
+        ? new Uint8Array(state.selectionMask)
+        : new Uint8Array(total);
+    let anySelected = false;
+    for (const layer of layers) {
+      const px = layer.pixels;
+      for (let i = 0; i < total; i++) {
+        if (px[i] !== 0) {
+          mask[i] = 1;
+          anySelected = true;
+        }
+      }
+    }
+    if (!anySelected && !(additive && state.hasSelection)) {
+      this.hub.doc.clearSelection();
+      return;
+    }
+    this.hub.doc.setSelectionMask(mask);
+  }
+
+  private toggleSoloVisibility(target: DocumentNode): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+
+    if (this.soloTriggerNodeId === target.id) {
+      const changes: Array<{ id: string; before: boolean; after: boolean }> = [];
+      for (const id of this.soloHiddenNodeIds) {
+        const n = this.hub.doc.findNode(id);
+        if (n && !n.visible) {
+          changes.push({ id, before: false, after: true });
+        }
+      }
+      const prevTrigger = this.soloTriggerNodeId;
+      const prevHidden = new Set(this.soloHiddenNodeIds);
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label: "Exit Solo Visibility",
+        execute: () => {
+          for (const c of changes) {
+            this.hub.doc.updateNodeProps(c.id, { visible: c.after });
+          }
+          this.soloTriggerNodeId = null;
+          this.soloHiddenNodeIds.clear();
+        },
+        undo: () => {
+          for (const c of changes) {
+            this.hub.doc.updateNodeProps(c.id, { visible: c.before });
+          }
+          this.soloTriggerNodeId = prevTrigger;
+          this.soloHiddenNodeIds = new Set(prevHidden);
+        },
+      };
+      this.hub.history.execute(cmd);
+      return;
+    }
+
+    const keepVisibleIds = new Set<string>([target.id]);
+    let cur: DocumentNode | null = target;
+    while (cur && cur.parentId) {
+      keepVisibleIds.add(cur.parentId);
+      cur = this.hub.doc.findNode(cur.parentId);
+    }
+    const addDescendants = (n: DocumentNode) => {
+      if (n.kind !== "folder") return;
+      for (const child of n.children) {
+        keepVisibleIds.add(child.id);
+        addDescendants(child);
+      }
+    };
+    addDescendants(target);
+
+    const allNodes: DocumentNode[] = [];
+    const collectAll = (list: DocumentNode[]) => {
+      for (const n of list) {
+        allNodes.push(n);
+        if (n.kind === "folder") collectAll(n.children);
+      }
+    };
+    collectAll(state.nodes);
+
+    const changes: Array<{ id: string; before: boolean; after: boolean }> = [];
+    const nextHidden = new Set<string>(this.soloHiddenNodeIds);
+
+    for (const n of allNodes) {
+      if (keepVisibleIds.has(n.id)) {
+        const wasSoloHidden = nextHidden.delete(n.id);
+        if (
+          !n.visible &&
+          (n.id === target.id ||
+            wasSoloHidden ||
+            !this.isDescendantOf(n, target))
+        ) {
+          changes.push({ id: n.id, before: false, after: true });
+        }
+      } else if (n.visible) {
+        changes.push({ id: n.id, before: true, after: false });
+        nextHidden.add(n.id);
+      }
+    }
+
+    const prevTrigger = this.soloTriggerNodeId;
+    const prevHidden = new Set(this.soloHiddenNodeIds);
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: "Solo Layer Visibility",
+      execute: () => {
+        for (const c of changes) {
+          this.hub.doc.updateNodeProps(c.id, { visible: c.after });
+        }
+        this.soloTriggerNodeId = target.id;
+        this.soloHiddenNodeIds = new Set(nextHidden);
+      },
+      undo: () => {
+        for (const c of changes) {
+          this.hub.doc.updateNodeProps(c.id, { visible: c.before });
+        }
+        this.soloTriggerNodeId = prevTrigger;
+        this.soloHiddenNodeIds = new Set(prevHidden);
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
+  private isDescendantOf(node: DocumentNode, ancestor: DocumentNode): boolean {
+    if (ancestor.kind !== "folder") return false;
+    let cur: DocumentNode | null = node;
+    while (cur && cur.parentId) {
+      if (cur.parentId === ancestor.id) return true;
+      cur = this.hub.doc.findNode(cur.parentId);
+    }
+    return false;
   }
 
   private syncSelectionWithDocument(): void {
@@ -3046,6 +3300,10 @@ export class LayersModule implements PrymaModule {
         opacity: node.opacity,
         blendMode: node.blendMode,
         maskMode: node.maskMode,
+        locked: node.locked,
+        alphaLocked: node.alphaLocked,
+        levels: node.levels ? { ...node.levels } : undefined,
+        hsb: node.hsb ? { ...node.hsb } : undefined,
         color: node.color ?? null,
         isAnimated: node.isAnimated ?? false,
         timelineRole: node.timelineRole,
@@ -3085,6 +3343,10 @@ export class LayersModule implements PrymaModule {
       opacity: node.opacity,
       blendMode: node.blendMode,
       maskMode: node.maskMode,
+      locked: node.locked,
+      alphaLocked: node.alphaLocked,
+      levels: node.levels ? { ...node.levels } : undefined,
+      hsb: node.hsb ? { ...node.hsb } : undefined,
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
       parentId,

@@ -1,5 +1,6 @@
 import type { RightPanelConfig } from "./types";
 import { CURSOR_EW_RESIZE } from "./cursors";
+import { setIcon } from "./icons";
 
 type DockZone = "icon" | "pinned";
 
@@ -19,12 +20,6 @@ interface RegisteredPanel {
 const STORAGE_KEY = "pryma.rightDockLayout.v1";
 const MIN_DOCK_WIDTH = 240;
 const MAX_DOCK_WIDTH = 520;
-
-const PIN_TO_RIGHT_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M9 10l2 2l-2 2"/></svg>';
-
-const COLLAPSE_TO_ICON_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M11 10l-2 2l2 2"/></svg>';
 
 /**
  * Manages Photoshop-style right-side dockable panels:
@@ -120,7 +115,11 @@ export class RightDockManager {
     iconBtn.type = "button";
     iconBtn.className = "pryma-right-icon-btn";
     iconBtn.title = `${config.title} (Click to open, drag to dock)`;
-    iconBtn.innerHTML = config.iconSvg;
+    if (config.iconId) {
+      setIcon(iconBtn, config.iconId);
+    } else {
+      iconBtn.innerHTML = config.iconSvg;
+    }
     iconBtn.addEventListener("click", () => {
       if (this.suppressNextClick) {
         this.suppressNextClick = false;
@@ -525,7 +524,7 @@ export class RightDockManager {
       const entry = this.panels.get(id);
       if (!entry) continue;
       entry.iconBtn.classList.toggle("is-active", this.openFlyoutId === id);
-      entry.pinBtn.innerHTML = PIN_TO_RIGHT_SVG;
+      setIcon(entry.pinBtn, "dockExpand");
       entry.pinBtn.title = "Pin to right panel";
       this.iconDockEl.appendChild(entry.iconBtn);
     }
@@ -553,7 +552,7 @@ export class RightDockManager {
     for (const id of this.pinnedOrder) {
       const entry = this.panels.get(id);
       if (!entry) continue;
-      entry.pinBtn.innerHTML = COLLAPSE_TO_ICON_SVG;
+      setIcon(entry.pinBtn, "dockCollapse");
       entry.pinBtn.title = "Collapse to icon strip";
       this.pinnedDockEl.appendChild(entry.config.element);
     }

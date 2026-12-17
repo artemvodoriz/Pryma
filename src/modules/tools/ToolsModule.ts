@@ -1,7 +1,9 @@
 import {
   attachLabelScrub,
+  blendPackedPixel,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
+  compositeNodeTree,
   createDefaultEaseSide,
   createToggleSwitch,
   ensureUnifiedBounds,
@@ -11,12 +13,17 @@ import {
   getAirbrushMask,
   getBrushMask,
   packRgba,
+  sampleRawLayerPixel,
+  sampleReferenceColorAt,
+  setIcon,
   shiftLayerNonDestructive,
   syncUnifiedToLayer,
   unpackRgba,
   type AirbrushShape,
   type BrushShape,
   type Command,
+  type EyedropperSampleMode,
+  type IconId,
   type LayerNode,
   type LayerOverscan,
   type MoveOverlayState,
@@ -33,13 +40,12 @@ import {
   type ViewportPointerPayload,
 } from "../../core";
 import { HotkeyController } from "./HotkeyController";
-import { POLYGONAL_LASSO_ICON, TOOL_ICONS } from "./toolIcons";
+import { getToolIconSvg } from "./toolIcons";
 import {
   bresenhamLine,
   filterPixelPerfect,
   floodFill,
   pixelStepLine,
-  sampleCompositePixel,
   snapLine15Deg,
   type Point,
 } from "./pixelOps";
@@ -120,11 +126,25 @@ export class ToolsModule implements PrymaModule {
   private opacityInput!: HTMLInputElement;
   private buildUpSwitch!: ToggleSwitchHandle;
   private ppSwitch!: ToggleSwitchHandle;
+  private bucketContiguous = true;
+  private bucketContiguousSwitch!: ToggleSwitchHandle;
   private selModeGroup!: HTMLElement;
   private readonly selModeButtons = new Map<SelectionMode, HTMLButtonElement>();
+  private eyedropperMode: EyedropperSampleMode = "composite";
+  private eyedropperModeGroup!: HTMLElement;
+  private readonly eyedropperModeButtons = new Map<
+    EyedropperSampleMode,
+    HTMLButtonElement
+  >();
+  private isTemporaryTool = false;
+  private cachedCompositeBuf: Uint32Array | null = null;
+  private compositeCacheDirty = true;
   private moveShiftStep = 10;
   private moveStepGroup!: HTMLElement;
   private moveStepInput!: HTMLInputElement;
+  private selectionHudEl!: HTMLElement;
+  private cropToLayerBtn!: HTMLButtonElement;
+  private copyToLayerBtn!: HTMLButtonElement;
   private brushContextMenu: HTMLElement | null = null;
   private brushMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
 
@@ -163,6 +183,7 @@ export class ToolsModule implements PrymaModule {
   }> = [];
   private strokeColor: PackedColor = 0;
   private strokeOrigin: Point = { x: 0, y: 0 };
+  private strokeIsShiftClickLine = false;
   private strokeLastPoint: Point = { x: 0, y: 0 };
   private strokeRawPath: Point[] = [];
   private strokeDirty: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
@@ -246,10 +267,12 @@ export class ToolsModule implements PrymaModule {
       matchesBrushInc: (e) => this.hub.hotkeys.matches(e, "tool.brush-inc"),
     });
 
+    this.mountSelectionHud();
     this.bindEvents();
     this.setTool("pencil", false);
     this.hub.events.emit("tool:brush-size", { size: this.brushSize });
     this.emitAirbrushParams();
+    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
   }
 
   dispose(): void {
@@ -266,6 +289,7 @@ export class ToolsModule implements PrymaModule {
     }
     this.buttonMap.clear();
     this.optionsWrap.remove();
+    this.selectionHudEl.remove();
   }
 
   private mountToolbar(): void {
@@ -273,9 +297,8 @@ export class ToolsModule implements PrymaModule {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "pryma-tool-btn";
-      const iconSvg = TOOL_ICONS[def.id];
-      if (iconSvg) {
-        btn.innerHTML = iconSvg;
+      if (getToolIconSvg(def.id as IconId)) {
+        setIcon(btn, def.id as IconId);
       } else {
         btn.textContent = def.badge;
       }
@@ -434,6 +457,17 @@ export class ToolsModule implements PrymaModule {
       },
     });
 
+    this.bucketContiguousSwitch = createToggleSwitch({
+      label: "Contiguous",
+      checked: this.bucketContiguous,
+      title: "Fill only connected pixels (hold Cmd to toggle all matching pixels)",
+      onChange: (checked) => {
+        this.bucketContiguous = checked;
+        this.updateBucketToolbarIcon();
+        this.hub.events.emit("tool:bucket-contiguous", { contiguous: checked });
+      },
+    });
+
     this.selModeGroup = document.createElement("div");
     this.selModeGroup.className = "pryma-option-group";
     const modes: Array<{ mode: SelectionMode; label: string; title: string }> = [
@@ -488,6 +522,40 @@ export class ToolsModule implements PrymaModule {
     attachLabelScrub(stepLbl, this.moveStepInput, { dispatchChangeLive: true });
     this.moveStepGroup.append(stepLbl, this.moveStepInput);
 
+    this.eyedropperModeGroup = document.createElement("div");
+    this.eyedropperModeGroup.className = "pryma-option-group";
+    const eyeModes: Array<{
+      mode: EyedropperSampleMode;
+      label: string;
+      title: string;
+    }> = [
+      {
+        mode: "composite",
+        label: "Composite",
+        title: "Sample final visible color with all layer effects (Option while drawing)",
+      },
+      {
+        mode: "raw",
+        label: "Raw Layer",
+        title: "Sample raw un-adjusted pixel from the active layer (Shift+Option while drawing)",
+      },
+    ];
+    for (const def of eyeModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => {
+        this.eyedropperMode = def.mode;
+        this.syncEyedropperModeButtons();
+        this.hub.events.emit("tool:eyedropper-mode", { mode: def.mode });
+      });
+      this.eyedropperModeButtons.set(def.mode, btn);
+      this.eyedropperModeGroup.appendChild(btn);
+    }
+    this.syncEyedropperModeButtons();
+
     this.optionsWrap.append(
       this.shapeGroup,
       this.airShapeGroup,
@@ -497,9 +565,11 @@ export class ToolsModule implements PrymaModule {
       this.softnessGroup,
       this.buildUpSwitch.row,
       this.ppSwitch.row,
+      this.bucketContiguousSwitch.row,
       this.selModeGroup,
       this.polyLassoSwitch.row,
-      this.moveStepGroup
+      this.moveStepGroup,
+      this.eyedropperModeGroup
     );
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
   }
@@ -522,6 +592,7 @@ export class ToolsModule implements PrymaModule {
       shape !== "circle";
     this.angleGroup.style.display = showAngle ? "flex" : "none";
     this.emitAirbrushParams();
+    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
   }
 
   private syncAirbrushShapeButtons(): void {
@@ -535,6 +606,7 @@ export class ToolsModule implements PrymaModule {
     this.airbrushAngle = clamped;
     this.angleInput.value = String(clamped);
     this.emitAirbrushParams();
+    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
   }
 
   private setAirbrushSoftness(next: number): void {
@@ -542,6 +614,7 @@ export class ToolsModule implements PrymaModule {
     this.airbrushSoftness = clamped;
     this.softnessInput.value = String(clamped);
     this.emitAirbrushParams();
+    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
   }
 
   private getActiveOpacity(): number {
@@ -569,10 +642,12 @@ export class ToolsModule implements PrymaModule {
     if (targetTool === "airbrush") {
       this.airbrushOpacity = clamped;
       this.emitAirbrushParams();
+    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
     } else if (targetTool === "bucket") {
       this.bucketOpacity = clamped;
     } else {
       this.brushOpacity = clamped;
+      this.hub.events.emit("tool:brush-opacity", { opacity: clamped });
     }
     this.opacityInput.value = String(clamped);
     this.updateShiftLinePreview();
@@ -654,6 +729,16 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
+  private updateBucketToolbarIcon(): void {
+    const bucketBtn = this.buttonMap.get("bucket");
+    if (!bucketBtn) return;
+    const contiguous =
+      this.activeTool === "bucket"
+        ? this.bucketContiguous !== this.isStepSnapDown
+        : this.bucketContiguous;
+    setIcon(bucketBtn, contiguous ? "bucket" : "bucketRoller");
+  }
+
   private updateLassoToolbarIcon(): void {
     const lassoBtn = this.buttonMap.get("lasso");
     if (!lassoBtn) return;
@@ -661,9 +746,7 @@ export class ToolsModule implements PrymaModule {
       this.activeTool === "lasso"
         ? this.polygonalLasso !== this.isStepSnapDown
         : this.polygonalLasso;
-    lassoBtn.innerHTML = poly
-      ? POLYGONAL_LASSO_ICON
-      : (TOOL_ICONS.lasso ?? "");
+    setIcon(lassoBtn, poly ? "lassoPoly" : "lasso");
   }
 
   private setPolygonalLasso(checked: boolean): void {
@@ -702,10 +785,7 @@ export class ToolsModule implements PrymaModule {
           e.preventDefault();
           if (this.lassoPoints.length > 1) {
             this.lassoPoints.pop();
-            this.hub.events.emit("selection:preview", {
-              kind: "lasso",
-              points: [...this.lassoPoints, this.polyHoverPoint],
-            });
+            this.emitLassoPreview([...this.lassoPoints, this.polyHoverPoint]);
           } else {
             this.cancelSelectionDrag();
           }
@@ -731,6 +811,7 @@ export class ToolsModule implements PrymaModule {
           this.isStepSnapDown = true;
           this.updateShiftLinePreview();
           this.updateLassoToolbarIcon();
+          this.updateBucketToolbarIcon();
         }
         return;
       }
@@ -852,6 +933,7 @@ export class ToolsModule implements PrymaModule {
         this.isStepSnapDown = false;
         this.updateShiftLinePreview();
         this.updateLassoToolbarIcon();
+        this.updateBucketToolbarIcon();
       }
     };
 
@@ -863,6 +945,7 @@ export class ToolsModule implements PrymaModule {
         this.isStepSnapDown = false;
         this.updateShiftLinePreview();
         this.updateLassoToolbarIcon();
+        this.updateBucketToolbarIcon();
       }
     };
 
@@ -886,13 +969,22 @@ export class ToolsModule implements PrymaModule {
         this.updateShiftLinePreview();
       }),
       this.hub.events.on("color:changed", () => this.updateShiftLinePreview()),
-      this.hub.events.on("layer:selected", () => this.updateShiftLinePreview()),
+      this.hub.events.on("layer:selected", () => {
+        this.updateShiftLinePreview();
+        this.syncSelectionHud();
+      }),
+      this.hub.events.on("layer:updated", () => {
+        this.compositeCacheDirty = true;
+        this.syncSelectionHud();
+      }),
+      this.hub.events.on("selection:changed", () => this.syncSelectionHud()),
       this.hub.events.on("transform:state", ({ active }) => {
         this.isTransforming = active;
         this.hotkeys.setTransforming(active);
         if (active) {
           this.clearShiftLinePreview();
         }
+        this.syncSelectionHud();
       }),
       this.hub.events.on("tool:select", ({ toolId }) => {
         this.setTool(toolId, false);
@@ -904,11 +996,31 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e)),
       this.hub.events.on("document:created", () => {
+        this.compositeCacheDirty = true;
         this.lastStrokeEnd = null;
         this.cancelStroke();
         this.cancelSelectionDrag();
         this.cancelMove();
         this.updateShiftLinePreview();
+        this.syncSelectionHud();
+      }),
+      this.hub.events.on("document:dirty", () => {
+        this.compositeCacheDirty = true;
+      }),
+      this.hub.events.on("layer:added", () => {
+        this.compositeCacheDirty = true;
+      }),
+      this.hub.events.on("layer:removed", () => {
+        this.compositeCacheDirty = true;
+      }),
+      this.hub.events.on("layer:reordered", () => {
+        this.compositeCacheDirty = true;
+      }),
+      this.hub.events.on("timeline:changed", () => {
+        this.compositeCacheDirty = true;
+      }),
+      this.hub.events.on("timeline:frame-changed", () => {
+        this.compositeCacheDirty = true;
       })
     );
   }
@@ -924,6 +1036,7 @@ export class ToolsModule implements PrymaModule {
       this.finishMove();
     }
     this.activeTool = toolId;
+    this.isTemporaryTool = temporary;
     if (!temporary) {
       this.primaryTool = toolId;
     }
@@ -965,6 +1078,8 @@ export class ToolsModule implements PrymaModule {
       showAnyBrush || optionsTool === "bucket" ? "flex" : "none";
     this.buildUpSwitch.row.style.display = showAirbrush ? "flex" : "none";
     this.ppSwitch.row.style.display = showSolidBrush ? "flex" : "none";
+    this.bucketContiguousSwitch.row.style.display =
+      optionsTool === "bucket" ? "flex" : "none";
     if (showSolidBrush) {
       this.ppSwitch.setChecked(
         optionsTool === "eraser" ? this.eraserPixelPerfect : this.pixelPerfect
@@ -974,6 +1089,8 @@ export class ToolsModule implements PrymaModule {
     this.polyLassoSwitch.row.style.display =
       optionsTool === "lasso" ? "flex" : "none";
     this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
+    this.eyedropperModeGroup.style.display =
+      optionsTool === "eyedropper" ? "flex" : "none";
 
     if (showAnyBrush) {
       this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
@@ -994,6 +1111,7 @@ export class ToolsModule implements PrymaModule {
     }
 
     this.hub.events.emit("tool:changed", { toolId, temporary });
+    this.syncSelectionHud();
     this.updateShiftLinePreview();
   }
 
@@ -1055,13 +1173,13 @@ export class ToolsModule implements PrymaModule {
     }
 
     if (this.activeTool === "eyedropper") {
-      this.pickColorAt(e.x, e.y, e.button === 2);
+      this.pickColorAt(e.x, e.y, e.button === 2, e.shiftKey);
       return;
     }
 
     if (this.activeTool === "bucket") {
       if (e.button !== 0 && e.button !== 2) return;
-      this.applyBucketFill(e.x, e.y, e.button === 2);
+      this.applyBucketFill(e.x, e.y, e.button === 2, e.metaKey || e.ctrlKey);
       return;
     }
 
@@ -1158,7 +1276,7 @@ export class ToolsModule implements PrymaModule {
     }
 
     if (this.activeTool === "eyedropper" && (e.buttons & 1 || e.buttons & 2)) {
-      this.pickColorAt(e.x, e.y, (e.buttons & 2) !== 0);
+      this.pickColorAt(e.x, e.y, (e.buttons & 2) !== 0, e.shiftKey);
       return;
     }
 
@@ -1219,15 +1337,80 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
-  private pickColorAt(x: number, y: number, secondary: boolean): void {
+  private syncEyedropperModeButtons(): void {
+    for (const [mode, btn] of this.eyedropperModeButtons) {
+      btn.classList.toggle("is-active", mode === this.eyedropperMode);
+    }
+  }
+
+  private getCompositePixelAt(x: number, y: number): PackedColor {
     const state = this.hub.doc.getState();
-    const sampled = sampleCompositePixel(
-      state.nodes,
-      state.width,
-      state.height,
-      x,
-      y
-    );
+    const total = state.width * state.height;
+    if (x < 0 || y < 0 || x >= state.width || y >= state.height) return 0;
+    if (
+      this.compositeCacheDirty ||
+      !this.cachedCompositeBuf ||
+      this.cachedCompositeBuf.length !== total
+    ) {
+      if (!this.cachedCompositeBuf || this.cachedCompositeBuf.length !== total) {
+        this.cachedCompositeBuf = new Uint32Array(total);
+      } else {
+        this.cachedCompositeBuf.fill(0);
+      }
+      const overrides = evaluateTimelineOverrides(state.timeline);
+      compositeNodeTree(
+        state.nodes,
+        this.cachedCompositeBuf,
+        state.width,
+        state.height,
+        1,
+        overrides
+      );
+      this.compositeCacheDirty = false;
+    }
+    return this.cachedCompositeBuf[y * state.width + x] ?? 0;
+  }
+
+  private pickColorAt(
+    x: number,
+    y: number,
+    secondary: boolean,
+    shiftKey = false
+  ): void {
+    const state = this.hub.doc.getState();
+    const useRaw = this.isTemporaryTool
+      ? shiftKey
+      : this.eyedropperMode === "raw" || shiftKey;
+    const hasRefs =
+      state.references.length > 0 && this.hub.registry.isLoaded("mod-refboard");
+
+    let sampled: PackedColor = 0;
+    if (useRaw) {
+      sampled = sampleRawLayerPixel(
+        state.nodes,
+        this.hub.doc.getActiveNode(),
+        state.width,
+        state.height,
+        x,
+        y
+      );
+      if (((sampled >>> 24) & 0xff) === 0 && hasRefs) {
+        sampled = sampleReferenceColorAt(state.references, x + 0.5, y + 0.5);
+      }
+    } else {
+      const refPx = hasRefs
+        ? sampleReferenceColorAt(state.references, x + 0.5, y + 0.5)
+        : 0;
+      const refAlpha = (refPx >>> 24) & 0xff;
+      if (refAlpha === 255) {
+        sampled = refPx;
+      } else if (refAlpha > 0) {
+        const bg = this.getCompositePixelAt(x, y);
+        sampled = ((bg >>> 24) & 0xff) > 0 ? blendPackedPixel(bg, refPx, "normal") : refPx;
+      } else {
+        sampled = this.getCompositePixelAt(x, y);
+      }
+    }
     if (((sampled >>> 24) & 0xff) === 0) return;
 
     const opaque = (sampled | 0xff000000) >>> 0;
@@ -1294,10 +1477,18 @@ export class ToolsModule implements PrymaModule {
     return [];
   }
 
-  private applyBucketFill(x: number, y: number, useSecondary: boolean): void {
+  private applyBucketFill(
+    x: number,
+    y: number,
+    useSecondary: boolean,
+    cmdToggle = false
+  ): void {
     const layers = this.getDrawableTargetLayers();
     if (layers.length === 0) return;
 
+    const contiguous = cmdToggle
+      ? !this.bucketContiguous
+      : this.bucketContiguous;
     const state = this.hub.doc.getState();
     const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
     this.hub.events.emit("color:used", { color: fillColor });
@@ -1317,7 +1508,8 @@ export class ToolsModule implements PrymaModule {
         state.hasSelection,
         state.selectionMask,
         this.bucketOpacity,
-        Boolean(layer.alphaLocked)
+        Boolean(layer.alphaLocked),
+        contiguous
       );
 
       if (!dirtyRect) continue;
@@ -1410,6 +1602,8 @@ export class ToolsModule implements PrymaModule {
       this.lastStrokeEnd &&
       this.lastStrokeEnd.targetKey === targetKey
     ) {
+      this.strokeIsShiftClickLine = true;
+      this.strokeOrigin = { ...this.lastStrokeEnd.point };
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
         ? pixelStepLine(
@@ -1440,6 +1634,7 @@ export class ToolsModule implements PrymaModule {
         this.strokeLastPoint = { ...linePts[linePts.length - 1] };
       }
     } else {
+      this.strokeIsShiftClickLine = false;
       this.strokeRawPath = [{ x: e.x, y: e.y }];
       for (let i = 0; i < layers.length; i++) {
         if (isAirbrush) {
@@ -1473,20 +1668,22 @@ export class ToolsModule implements PrymaModule {
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
         ? pixelStepLine(this.strokeOrigin.x, this.strokeOrigin.y, e.x, e.y)
-        : (() => {
-            const snapped = snapLine15Deg(
-              this.strokeOrigin.x,
-              this.strokeOrigin.y,
-              e.x,
-              e.y
-            );
-            return bresenhamLine(
-              this.strokeOrigin.x,
-              this.strokeOrigin.y,
-              snapped.x,
-              snapped.y
-            );
-          })();
+        : this.strokeIsShiftClickLine
+          ? bresenhamLine(this.strokeOrigin.x, this.strokeOrigin.y, e.x, e.y)
+          : (() => {
+              const snapped = snapLine15Deg(
+                this.strokeOrigin.x,
+                this.strokeOrigin.y,
+                e.x,
+                e.y
+              );
+              return bresenhamLine(
+                this.strokeOrigin.x,
+                this.strokeOrigin.y,
+                snapped.x,
+                snapped.y
+              );
+            })();
       this.strokeRawPath = linePts;
       const state = this.hub.doc.getState();
       for (const target of this.strokeTargets) {
@@ -1704,7 +1901,7 @@ export class ToolsModule implements PrymaModule {
       pr,
       pg,
       pb,
-      Math.round((this.brushOpacity / 100) * 255)
+      Math.round((this.getActiveOpacity() / 100) * 255)
     );
 
     this.hasPixelPreview = true;
@@ -2345,10 +2542,9 @@ export class ToolsModule implements PrymaModule {
       this.lassoPoints = [{ x: e.x, y: e.y }];
       this.polyHoverPoint = { x: e.x, y: e.y };
       this.lastPolyClickTime = performance.now();
-      this.hub.events.emit("selection:preview", {
-        kind: "lasso",
-        points: poly ? [this.lassoPoints[0], this.polyHoverPoint] : this.lassoPoints,
-      });
+      this.emitLassoPreview(
+        poly ? [this.lassoPoints[0], this.polyHoverPoint] : this.lassoPoints
+      );
     }
   }
 
@@ -2376,10 +2572,7 @@ export class ToolsModule implements PrymaModule {
       this.lassoPoints.push({ x: e.x, y: e.y });
     }
     this.polyHoverPoint = { x: e.x, y: e.y };
-    this.hub.events.emit("selection:preview", {
-      kind: "lasso",
-      points: [...this.lassoPoints, this.polyHoverPoint],
-    });
+    this.emitLassoPreview([...this.lassoPoints, this.polyHoverPoint]);
   }
 
   private continueSelection(e: ViewportPointerPayload): void {
@@ -2391,18 +2584,12 @@ export class ToolsModule implements PrymaModule {
       });
     } else if (this.isPolygonalSelecting) {
       this.polyHoverPoint = { x: e.x, y: e.y };
-      this.hub.events.emit("selection:preview", {
-        kind: "lasso",
-        points: [...this.lassoPoints, this.polyHoverPoint],
-      });
+      this.emitLassoPreview([...this.lassoPoints, this.polyHoverPoint]);
     } else {
       const last = this.lassoPoints[this.lassoPoints.length - 1];
       if (!last || last.x !== e.x || last.y !== e.y) {
         this.lassoPoints.push({ x: e.x, y: e.y });
-        this.hub.events.emit("selection:preview", {
-          kind: "lasso",
-          points: this.lassoPoints,
-        });
+        this.emitLassoPreview(this.lassoPoints);
       }
     }
   }
@@ -2464,6 +2651,10 @@ export class ToolsModule implements PrymaModule {
     this.isPolygonalSelecting = false;
     this.lassoPoints = [];
     this.hub.events.emit("selection:preview", null);
+  }
+
+  private emitLassoPreview(points: Point[]): void {
+    this.hub.events.emit("selection:preview", { kind: "lasso", points });
   }
 
   private nudgeMove(dx: number, dy: number): void {
@@ -2875,6 +3066,133 @@ export class ToolsModule implements PrymaModule {
     this.moveStaticBase = null;
     this.moveFloating = null;
     this.moveMaskBefore = null;
+  }
+
+  private mountSelectionHud(): void {
+    this.selectionHudEl = document.createElement("div");
+    this.selectionHudEl.className = "pryma-transform-hud pryma-selection-hud";
+    this.selectionHudEl.style.display = "none";
+    this.selectionHudEl.addEventListener("pointerdown", (e) =>
+      e.stopPropagation()
+    );
+
+    this.cropToLayerBtn = document.createElement("button");
+    this.cropToLayerBtn.type = "button";
+    this.cropToLayerBtn.className = "pryma-btn-compact";
+    this.cropToLayerBtn.textContent = "Crop to Layer";
+    this.cropToLayerBtn.title = "Cut selected pixels into a new layer";
+    this.cropToLayerBtn.addEventListener("click", () =>
+      this.extractSelectionToLayer("cut")
+    );
+
+    this.copyToLayerBtn = document.createElement("button");
+    this.copyToLayerBtn.type = "button";
+    this.copyToLayerBtn.className = "pryma-btn-compact";
+    this.copyToLayerBtn.textContent = "Copy to Layer";
+    this.copyToLayerBtn.title = "Copy selected pixels into a new layer";
+    this.copyToLayerBtn.addEventListener("click", () =>
+      this.extractSelectionToLayer("copy")
+    );
+
+    this.selectionHudEl.append(this.cropToLayerBtn, this.copyToLayerBtn);
+    this.hub.ui.viewport.appendChild(this.selectionHudEl);
+  }
+
+  private syncSelectionHud(): void {
+    if (!this.selectionHudEl) return;
+    const hasDoc = this.hub.doc.hasActiveDocument();
+    const state = hasDoc ? this.hub.doc.getState() : null;
+    const isSelectionTool =
+      this.activeTool === "marquee" || this.activeTool === "lasso";
+    const visible = Boolean(
+      state?.hasSelection && isSelectionTool && !this.isTransforming
+    );
+    this.selectionHudEl.style.display = visible ? "flex" : "none";
+    if (!visible) return;
+
+    const layer = this.hub.doc.getActiveLayer();
+    const locked = !layer || this.hub.doc.isNodeLocked(layer);
+    this.copyToLayerBtn.disabled = !layer;
+    this.cropToLayerBtn.disabled = locked;
+  }
+
+  private extractSelectionToLayer(mode: "cut" | "copy"): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+    const layer = this.hub.doc.getActiveLayer();
+    if (!layer) return;
+    if (mode === "cut" && this.hub.doc.isNodeLocked(layer)) return;
+
+    const total = state.width * state.height;
+    const copiedPixels = new Uint32Array(total);
+    let hasContent = false;
+    for (let i = 0; i < total; i++) {
+      if (state.selectionMask[i] !== 0) {
+        const px = layer.pixels[i];
+        if (px !== 0) {
+          copiedPixels[i] = px;
+          hasContent = true;
+        }
+      }
+    }
+    if (!hasContent) return;
+
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const beforePixels =
+      mode === "cut" ? new Uint32Array(layer.pixels) : null;
+    const afterPixels =
+      mode === "cut" ? new Uint32Array(layer.pixels) : null;
+    if (afterPixels) {
+      for (let i = 0; i < total; i++) {
+        if (beforeMask[i] !== 0) {
+          afterPixels[i] = 0;
+        }
+      }
+    }
+
+    const parentNode = layer.parentId
+      ? this.hub.doc.findNode(layer.parentId)
+      : null;
+    const container =
+      parentNode && parentNode.kind === "folder"
+        ? parentNode.children
+        : state.nodes;
+    const srcIdx = container.findIndex((n) => n.id === layer.id);
+    const insertIdx = srcIdx >= 0 ? srcIdx + 1 : container.length;
+
+    const newLayer = this.hub.doc.createLayerNode(
+      `${layer.name} (${mode === "cut" ? "Cut" : "Copy"})`,
+      layer.parentId
+    );
+    newLayer.pixels.set(copiedPixels);
+    if (layer.color) {
+      newLayer.color = layer.color;
+    }
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: mode === "cut" ? "Crop to Layer" : "Copy to Layer",
+      execute: () => {
+        if (afterPixels) {
+          layer.pixels.set(afterPixels);
+        }
+        this.hub.doc.insertNode(newLayer, layer.parentId, insertIdx);
+        this.hub.doc.setActiveNode(newLayer.id);
+        this.hub.doc.clearSelection();
+        this.hub.doc.markDirty();
+      },
+      undo: () => {
+        this.hub.doc.removeNode(newLayer.id);
+        if (beforePixels) {
+          layer.pixels.set(beforePixels);
+        }
+        this.hub.doc.setActiveNode(layer.id);
+        this.hub.doc.setSelectionMask(beforeMask);
+        this.hub.doc.markDirty();
+      },
+    };
+    this.hub.history.execute(cmd);
   }
 
   private emitMoveOverlay(dx: number, dy: number): void {

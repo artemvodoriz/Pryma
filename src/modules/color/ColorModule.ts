@@ -1,5 +1,6 @@
 import {
   attachLabelScrub,
+  getIconSvg,
   hexToPacked,
   isInputFocused,
   packedToHex,
@@ -20,6 +21,7 @@ import {
   type OklchColor,
   type RgbColor,
 } from "./colorMath";
+import { openColorPickerModal } from "./ColorPickerModal";
 
 type ColorTab = "rgb" | "hsl" | "oklch";
 
@@ -45,6 +47,9 @@ export class ColorModule implements PrymaModule {
 
   private primarySwatch!: HTMLButtonElement;
   private secondarySwatch!: HTMLButtonElement;
+  private viewportHudEl!: HTMLElement;
+  private viewportPrimarySwatch!: HTMLButtonElement;
+  private viewportSecondarySwatch!: HTMLButtonElement;
   private hexInput!: HTMLInputElement;
 
   private pickerCanvas!: HTMLCanvasElement;
@@ -57,7 +62,7 @@ export class ColorModule implements PrymaModule {
   private isDraggingPicker = false;
   private rgbSliceAxis: "r" | "g" | "b" = "b";
 
-  private activeTab: ColorTab = "rgb";
+  private activeTab: ColorTab = "oklch";
   private readonly tabButtons = new Map<ColorTab, HTMLButtonElement>();
   private readonly sliders: [SliderRow, SliderRow, SliderRow] = [] as unknown as [
     SliderRow,
@@ -82,6 +87,7 @@ export class ColorModule implements PrymaModule {
   init(hub: PrymaHub): void {
     this.hub = hub;
     this.mountRightPanel();
+    this.mountViewportSwatches();
     this.seedInitialHistory();
     this.syncFromStore();
     this.bindEvents();
@@ -95,6 +101,36 @@ export class ColorModule implements PrymaModule {
     }
     this.unsubscribers.length = 0;
     this.panelEl.remove();
+    this.viewportHudEl?.remove();
+  }
+
+  private mountViewportSwatches(): void {
+    this.viewportHudEl = document.createElement("div");
+    this.viewportHudEl.className = "pryma-viewport-color-hud";
+    this.viewportHudEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const stack = document.createElement("div");
+    stack.className = "pryma-swatch-stack";
+
+    this.viewportSecondarySwatch = document.createElement("button");
+    this.viewportSecondarySwatch.type = "button";
+    this.viewportSecondarySwatch.className = "pryma-swatch pryma-swatch-secondary";
+    this.viewportSecondarySwatch.title = "Secondary Color (click to edit)";
+    this.viewportSecondarySwatch.addEventListener("click", () => {
+      openColorPickerModal(this.hub, "secondary", this.activeTab);
+    });
+
+    this.viewportPrimarySwatch = document.createElement("button");
+    this.viewportPrimarySwatch.type = "button";
+    this.viewportPrimarySwatch.className = "pryma-swatch pryma-swatch-primary";
+    this.viewportPrimarySwatch.title = "Primary Color (click to edit)";
+    this.viewportPrimarySwatch.addEventListener("click", () => {
+      openColorPickerModal(this.hub, "primary", this.activeTab);
+    });
+
+    stack.append(this.viewportSecondarySwatch, this.viewportPrimarySwatch);
+    this.viewportHudEl.appendChild(stack);
+    this.hub.ui.viewport.appendChild(this.viewportHudEl);
   }
 
   private seedInitialHistory(): void {
@@ -125,8 +161,8 @@ export class ColorModule implements PrymaModule {
     this.hub.ui.registerRightPanel({
       id: "color",
       title: "Color",
-      iconSvg:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a9 9 0 0 1 0 -18c4.97 0 9 3.582 9 8c0 1.06 -.474 2.078 -1.318 2.828c-.844 .75 -1.989 1.172 -3.182 1.172h-2.5a2 2 0 0 0 -1 3.75a1.3 1.3 0 0 1 -1 2.25"/><path d="M8.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M12.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M16.5 10.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></svg>',
+      iconId: "palette",
+      iconSvg: getIconSvg("palette"),
       element: this.panelEl,
     });
   }
@@ -281,9 +317,9 @@ export class ColorModule implements PrymaModule {
     tabsEl.className = "pryma-color-tabs-vertical";
 
     const defs: Array<{ id: ColorTab; label: string }> = [
-      { id: "rgb", label: "RGB" },
-      { id: "hsl", label: "HSL" },
       { id: "oklch", label: "OKLCH" },
+      { id: "hsl", label: "HSL" },
+      { id: "rgb", label: "RGB" },
     ];
 
     for (const def of defs) {
@@ -489,6 +525,12 @@ export class ColorModule implements PrymaModule {
 
     this.primarySwatch.style.backgroundColor = primaryHex;
     this.secondarySwatch.style.backgroundColor = secondaryHex;
+    if (this.viewportPrimarySwatch) {
+      this.viewportPrimarySwatch.style.backgroundColor = primaryHex;
+    }
+    if (this.viewportSecondarySwatch) {
+      this.viewportSecondarySwatch.style.backgroundColor = secondaryHex;
+    }
     this.primarySwatch.classList.toggle("is-editing", this.editingTarget === "primary");
     this.secondarySwatch.classList.toggle("is-editing", this.editingTarget === "secondary");
 
@@ -521,6 +563,12 @@ export class ColorModule implements PrymaModule {
 
     this.primarySwatch.style.backgroundColor = primaryHex;
     this.secondarySwatch.style.backgroundColor = secondaryHex;
+    if (this.viewportPrimarySwatch) {
+      this.viewportPrimarySwatch.style.backgroundColor = primaryHex;
+    }
+    if (this.viewportSecondarySwatch) {
+      this.viewportSecondarySwatch.style.backgroundColor = secondaryHex;
+    }
     this.primarySwatch.classList.toggle("is-editing", this.editingTarget === "primary");
     this.secondarySwatch.classList.toggle("is-editing", this.editingTarget === "secondary");
 

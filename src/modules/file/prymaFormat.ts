@@ -4,7 +4,9 @@ import type {
   DocumentNode,
   DocumentState,
   FolderNode,
+  HsbEffect,
   LayerNode,
+  LevelsEffect,
   MaskMode,
   ReferenceItem,
   RulerSettings,
@@ -25,6 +27,8 @@ interface SerializedLayer {
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  levels?: LevelsEffect;
+  hsb?: HsbEffect;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -49,6 +53,8 @@ interface SerializedFolder {
   opacity: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  levels?: LevelsEffect;
+  hsb?: HsbEffect;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -314,6 +320,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
       opacity: node.opacity,
       blendMode: node.blendMode,
       maskMode: node.maskMode,
+      ...(node.levels ? { levels: { ...node.levels } } : {}),
+      ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
       timelineRole: node.timelineRole,
@@ -342,6 +350,8 @@ function serializeNode(node: DocumentNode): SerializedNode {
     opacity: node.opacity,
     blendMode: node.blendMode,
     maskMode: node.maskMode,
+    ...(node.levels ? { levels: { ...node.levels } } : {}),
+    ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
     color: node.color ?? null,
     isAnimated: node.isAnimated ?? false,
     parentId: node.parentId,
@@ -374,6 +384,8 @@ function deserializeNode(
       opacity: node.opacity,
       blendMode: node.blendMode ?? "normal",
       maskMode: node.maskMode ?? "normal",
+      ...(node.levels ? { levels: { ...node.levels } } : {}),
+      ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       color,
       isAnimated,
       timelineRole,
@@ -412,6 +424,8 @@ function deserializeNode(
     opacity: node.opacity,
     blendMode: node.blendMode ?? "pass-through",
     maskMode: node.maskMode ?? "normal",
+    ...(node.levels ? { levels: { ...node.levels } } : {}),
+    ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
     color,
     isAnimated,
     parentId: node.parentId,

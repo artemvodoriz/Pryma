@@ -1,14 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AppShell } from "./AppShell";
 import { CommandManager } from "./CommandManager";
+import { applyCursorPreset } from "./cursors";
 import { DocumentStore } from "./DocumentStore";
 import { EventBus } from "./EventBus";
 import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
+import { refreshMountedIcons, setActiveIconSet } from "./icons";
 import { ModuleRegistry, type ModuleConfig } from "./ModuleRegistry";
 import { SettingsModal } from "./SettingsModal";
 import {
   setUiColorScheme,
   type DocumentNode,
+  type Handedness,
+  type IconSet,
   type LayerBadgeContributor,
   type LayerContextMenuContributor,
   type LayerContextSubmenu,
@@ -35,6 +39,12 @@ export class PrymaHub {
   /** Active UI color scheme ("pastel" by default, or "vivid"). */
   colorScheme: UiColorScheme = "pastel";
 
+  /** Active user handedness ("right" by default, or "left"). */
+  handedness: Handedness = "right";
+
+  /** Active icon & cursor preset ("tabler" by default, or "phosphor"). */
+  iconSet: IconSet = "tabler";
+
   /** Maximum in-memory history steps (default 100). */
   maxHistorySteps = 100;
 
@@ -50,12 +60,17 @@ export class PrymaHub {
   /** Timestamp until which the pasteboard context menu should be suppressed. */
   suppressPasteboardMenuUntil = 0;
 
+  /** When true, a modal/floating editor (e.g. Levels) owns Cmd+Z / Cmd+Shift+Z locally. */
+  isGlobalHistoryLocked = false;
+
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
 
   constructor(root: HTMLElement) {
     this.loadHistoryPrefs();
     this.loadColorScheme();
+    this.loadHandedness();
+    this.loadIconSet();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
     this.history = new CommandManager(this.events, this.maxHistorySteps);
@@ -173,6 +188,53 @@ export class PrymaHub {
       this.colorScheme = "pastel";
     }
     setUiColorScheme(this.colorScheme);
+  }
+
+  setHandedness(handedness: Handedness): void {
+    this.handedness = handedness === "left" ? "left" : "right";
+    try {
+      localStorage.setItem("pryma:handedness", this.handedness);
+    } catch {
+      // Ignore storage errors
+    }
+    this.events.emit("settings:handedness-changed", {
+      handedness: this.handedness,
+    });
+  }
+
+  private loadHandedness(): void {
+    try {
+      const raw = localStorage.getItem("pryma:handedness");
+      this.handedness = raw === "left" ? "left" : "right";
+    } catch {
+      this.handedness = "right";
+    }
+  }
+
+  setIconSet(iconSet: IconSet): void {
+    this.iconSet = iconSet === "phosphor" ? "phosphor" : "tabler";
+    try {
+      localStorage.setItem("pryma:icon-set", this.iconSet);
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveIconSet(this.iconSet);
+    applyCursorPreset(this.iconSet);
+    refreshMountedIcons();
+    this.events.emit("settings:icon-set-changed", {
+      iconSet: this.iconSet,
+    });
+  }
+
+  private loadIconSet(): void {
+    try {
+      const raw = localStorage.getItem("pryma:icon-set");
+      this.iconSet = raw === "phosphor" ? "phosphor" : "tabler";
+    } catch {
+      this.iconSet = "tabler";
+    }
+    setActiveIconSet(this.iconSet);
+    applyCursorPreset(this.iconSet);
   }
 
   saveHistoryPrefs(): void {

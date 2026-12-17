@@ -13,11 +13,17 @@ import {
   ONION_SKIN_COLOR_PAIRS,
   setOnionSkinPrefs,
   STORAGE_ONION_SKIN_KEY,
+  type Handedness,
+  type IconSet,
   type OnionSkinColorPreset,
   type OnionSkinRange,
   type UiColorScheme,
 } from "./types";
-import { attachLabelScrub, createToggleSwitch } from "./uiWidgets";
+import {
+  attachFloatingWindowDrag,
+  attachLabelScrub,
+  createToggleSwitch,
+} from "./uiWidgets";
 
 export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules";
 
@@ -25,6 +31,7 @@ const STORAGE_LANG_KEY = "pryma:language";
 
 const EXPORTABLE_SETTINGS_KEYS = [
   "pryma:language",
+  "pryma:handedness",
   "pryma:color-scheme",
   "pryma:history-prefs",
   "pryma:hotkeys:v1",
@@ -53,6 +60,7 @@ const CATEGORY_ORDER: HotkeyCategory[] = [
 export class SettingsModal {
   private overlayEl: HTMLElement | null = null;
   private activeTab: SettingsTabId = "general";
+  private lastWindowPos: { left: number; top: number } | null = null;
   private contentEl!: HTMLElement;
   private readonly tabBtns = new Map<SettingsTabId, HTMLButtonElement>();
   private recordingActionId: string | null = null;
@@ -143,6 +151,9 @@ export class SettingsModal {
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
     this.overlayEl = overlay;
+    attachFloatingWindowDrag(dialog, title, this.lastWindowPos, (pos) => {
+      this.lastWindowPos = pos;
+    });
 
     this.switchTab(this.activeTab);
   }
@@ -261,7 +272,55 @@ export class SettingsModal {
     });
 
     schemeRow.append(schemeLbl, schemeSelect);
-    block.append(header, row, schemeRow, palettePreview);
+
+    const handRow = document.createElement("label");
+    handRow.className = "pryma-modal-field";
+    const handLbl = document.createElement("span");
+    handLbl.textContent = "Working Hand";
+
+    const handSelect = document.createElement("select");
+    handSelect.className = "pryma-modal-input";
+    for (const [val, text] of [
+      ["right", "Right-handed (Default)"],
+      ["left", "Left-handed"],
+    ] as const) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = text;
+      handSelect.appendChild(o);
+    }
+    handSelect.value = this.hub.handedness;
+    handSelect.addEventListener("change", () => {
+      const next: Handedness = handSelect.value === "left" ? "left" : "right";
+      this.hub.setHandedness(next);
+    });
+    handRow.append(handLbl, handSelect);
+
+    const iconRow = document.createElement("label");
+    iconRow.className = "pryma-modal-field";
+    const iconLbl = document.createElement("span");
+    iconLbl.textContent = "Icon & Cursor Set";
+
+    const iconSelect = document.createElement("select");
+    iconSelect.className = "pryma-modal-input";
+    for (const [val, text] of [
+      ["tabler", "Tabler (Default)"],
+      ["phosphor", "Phosphor"],
+    ] as const) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = text;
+      iconSelect.appendChild(o);
+    }
+    iconSelect.value = this.hub.iconSet;
+    iconSelect.addEventListener("change", () => {
+      const next: IconSet =
+        iconSelect.value === "phosphor" ? "phosphor" : "tabler";
+      this.hub.setIconSet(next);
+    });
+    iconRow.append(iconLbl, iconSelect);
+
+    block.append(header, row, handRow, iconRow, schemeRow, palettePreview);
 
     const historyBlock = document.createElement("div");
     historyBlock.className = "pryma-modal-field is-stacked";
@@ -467,6 +526,8 @@ export class SettingsModal {
       this.hub.setColorScheme(
         nextScheme === "vivid" || nextScheme === "acid" ? nextScheme : "pastel"
       );
+      const nextHand = localStorage.getItem("pryma:handedness");
+      this.hub.setHandedness(nextHand === "left" ? "left" : "right");
       this.hub.events.emit("settings:onion-skin-changed", getOnionSkinPrefs());
 
       const hasDirty = this.hub.doc.getTabs().some((t) => t.dirty);

@@ -16,7 +16,9 @@ import {
   type DocumentState,
   type DocumentTabInfo,
   type FolderNode,
+  type HsbEffect,
   type LayerNode,
+  type LevelsEffect,
   type MaskMode,
   type PackedColor,
   type Rect,
@@ -83,6 +85,17 @@ export class DocumentStore {
 
   hasActiveDocument(): boolean {
     return this.activeTabId !== null;
+  }
+
+  /**
+   * Clears all recorded undo/redo history for the active document, resets the
+   * serialized baseline cache to the current state, and marks the document dirty.
+   */
+  clearHistory(): void {
+    if (!this.activeTabId) return;
+    this.history.clear();
+    this.historyCache = snapshotStateCache(this.state);
+    this.markDirty();
   }
 
   getActiveTabId(): string | null {
@@ -576,6 +589,8 @@ export class DocumentStore {
       opacity?: number;
       blendMode?: BlendMode;
       maskMode?: MaskMode;
+      levels?: LevelsEffect;
+      hsb?: HsbEffect;
       color?: string | null;
       isAnimated?: boolean;
       timelineRole?: TimelineLayerRole;
@@ -601,6 +616,12 @@ export class DocumentStore {
     }
     if (patch.maskMode !== undefined) {
       node.maskMode = patch.maskMode;
+    }
+    if ("levels" in patch) {
+      node.levels = patch.levels ? { ...patch.levels } : undefined;
+    }
+    if ("hsb" in patch) {
+      node.hsb = patch.hsb ? { ...patch.hsb } : undefined;
     }
     if (patch.color !== undefined) {
       node.color = patch.color;
@@ -629,7 +650,9 @@ export class DocumentStore {
       patch.visible !== undefined ||
       patch.opacity !== undefined ||
       patch.blendMode !== undefined ||
-      patch.maskMode !== undefined
+      patch.maskMode !== undefined ||
+      "levels" in patch ||
+      "hsb" in patch
     ) {
       this.events.emit("document:dirty", {});
     }

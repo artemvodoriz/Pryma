@@ -26,12 +26,17 @@ import {
 import {
   attachLabelScrub,
   createDefaultEaseSide,
+  DEFAULT_HSB,
+  DEFAULT_LEVELS,
+  evaluateHsbAtFrame,
+  evaluateLevelsAtFrame,
   evaluateOpacityAtFrame,
   evaluateTransformAtFrame,
   getUiColors,
   hexToPacked,
   isInputFocused,
   resolveUiColor,
+  setIcon,
   UI_COLORS,
   unpackRgba,
   type Command,
@@ -43,7 +48,9 @@ import {
   type TimelineCel,
   type TimelineData,
   type TimelineEaseSide,
+  type TimelineHsbKey,
   type TimelineLayerRole,
+  type TimelineLevelsKey,
   type TimelineOpacityKey,
   type TimelinePlayRange,
   type TimelineTrack,
@@ -64,29 +71,6 @@ const DEFAULT_TRACKS_WIDTH = 190;
 const MIN_TRACKS_WIDTH = 130;
 const MAX_TRACKS_WIDTH = 360;
 const CELL_WIDTH = 28;
-
-const CHEVRON_UP_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6 -6l6 6"/></svg>';
-const CHEVRON_DOWN_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6l6 -6"/></svg>';
-const TIMELINE_FAB_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M8 4l0 16"/><path d="M16 4l0 16"/><path d="M4 8l4 0"/><path d="M4 16l4 0"/><path d="M4 12l16 0"/><path d="M16 8l4 0"/><path d="M16 16l4 0"/></svg>';
-const EYE_OPEN_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>';
-const EYE_ONION_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M11.669 17.994q -5.18 -.18 -8.669 -5.994q 3.6 -6 9 -6t 9 6" /><path d="M19 22.5a4.75 4.75 0 0 1 3.5 -3.5a4.75 4.75 0 0 1 -3.5 -3.5a4.75 4.75 0 0 1 -3.5 3.5a4.75 4.75 0 0 1 3.5 3.5" /></svg>';
-const EYE_CLOSED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4"/><path d="M3 15l2.5 -3.8"/><path d="M21 14.976l-2.492 -3.776"/><path d="M9 17l.5 -4"/><path d="M15 17l-.5 -4"/></svg>';
-const EYE_DOTTED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12h.01"/><path d="M3 12h.01"/><path d="M5 15h.01"/><path d="M5 9h.01"/><path d="M19 15h.01"/><path d="M12 18h.01"/><path d="M12 6h.01"/><path d="M8 17h.01"/><path d="M8 7h.01"/><path d="M16 17h.01"/><path d="M16 7h.01"/><path d="M19 9h.01"/></svg>';
-const LINK_ICON_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
-const MOVE_KEY_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9l3 3l-3 3"/><path d="M15 12h6"/><path d="M6 9l-3 3l3 3"/><path d="M3 12h6"/><path d="M9 18l3 3l3 -3"/><path d="M12 15v6"/><path d="M15 6l-3 -3l-3 3"/><path d="M12 3v6"/></svg>';
-const OPACITY_KEY_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-width="2"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" fill-opacity="0.25" stroke="none"/></svg>';
-const LOCK_ICON_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"/><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/><path d="M8 11v-4a4 4 0 1 1 8 0v4"/></svg>';
 
 type DragEditMode =
   | {
@@ -129,7 +113,7 @@ type DragEditMode =
     }
   | {
       kind: "key-move";
-      channel: "T" | "O";
+      channel: "T" | "O" | "L" | "H";
       trackId: string;
       keyIndex: number;
       origFrame: number;
@@ -192,6 +176,8 @@ export class TimelineModule implements PrymaModule {
   private bezierPopover: BezierPopover | null = null;
   private expandedMoveTracks = new Set<string>();
   private expandedOpacityTracks = new Set<string>();
+  private expandedLevelsTracks = new Set<string>();
+  private expandedHsbTracks = new Set<string>();
 
   private collapsed = true;
   private dockHeight = DEFAULT_HEIGHT;
@@ -433,16 +419,14 @@ export class TimelineModule implements PrymaModule {
     jumpStartBtn.type = "button";
     jumpStartBtn.className = "pryma-tl-transport-btn";
     jumpStartBtn.title = "Jump to Start (or Range Start)";
-    jumpStartBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v14l-12 -7z"/><path d="M4 5l0 14"/></svg>';
+    setIcon(jumpStartBtn, "skipStart");
     jumpStartBtn.addEventListener("click", () => this.jumpToRangeEdge("start"));
 
     this.prevFrameBtn = document.createElement("button");
     this.prevFrameBtn.type = "button";
     this.prevFrameBtn.className = "pryma-tl-transport-btn";
     this.prevFrameBtn.title = "Previous Frame (,)";
-    this.prevFrameBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6l6 6"/></svg>';
+    setIcon(this.prevFrameBtn, "chevronLeft");
     this.prevFrameBtn.addEventListener("click", () => this.stepFrame(-1));
 
     this.revBtn = document.createElement("button");
@@ -461,16 +445,14 @@ export class TimelineModule implements PrymaModule {
     this.nextFrameBtn.type = "button";
     this.nextFrameBtn.className = "pryma-tl-transport-btn";
     this.nextFrameBtn.title = "Next Frame (.)";
-    this.nextFrameBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6"/></svg>';
+    setIcon(this.nextFrameBtn, "chevronRight");
     this.nextFrameBtn.addEventListener("click", () => this.stepFrame(1));
 
     const jumpEndBtn = document.createElement("button");
     jumpEndBtn.type = "button";
     jumpEndBtn.className = "pryma-tl-transport-btn";
     jumpEndBtn.title = "Jump to End (or Range End)";
-    jumpEndBtn.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v14l12 -7z"/><path d="M20 5l0 14"/></svg>';
+    setIcon(jumpEndBtn, "skipEnd");
     jumpEndBtn.addEventListener("click", () => this.jumpToRangeEdge("end"));
 
     tracksHeader.append(
@@ -573,7 +555,7 @@ export class TimelineModule implements PrymaModule {
     this.fabBtn = document.createElement("button");
     this.fabBtn.type = "button";
     this.fabBtn.className = "pryma-ruler-fab pryma-timeline-fab";
-    this.fabBtn.innerHTML = TIMELINE_FAB_SVG;
+    setIcon(this.fabBtn, "timelineFab");
     this.fabBtn.title = "Open Timeline";
     this.fabBtn.setAttribute("aria-label", "Open Timeline");
     this.fabBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -774,7 +756,7 @@ export class TimelineModule implements PrymaModule {
         if (node.isAnimated) {
           const animBadge = document.createElement("span");
           animBadge.className = "pryma-layer-anim-badge";
-          animBadge.innerHTML = TIMELINE_FAB_SVG;
+          setIcon(animBadge, "timelineFab");
           animBadge.title = "Animated folder in Timeline";
           return animBadge;
         }
@@ -1249,6 +1231,10 @@ export class TimelineModule implements PrymaModule {
         track.keyframes[keyIndex].frame = targetFrame;
       } else if (channel === "O" && track.opacityKeyframes[keyIndex]) {
         track.opacityKeyframes[keyIndex].frame = targetFrame;
+      } else if (channel === "L" && track.levelsKeyframes?.[keyIndex]) {
+        track.levelsKeyframes[keyIndex].frame = targetFrame;
+      } else if (channel === "H" && track.hsbKeyframes?.[keyIndex]) {
+        track.hsbKeyframes[keyIndex].frame = targetFrame;
       }
       next.totalFrames = computeTimelineMaxFrame(next);
       this.hub.doc.setTimelineData(next, false);
@@ -1313,7 +1299,7 @@ export class TimelineModule implements PrymaModule {
               );
               track.keyframes.sort((a, b) => a.frame - b.frame);
             }
-          } else {
+          } else if (drag.channel === "O") {
             const movedKey = track.opacityKeyframes[drag.keyIndex];
             if (movedKey) {
               track.opacityKeyframes = track.opacityKeyframes.filter(
@@ -1328,6 +1314,22 @@ export class TimelineModule implements PrymaModule {
             );
             if (node && evOp !== null) {
               node.opacity = Math.max(0, Math.min(100, Math.round(evOp)));
+            }
+          } else if (drag.channel === "L" && track.levelsKeyframes) {
+            const movedKey = track.levelsKeyframes[drag.keyIndex];
+            if (movedKey) {
+              track.levelsKeyframes = track.levelsKeyframes.filter(
+                (k, idx) => idx === drag.keyIndex || k.frame !== movedKey.frame
+              );
+              track.levelsKeyframes.sort((a, b) => a.frame - b.frame);
+            }
+          } else if (drag.channel === "H" && track.hsbKeyframes) {
+            const movedKey = track.hsbKeyframes[drag.keyIndex];
+            if (movedKey) {
+              track.hsbKeyframes = track.hsbKeyframes.filter(
+                (k, idx) => idx === drag.keyIndex || k.frame !== movedKey.frame
+              );
+              track.hsbKeyframes.sort((a, b) => a.frame - b.frame);
             }
           }
           this.hub.doc.setTimelineData(afterData, false);
@@ -1354,7 +1356,7 @@ export class TimelineModule implements PrymaModule {
           : drag.kind === "cel-pair-roll"
             ? "Timeline: Adjust Cel Boundary"
           : drag.kind === "key-move"
-            ? `Timeline: Move ${drag.channel === "T" ? "M" : "O"} Keyframe`
+            ? `Timeline: Move ${drag.channel === "T" ? "M" : drag.channel === "O" ? "O" : drag.channel === "L" ? "L" : "H"} Keyframe`
             : drag.kind === "cel-reorder"
               ? "Timeline: Reorder Cel"
               : drag.kind === "cel-left" || drag.kind === "cel-right"
@@ -1965,20 +1967,13 @@ export class TimelineModule implements PrymaModule {
   }
 
   private syncTransportButtons(): void {
-    const playSvg =
-      '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5v14l11 -7z"/></svg>';
-    const revSvg =
-      '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 5v14l-11 -7z"/></svg>';
-    const stopSvg =
-      '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>';
-
     const playingForward = this.isPlaying && !this.isReversed;
     const playingReverse = this.isPlaying && this.isReversed;
 
-    this.playBtn.innerHTML = playingForward ? stopSvg : playSvg;
+    setIcon(this.playBtn, playingForward ? "stop" : "play");
     this.playBtn.classList.toggle("is-active", playingForward);
 
-    this.revBtn.innerHTML = playingReverse ? stopSvg : revSvg;
+    setIcon(this.revBtn, playingReverse ? "stop" : "playBack");
     this.revBtn.classList.toggle("is-active", playingReverse);
   }
 
@@ -2352,7 +2347,7 @@ export class TimelineModule implements PrymaModule {
       : Math.max(MIN_HEIGHT, Math.min(this.dockHeight, this.getMaxDockHeight()));
     this.rootEl.style.height = `${clampedH}px`;
     this.fabBtn.style.display = this.collapsed ? "flex" : "none";
-    this.toggleIconEl.innerHTML = this.collapsed ? CHEVRON_UP_SVG : CHEVRON_DOWN_SVG;
+    setIcon(this.toggleIconEl, this.collapsed ? "chevronUp" : "chevronDown");
   }
 
   private getTimelineData(): TimelineData {
@@ -2575,7 +2570,7 @@ export class TimelineModule implements PrymaModule {
       if (r.linkedNodeId || r.locked) {
         const iconSpan = document.createElement("span");
         iconSpan.className = "pryma-timeline-range-icon";
-        iconSpan.innerHTML = r.linkedNodeId ? LINK_ICON_SVG : LOCK_ICON_SVG;
+        setIcon(iconSpan, r.linkedNodeId ? "link" : "lock");
         tab.appendChild(iconSpan);
       }
 
@@ -3192,6 +3187,14 @@ export class TimelineModule implements PrymaModule {
       minF = Math.min(minF, k.frame);
       maxF = Math.max(maxF, k.frame);
     }
+    for (const k of row.track.levelsKeyframes ?? []) {
+      minF = Math.min(minF, k.frame);
+      maxF = Math.max(maxF, k.frame);
+    }
+    for (const k of row.track.hsbKeyframes ?? []) {
+      minF = Math.min(minF, k.frame);
+      maxF = Math.max(maxF, k.frame);
+    }
     if (minF !== Infinity) {
       return { startFrame: Math.max(0, minF), endFrame: Math.max(minF, maxF) };
     }
@@ -3411,13 +3414,16 @@ export class TimelineModule implements PrymaModule {
       visBtn.type = "button";
       visBtn.className = "pryma-layer-vis";
       const hiddenByAncestor = row.node.visible && this.hub.doc.isHiddenByAncestor(row.node);
-      visBtn.innerHTML = !row.node.visible
-        ? EYE_CLOSED_SVG
-        : hiddenByAncestor
-          ? EYE_DOTTED_SVG
-          : row.track.onionSkin
-            ? EYE_ONION_SVG
-            : EYE_OPEN_SVG;
+      setIcon(
+        visBtn,
+        !row.node.visible
+          ? "eyeClosed"
+          : hiddenByAncestor
+            ? "eyeDotted"
+            : row.track.onionSkin
+              ? "eyeTimelineOnion"
+              : "eyeOpen"
+      );
       visBtn.title = !row.node.visible
         ? "Show (Right-click: toggle Onion Skin)"
         : hiddenByAncestor
@@ -3484,7 +3490,7 @@ export class TimelineModule implements PrymaModule {
         moveBtn.style.color = resolveUiColor("palette:3");
       }
       if (isMoveExpanded) moveBtn.classList.add("is-active");
-      moveBtn.innerHTML = MOVE_KEY_SVG;
+      setIcon(moveBtn, "move");
       moveBtn.title = "Toggle Movement sub-track";
       moveBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3506,7 +3512,7 @@ export class TimelineModule implements PrymaModule {
         opacityBtn.style.color = resolveUiColor("palette:2");
       }
       if (isOpacityExpanded) opacityBtn.classList.add("is-active");
-      opacityBtn.innerHTML = OPACITY_KEY_SVG;
+      setIcon(opacityBtn, "opacityKey");
       opacityBtn.title = "Toggle Opacity sub-track";
       opacityBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3518,7 +3524,55 @@ export class TimelineModule implements PrymaModule {
         this.renderTracksAndGrid();
       });
 
-      trackRow.append(moveBtn, opacityBtn);
+      const hasLevelsKeys = Boolean(
+        row.track.levelsKeyframes && row.track.levelsKeyframes.length > 0
+      );
+      const isLevelsExpanded = this.expandedLevelsTracks.has(row.track.id);
+      const levelsBtn = document.createElement("button");
+      levelsBtn.type = "button";
+      levelsBtn.className = "pryma-timeline-keys-btn";
+      if (hasLevelsKeys) {
+        levelsBtn.classList.add("has-keys");
+        levelsBtn.style.color = "#c084fc";
+      }
+      if (isLevelsExpanded) levelsBtn.classList.add("is-active");
+      setIcon(levelsBtn, "levelsKey");
+      levelsBtn.title = "Toggle Levels sub-track";
+      levelsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.expandedLevelsTracks.has(row.track.id)) {
+          this.expandedLevelsTracks.delete(row.track.id);
+        } else {
+          this.expandedLevelsTracks.add(row.track.id);
+        }
+        this.renderTracksAndGrid();
+      });
+
+      const hasHsbKeys = Boolean(
+        row.track.hsbKeyframes && row.track.hsbKeyframes.length > 0
+      );
+      const isHsbExpanded = this.expandedHsbTracks.has(row.track.id);
+      const hsbBtn = document.createElement("button");
+      hsbBtn.type = "button";
+      hsbBtn.className = "pryma-timeline-keys-btn";
+      if (hasHsbKeys) {
+        hsbBtn.classList.add("has-keys");
+        hsbBtn.style.color = "#f472b6";
+      }
+      if (isHsbExpanded) hsbBtn.classList.add("is-active");
+      setIcon(hsbBtn, "hsbKey");
+      hsbBtn.title = "Toggle Hue / Saturation sub-track";
+      hsbBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.expandedHsbTracks.has(row.track.id)) {
+          this.expandedHsbTracks.delete(row.track.id);
+        } else {
+          this.expandedHsbTracks.add(row.track.id);
+        }
+        this.renderTracksAndGrid();
+      });
+
+      trackRow.append(moveBtn, opacityBtn, levelsBtn, hsbBtn);
 
       trackRow.addEventListener("click", () => {
         this.preferredTrackId = row.track.id;
@@ -4024,8 +4078,14 @@ export class TimelineModule implements PrymaModule {
 
       this.lanesEl.appendChild(laneRow);
 
-      if (isMoveExpanded || isOpacityExpanded) {
-        this.renderKeySubtracks(row, isMoveExpanded, isOpacityExpanded);
+      if (isMoveExpanded || isOpacityExpanded || isLevelsExpanded || isHsbExpanded) {
+        this.renderKeySubtracks(
+          row,
+          isMoveExpanded,
+          isOpacityExpanded,
+          isLevelsExpanded,
+          isHsbExpanded
+        );
       }
     }
   }
@@ -4058,7 +4118,9 @@ export class TimelineModule implements PrymaModule {
   private renderKeySubtracks(
     row: FlattenedTimelineRow,
     showMove: boolean,
-    showOpacity: boolean
+    showOpacity: boolean,
+    showLevels: boolean,
+    showHsb: boolean
   ): void {
     const tl = this.getTimelineData();
     const currentFrame = tl.currentFrame;
@@ -4073,18 +4135,47 @@ export class TimelineModule implements PrymaModule {
     if (showOpacity) {
       this.renderSingleKeySubtrack(row, "O", track.opacityKeyframes, currentFrame);
     }
+
+    // 3. Levels sub-track (lilac #c084fc)
+    if (showLevels) {
+      this.renderSingleKeySubtrack(
+        row,
+        "L",
+        track.levelsKeyframes ?? [],
+        currentFrame
+      );
+    }
+
+    // 4. HSB sub-track (rose #f472b6)
+    if (showHsb) {
+      this.renderSingleKeySubtrack(
+        row,
+        "H",
+        track.hsbKeyframes ?? [],
+        currentFrame
+      );
+    }
   }
 
   private renderSingleKeySubtrack(
     row: FlattenedTimelineRow,
-    channel: "T" | "O",
-    keyframes: Array<TimelineTransformKey | TimelineOpacityKey>,
+    channel: "T" | "O" | "L" | "H",
+    keyframes: Array<
+      TimelineTransformKey | TimelineOpacityKey | TimelineLevelsKey | TimelineHsbKey
+    >,
     currentFrame: number
   ): void {
     const track = row.track;
     const hasAtCurrent = keyframes.some((k) => k.frame === currentFrame);
 
-    const channelName = channel === "T" ? "Movement" : "Opacity";
+    const channelName =
+      channel === "T"
+        ? "Movement"
+        : channel === "O"
+          ? "Opacity"
+          : channel === "L"
+            ? "Levels"
+            : "Hue / Saturation";
 
     // Left sub-track header
     const subRow = document.createElement("div");
@@ -4157,7 +4248,7 @@ export class TimelineModule implements PrymaModule {
       attachLabelScrub(yLbl, yIn, { dispatchChangeLive: false });
 
       inputsWrap.append(xLbl, xIn, yLbl, yIn);
-    } else {
+    } else if (channel === "O") {
       const val = evaluateOpacityAtFrame(track.opacityKeyframes, currentFrame) ?? row.node.opacity;
       const oLbl = document.createElement("span");
       oLbl.className = "pryma-timeline-key-lbl";
@@ -4179,6 +4270,48 @@ export class TimelineModule implements PrymaModule {
       attachLabelScrub(oLbl, oIn, { dispatchChangeLive: false });
 
       inputsWrap.append(oLbl, oIn);
+    } else if (channel === "L") {
+      const lv =
+        evaluateLevelsAtFrame(track.levelsKeyframes, currentFrame) ??
+        row.node.levels ??
+        DEFAULT_LEVELS;
+      const lLbl = document.createElement("span");
+      lLbl.className = "pryma-timeline-key-lbl";
+      lLbl.textContent = "Levels:";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "pryma-timeline-levels-edit-btn";
+      editBtn.textContent = `${Math.round(lv.inBlack)}/${lv.gamma.toFixed(1)}/${Math.round(lv.inWhite)}`;
+      editBtn.title = "Edit Levels at current frame (Cmd/Ctrl+L)";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hub.events.emit("levels:open", {
+          nodeId: row.node.id,
+          frame: currentFrame,
+        });
+      });
+      inputsWrap.append(lLbl, editBtn);
+    } else {
+      const hsb =
+        evaluateHsbAtFrame(track.hsbKeyframes, currentFrame) ??
+        row.node.hsb ??
+        DEFAULT_HSB;
+      const hLbl = document.createElement("span");
+      hLbl.className = "pryma-timeline-key-lbl";
+      hLbl.textContent = "HSB:";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "pryma-timeline-hsb-edit-btn";
+      editBtn.textContent = `${Math.round(hsb.hue)}°/${Math.round(hsb.saturation)}/${Math.round(hsb.brightness)}`;
+      editBtn.title = "Edit Hue / Saturation at current frame (Cmd/Ctrl+U)";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hub.events.emit("hsb:open", {
+          nodeId: row.node.id,
+          frame: currentFrame,
+        });
+      });
+      inputsWrap.append(hLbl, editBtn);
     }
 
     subRow.append(nav, inputsWrap);
@@ -4207,9 +4340,12 @@ export class TimelineModule implements PrymaModule {
       this.addInterpolatedKeyAtFrame(track.id, channel, frame);
     });
 
-    const channelColor = resolveUiColor(
-      channel === "T" ? "palette:3" : "palette:2"
-    );
+    const channelColor =
+      channel === "L"
+        ? "#c084fc"
+        : channel === "H"
+          ? "#f472b6"
+          : resolveUiColor(channel === "T" ? "palette:3" : "palette:2");
     const sortedKeys = [...keyframes].sort((a, b) => a.frame - b.frame);
     for (let keyIdx = 0; keyIdx < sortedKeys.length - 1; keyIdx++) {
       const a = sortedKeys[keyIdx];
@@ -4254,7 +4390,21 @@ export class TimelineModule implements PrymaModule {
       diamond.title =
         channel === "T"
           ? `M @ F${kf.frame + 1}: (${(kf as TimelineTransformKey).x}, ${(kf as TimelineTransformKey).y}) — Drag to move, Right-click for ease curve`
-          : `O @ F${kf.frame + 1}: ${(kf as TimelineOpacityKey).opacity}% — Drag to move, Right-click for ease curve`;
+          : channel === "O"
+            ? `O @ F${kf.frame + 1}: ${(kf as TimelineOpacityKey).opacity}% — Drag to move, Right-click for ease curve`
+            : channel === "L"
+              ? `L @ F${kf.frame + 1}: Levels (${Math.round((kf as TimelineLevelsKey).levels.inBlack)}/${(kf as TimelineLevelsKey).levels.gamma.toFixed(2)}/${Math.round((kf as TimelineLevelsKey).levels.inWhite)}) — Double-click to edit, Drag to move, Right-click for ease curve`
+              : `H @ F${kf.frame + 1}: HSB (${Math.round((kf as TimelineHsbKey).hsb.hue)}°/${Math.round((kf as TimelineHsbKey).hsb.saturation)}/${Math.round((kf as TimelineHsbKey).hsb.brightness)}) — Double-click to edit, Drag to move, Right-click for ease curve`;
+
+      if (channel === "L" || channel === "H") {
+        diamond.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          this.hub.events.emit(channel === "L" ? "levels:open" : "hsb:open", {
+            nodeId: row.node.id,
+            frame: kf.frame,
+          });
+        });
+      }
 
       diamond.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
@@ -4320,7 +4470,7 @@ export class TimelineModule implements PrymaModule {
   }
 
   private jumpToAdjacentKey(
-    keyframes: Array<TimelineTransformKey | TimelineOpacityKey>,
+    keyframes: Array<{ frame: number }>,
     dir: -1 | 1
   ): void {
     if (keyframes.length === 0) return;
@@ -4337,7 +4487,7 @@ export class TimelineModule implements PrymaModule {
 
   private addInterpolatedKeyAtFrame(
     trackId: string,
-    channel: "T" | "O",
+    channel: "T" | "O" | "L" | "H",
     frame: number
   ): void {
     const tl = this.getTimelineData();
@@ -4347,14 +4497,94 @@ export class TimelineModule implements PrymaModule {
     if (channel === "T") {
       const { dx, dy } = evaluateTransformAtFrame(track.keyframes, frame);
       this.upsertTransformKey(trackId, frame, Math.round(dx), Math.round(dy));
-    } else {
+    } else if (channel === "O") {
       const node = this.hub.doc.findNode(track.nodeId);
       const op =
         evaluateOpacityAtFrame(track.opacityKeyframes, frame) ??
         node?.opacity ??
         100;
       this.upsertOpacityKey(trackId, frame, Math.round(op));
+    } else if (channel === "L") {
+      const node = this.hub.doc.findNode(track.nodeId);
+      const lv =
+        evaluateLevelsAtFrame(track.levelsKeyframes, frame) ??
+        node?.levels ??
+        DEFAULT_LEVELS;
+      this.upsertLevelsKey(trackId, frame, { ...lv });
+    } else {
+      const node = this.hub.doc.findNode(track.nodeId);
+      const hsb =
+        evaluateHsbAtFrame(track.hsbKeyframes, frame) ??
+        node?.hsb ??
+        DEFAULT_HSB;
+      this.upsertHsbKey(trackId, frame, { ...hsb });
     }
+  }
+
+  private upsertHsbKey(
+    trackId: string,
+    frame: number,
+    hsb: { hue: number; saturation: number; brightness: number }
+  ): void {
+    const before = cloneTimelineData(this.getTimelineData());
+    const after = cloneTimelineData(before);
+    const track = after.tracks.find((t) => t.id === trackId);
+    if (!track) return;
+    if (!track.hsbKeyframes) track.hsbKeyframes = [];
+
+    const existing = track.hsbKeyframes.find((k) => k.frame === frame);
+    if (existing) {
+      existing.hsb = { ...hsb };
+    } else {
+      track.hsbKeyframes.push({
+        frame,
+        hsb: { ...hsb },
+        inEase: createDefaultEaseSide("linear"),
+        outEase: createDefaultEaseSide("linear"),
+      });
+      track.hsbKeyframes.sort((a, b) => a.frame - b.frame);
+    }
+    after.totalFrames = computeTimelineMaxFrame(after);
+    this.hub.doc.setTimelineData(after);
+    this.pushTimelineCommand("Timeline: Set H Keyframe", before, after);
+    this.hub.events.emit("timeline:frame-changed", { frame: after.currentFrame });
+    this.syncAndRender();
+  }
+
+  private upsertLevelsKey(
+    trackId: string,
+    frame: number,
+    levels: {
+      inBlack: number;
+      gamma: number;
+      inWhite: number;
+      outBlack: number;
+      outWhite: number;
+    }
+  ): void {
+    const before = cloneTimelineData(this.getTimelineData());
+    const after = cloneTimelineData(before);
+    const track = after.tracks.find((t) => t.id === trackId);
+    if (!track) return;
+    if (!track.levelsKeyframes) track.levelsKeyframes = [];
+
+    const existing = track.levelsKeyframes.find((k) => k.frame === frame);
+    if (existing) {
+      existing.levels = { ...levels };
+    } else {
+      track.levelsKeyframes.push({
+        frame,
+        levels: { ...levels },
+        inEase: createDefaultEaseSide("linear"),
+        outEase: createDefaultEaseSide("linear"),
+      });
+      track.levelsKeyframes.sort((a, b) => a.frame - b.frame);
+    }
+    after.totalFrames = computeTimelineMaxFrame(after);
+    this.hub.doc.setTimelineData(after);
+    this.pushTimelineCommand("Timeline: Set L Keyframe", before, after);
+    this.hub.events.emit("timeline:frame-changed", { frame: after.currentFrame });
+    this.syncAndRender();
   }
 
   private upsertTransformKey(
@@ -4449,7 +4679,7 @@ export class TimelineModule implements PrymaModule {
 
   private removeKeyAtFrame(
     trackId: string,
-    channel: "T" | "O",
+    channel: "T" | "O" | "L" | "H",
     frame: number
   ): void {
     const before = cloneTimelineData(this.getTimelineData());
@@ -4462,6 +4692,30 @@ export class TimelineModule implements PrymaModule {
       after.totalFrames = computeTimelineMaxFrame(after);
       this.hub.doc.setTimelineData(after);
       this.pushTimelineCommand("Timeline: Remove M Keyframe", before, after);
+      this.hub.events.emit("timeline:frame-changed", { frame: after.currentFrame });
+      this.syncAndRender();
+      return;
+    }
+
+    if (channel === "L") {
+      track.levelsKeyframes = (track.levelsKeyframes ?? []).filter(
+        (k) => k.frame !== frame
+      );
+      after.totalFrames = computeTimelineMaxFrame(after);
+      this.hub.doc.setTimelineData(after);
+      this.pushTimelineCommand("Timeline: Remove L Keyframe", before, after);
+      this.hub.events.emit("timeline:frame-changed", { frame: after.currentFrame });
+      this.syncAndRender();
+      return;
+    }
+
+    if (channel === "H") {
+      track.hsbKeyframes = (track.hsbKeyframes ?? []).filter(
+        (k) => k.frame !== frame
+      );
+      after.totalFrames = computeTimelineMaxFrame(after);
+      this.hub.doc.setTimelineData(after);
+      this.pushTimelineCommand("Timeline: Remove H Keyframe", before, after);
       this.hub.events.emit("timeline:frame-changed", { frame: after.currentFrame });
       this.syncAndRender();
       return;
@@ -4508,7 +4762,7 @@ export class TimelineModule implements PrymaModule {
     clientX: number,
     clientY: number,
     trackId: string,
-    channel: "T" | "O",
+    channel: "T" | "O" | "L" | "H",
     frame: number
   ): void {
     this.bezierPopover?.close();
@@ -4519,11 +4773,16 @@ export class TimelineModule implements PrymaModule {
     const kf =
       channel === "T"
         ? track.keyframes.find((k) => k.frame === frame)
-        : track.opacityKeyframes.find((k) => k.frame === frame);
+        : channel === "O"
+          ? track.opacityKeyframes.find((k) => k.frame === frame)
+          : channel === "L"
+            ? track.levelsKeyframes?.find((k) => k.frame === frame)
+            : track.hsbKeyframes?.find((k) => k.frame === frame);
     if (!kf) return;
 
     let changed = false;
-    const chCode = channel === "T" ? "M" : "O";
+    const chCode =
+      channel === "T" ? "M" : channel === "O" ? "O" : channel === "L" ? "L" : "H";
     this.bezierPopover = new BezierPopover({
       anchorX: clientX,
       anchorY: clientY,
@@ -4537,7 +4796,11 @@ export class TimelineModule implements PrymaModule {
         const k =
           channel === "T"
             ? t?.keyframes.find((item) => item.frame === frame)
-            : t?.opacityKeyframes.find((item) => item.frame === frame);
+            : channel === "O"
+              ? t?.opacityKeyframes.find((item) => item.frame === frame)
+              : channel === "L"
+                ? t?.levelsKeyframes?.find((item) => item.frame === frame)
+                : t?.hsbKeyframes?.find((item) => item.frame === frame);
         if (!k) return;
         k.outEase = outEase;
         k.inEase = inEase;

@@ -338,3 +338,90 @@ export function isInputFocused(target: EventTarget | null): boolean {
     target.isContentEditable
   );
 }
+
+/**
+ * Makes a floating window draggable by `handleEl`, positions it initially
+ * (centered by default, or at `initialPos`), and clamps it inside the viewport.
+ */
+export function attachFloatingWindowDrag(
+  win: HTMLElement,
+  handleEl: HTMLElement,
+  initialPos?: { left: number; top: number } | null,
+  onMovePos?: (pos: { left: number; top: number }) => void
+): () => void {
+  const clampPos = (left: number, top: number) => {
+    const r = win.getBoundingClientRect();
+    return {
+      left: Math.max(8, Math.min(window.innerWidth - r.width - 8, left)),
+      top: Math.max(8, Math.min(window.innerHeight - r.height - 8, top)),
+    };
+  };
+
+  const applyInitial = () => {
+    const r = win.getBoundingClientRect();
+    const rawLeft = initialPos
+      ? initialPos.left
+      : Math.round((window.innerWidth - r.width) / 2);
+    const rawTop = initialPos
+      ? initialPos.top
+      : Math.max(40, Math.round((window.innerHeight - r.height) / 2));
+    const pos = clampPos(rawLeft, rawTop);
+    win.style.left = `${pos.left}px`;
+    win.style.top = `${pos.top}px`;
+  };
+  applyInitial();
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    if (
+      e.target instanceof HTMLElement &&
+      e.target.closest("button, input, select, textarea")
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const r = win.getBoundingClientRect();
+    const origLeft = r.left;
+    const origTop = r.top;
+
+    const onMove = (ev: PointerEvent) => {
+      const pos = clampPos(
+        origLeft + (ev.clientX - startX),
+        origTop + (ev.clientY - startY)
+      );
+      win.style.left = `${pos.left}px`;
+      win.style.top = `${pos.top}px`;
+      onMovePos?.(pos);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  handleEl.addEventListener("pointerdown", onPointerDown);
+  return () => {
+    handleEl.removeEventListener("pointerdown", onPointerDown);
+  };
+}
+
+/**
+ * Computes the default bottom-right position inside the viewport canvas area
+ * for floating adjustment and color picker windows.
+ */
+export function getViewportBottomRightPos(
+  viewportEl: HTMLElement,
+  win: HTMLElement,
+  margin = 12
+): { left: number; top: number } {
+  const vp = viewportEl.getBoundingClientRect();
+  const mr = win.getBoundingClientRect();
+  return {
+    left: Math.max(12, Math.round(vp.right - mr.width - margin)),
+    top: Math.max(48, Math.round(vp.bottom - mr.height - margin)),
+  };
+}

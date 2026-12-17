@@ -239,7 +239,8 @@ export function floodFill(
   hasSelection: boolean,
   selectionMask: Uint8Array,
   opacity = 100,
-  alphaLocked = false
+  alphaLocked = false,
+  contiguous = true
 ): Rect | null {
   if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
     return null;
@@ -266,6 +267,36 @@ export function floodFill(
     outColor = ((outColor & 0x00ffffff) | (targetAlpha << 24)) >>> 0;
   }
   if (targetColor === outColor) return null;
+
+  if (!contiguous) {
+    let minX = width;
+    let maxX = -1;
+    let minY = height;
+    let maxY = -1;
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * width;
+      for (let x = 0; x < width; x++) {
+        const idx = rowOff + x;
+        if (
+          pixels[idx] === targetColor &&
+          (!hasSelection || selectionMask[idx] !== 0)
+        ) {
+          pixels[idx] = outColor;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return null;
+    return {
+      x: minX,
+      y: minY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1,
+    };
+  }
 
   const visited = new Uint8Array(width * height);
   const stack = new Int32Array(width * height);

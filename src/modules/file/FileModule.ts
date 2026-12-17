@@ -2,9 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  attachFloatingWindowDrag,
   attachLabelScrub,
   formatHotkeyCombo,
   packRgba,
+  setIcon,
   type MenuDropdownController,
   type PrymaHub,
   type PrymaModule,
@@ -18,11 +20,6 @@ import {
   openSaveFileModal,
   recordRecentSaveDir,
 } from "./SaveFileModal";
-
-const LINK_ON_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
-const LINK_OFF_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l3 -3m2 -2l1 -1"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M3 3l18 18"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>';
 
 type NewCanvasBg = "transparent" | "white" | "black" | "gray";
 
@@ -41,6 +38,7 @@ export class FileModule implements PrymaModule {
   private saveMenuItem: HTMLButtonElement | null = null;
   private saveAsMenuItem: HTMLButtonElement | null = null;
   private menuCtrl: MenuDropdownController | null = null;
+  private lastNewCanvasPos: { left: number; top: number } | null = null;
   private modalOverlay: HTMLElement | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -238,7 +236,7 @@ export class FileModule implements PrymaModule {
     const linkBtn = document.createElement("button");
     linkBtn.type = "button";
     linkBtn.className = "pryma-btn-compact pryma-modal-link-btn";
-    linkBtn.innerHTML = LINK_OFF_SVG;
+    setIcon(linkBtn, "unlink");
     linkBtn.title = "Lock aspect ratio";
     linkBtn.addEventListener("click", () => {
       linked = !linked;
@@ -248,7 +246,7 @@ export class FileModule implements PrymaModule {
         aspectRatio = w / h;
       }
       linkBtn.classList.toggle("is-active", linked);
-      linkBtn.innerHTML = linked ? LINK_ON_SVG : LINK_OFF_SVG;
+      setIcon(linkBtn, linked ? "link" : "unlink");
     });
 
     widthInput.addEventListener("input", () => {
@@ -413,6 +411,9 @@ export class FileModule implements PrymaModule {
     dialog.append(title, form, footer);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
+    attachFloatingWindowDrag(dialog, title, this.lastNewCanvasPos, (pos) => {
+      this.lastNewCanvasPos = pos;
+    });
     this.modalOverlay = overlay;
     widthInput.focus();
     widthInput.select();
@@ -462,6 +463,7 @@ export class FileModule implements PrymaModule {
         targetPath = selected;
       }
 
+      this.hub.events.emit("file:saving", { documentId: state.id });
       this.hub.doc.setActiveFilePath(targetPath);
       const savedHistory = this.hub.saveHistoryInFile
         ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
@@ -485,6 +487,7 @@ export class FileModule implements PrymaModule {
     }
 
     // Web fallback
+    this.hub.events.emit("file:saving", { documentId: state.id });
     const savedHistory = this.hub.saveHistoryInFile
       ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
       : undefined;

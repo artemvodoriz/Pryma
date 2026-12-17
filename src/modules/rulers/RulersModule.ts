@@ -8,6 +8,7 @@ import {
   getGuideColors,
   isInputFocused,
   resolveUiColor,
+  setIcon,
   type GuideLine,
   type GuideLineStyle,
   type PixelGridMode,
@@ -101,8 +102,6 @@ const ANGLE_VISUAL_OPTIONS: AngleVisualOption[] = [
     dy: 3,
   },
 ];
-
-const RULER_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4l-14 14l-4 -4l14 -14" /><path d="M16 7l-1.5 -1.5" /><path d="M13 10l-1.5 -1.5" /><path d="M10 13l-1.5 -1.5" /><path d="M7 16l-1.5 -1.5" /></svg>`;
 
 interface DragGuideState {
   guide: GuideLine;
@@ -227,7 +226,7 @@ export class RulersModule implements PrymaModule {
     this.settingsBtn = document.createElement("button");
     this.settingsBtn.type = "button";
     this.settingsBtn.className = "pryma-ruler-fab";
-    this.settingsBtn.innerHTML = RULER_ICON_SVG;
+    setIcon(this.settingsBtn, "ruler", { size: 24 });
     this.settingsBtn.title = "Ruler & Guide Settings";
     this.settingsBtn.setAttribute("aria-label", "Ruler & Guide Settings");
     this.settingsBtn.addEventListener("pointerdown", (e) => e.stopPropagation());

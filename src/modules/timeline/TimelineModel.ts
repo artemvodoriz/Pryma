@@ -54,6 +54,18 @@ export function cloneTimelineData(data: TimelineData): TimelineData {
         inEase: { ...k.inEase },
         outEase: { ...k.outEase },
       })),
+      levelsKeyframes: (t.levelsKeyframes ?? []).map((k) => ({
+        ...k,
+        levels: { ...k.levels },
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      hsbKeyframes: (t.hsbKeyframes ?? []).map((k) => ({
+        ...k,
+        hsb: { ...k.hsb },
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
     })),
     playRanges: Array.isArray(data.playRanges)
       ? data.playRanges.map((r) => ({ ...r }))
@@ -73,6 +85,12 @@ export function computeTimelineMaxFrame(data: TimelineData): number {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
     for (const key of track.opacityKeyframes) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.levelsKeyframes ?? []) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.hsbKeyframes ?? []) {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
   }
@@ -95,6 +113,12 @@ export function computePlaybackEndFrame(data: TimelineData): number {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
     for (const key of track.opacityKeyframes) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.levelsKeyframes ?? []) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.hsbKeyframes ?? []) {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
   }
@@ -366,6 +390,12 @@ export function syncTimelineWithDocument(
         cels: nextCels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
         opacityKeyframes: prev ? prev.opacityKeyframes.map((k) => ({ ...k })) : [],
+        levelsKeyframes: prev?.levelsKeyframes
+          ? prev.levelsKeyframes.map((k) => ({ ...k, levels: { ...k.levels } }))
+          : [],
+        hsbKeyframes: prev?.hsbKeyframes
+          ? prev.hsbKeyframes.map((k) => ({ ...k, hsb: { ...k.hsb } }))
+          : [],
       };
       nextTracks.push(track);
 
@@ -407,6 +437,12 @@ export function syncTimelineWithDocument(
         cels,
         keyframes: prev ? prev.keyframes.map((k) => ({ ...k })) : [],
         opacityKeyframes: prev ? prev.opacityKeyframes.map((k) => ({ ...k })) : [],
+        levelsKeyframes: prev?.levelsKeyframes
+          ? prev.levelsKeyframes.map((k) => ({ ...k, levels: { ...k.levels } }))
+          : [],
+        hsbKeyframes: prev?.hsbKeyframes
+          ? prev.hsbKeyframes.map((k) => ({ ...k, hsb: { ...k.hsb } }))
+          : [],
       };
       nextTracks.push(track);
       rows.push({
@@ -526,6 +562,16 @@ export function shiftClipSubtree(
         minAllowedDelta = -k.frame;
       }
     }
+    for (const k of track.levelsKeyframes ?? []) {
+      if (k.frame + minAllowedDelta < 0) {
+        minAllowedDelta = -k.frame;
+      }
+    }
+    for (const k of track.hsbKeyframes ?? []) {
+      if (k.frame + minAllowedDelta < 0) {
+        minAllowedDelta = -k.frame;
+      }
+    }
   }
   if (minAllowedDelta === 0) return data;
 
@@ -539,6 +585,12 @@ export function shiftClipSubtree(
       k.frame += minAllowedDelta;
     }
     for (const k of track.opacityKeyframes) {
+      k.frame += minAllowedDelta;
+    }
+    for (const k of track.levelsKeyframes ?? []) {
+      k.frame += minAllowedDelta;
+    }
+    for (const k of track.hsbKeyframes ?? []) {
       k.frame += minAllowedDelta;
     }
   }

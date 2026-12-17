@@ -42,6 +42,23 @@ export type BlendMode =
 
 export type MaskMode = "normal" | "clip" | "erase" | "alpha-mask";
 
+export interface LevelsEffect {
+  inBlack: number;
+  gamma: number;
+  inWhite: number;
+  outBlack: number;
+  outWhite: number;
+}
+
+export interface HsbEffect {
+  /** Hue shift in degrees (-180..180) */
+  hue: number;
+  /** Saturation adjustment (-100..100) */
+  saturation: number;
+  /** Brightness adjustment (-100..100) */
+  brightness: number;
+}
+
 export interface BaseNode {
   id: string;
   name: string;
@@ -52,6 +69,8 @@ export interface BaseNode {
   opacity: number;
   blendMode: BlendMode;
   maskMode: MaskMode;
+  levels?: LevelsEffect;
+  hsb?: HsbEffect;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -90,6 +109,20 @@ export interface TimelineOpacityKey {
   outEase: TimelineEaseSide;
 }
 
+export interface TimelineLevelsKey {
+  frame: number;
+  levels: LevelsEffect;
+  inEase: TimelineEaseSide;
+  outEase: TimelineEaseSide;
+}
+
+export interface TimelineHsbKey {
+  frame: number;
+  hsb: HsbEffect;
+  inEase: TimelineEaseSide;
+  outEase: TimelineEaseSide;
+}
+
 export interface TimelineTrack {
   id: string;
   nodeId: string;
@@ -98,6 +131,8 @@ export interface TimelineTrack {
   cels: TimelineCel[];
   keyframes: TimelineTransformKey[];
   opacityKeyframes: TimelineOpacityKey[];
+  levelsKeyframes?: TimelineLevelsKey[];
+  hsbKeyframes?: TimelineHsbKey[];
 }
 
 export interface TimelinePlayRange {
@@ -415,6 +450,10 @@ export interface SerializedNodeMeta {
   opacity: number;
   blendMode: BlendMode;
   maskMode: MaskMode;
+  locked?: boolean;
+  alphaLocked?: boolean;
+  levels?: LevelsEffect;
+  hsb?: HsbEffect;
   color: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -486,6 +525,10 @@ export interface HistoryEntry {
   label: string;
 }
 
+export type Handedness = "right" | "left";
+
+export type IconSet = "tabler" | "phosphor";
+
 export interface DocumentTabInfo {
   id: string;
   name: string;
@@ -499,6 +542,8 @@ export interface RightPanelConfig {
   title: string;
   /** Tabler SVG icon markup (18x18) */
   iconSvg: string;
+  /** Optional centralized icon ID for automatic preset switching */
+  iconId?: import("./icons").IconId;
   element: HTMLElement;
 }
 
@@ -586,8 +631,15 @@ export interface ViewportPointerPayload {
 
 export type SelectionPreview =
   | { kind: "rect"; rect: Rect }
-  | { kind: "lasso"; points: Array<{ x: number; y: number }> }
+  | {
+      kind: "lasso";
+      points: Array<{ x: number; y: number }>;
+      mask?: Uint8Array;
+      bounds?: Rect;
+    }
   | null;
+
+export type EyedropperSampleMode = "composite" | "raw";
 
 export interface ToolPixelPreview {
   kind: "draw" | "erase";
@@ -678,10 +730,13 @@ export interface CoreEventMap {
   "tool:select": { toolId: ToolId };
   "tool:brush-size": { size: number };
   "tool:brush-shape": { shape: BrushShape };
+  "tool:brush-opacity": { opacity: number };
   "tool:airbrush-params": AirbrushParams;
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
   "tool:lasso-state": { polygonal: boolean; mode: "replace" | "add" | "subtract" };
+  "tool:bucket-contiguous": { contiguous: boolean };
+  "tool:eyedropper-mode": { mode: EyedropperSampleMode };
   "tool:move-axis-lock": { axis: "h" | "v" | "nwse" | "nesw" | null };
   "tool:move-overlay": MoveOverlayState | null;
   "hotkeys:changed": Record<string, never>;
@@ -737,12 +792,15 @@ export interface CoreEventMap {
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };
+  "file:saving": { documentId: string };
   "file:saved": {
     documentId: string;
     name: string;
     filePath: string | null;
   };
   "transform:start": { layerId?: string };
+  "levels:open": { nodeId?: string; frame?: number };
+  "hsb:open": { nodeId?: string; frame?: number };
   "transform:state": {
     active: boolean;
     overlay: TransformOverlayState | null;
@@ -750,6 +808,8 @@ export interface CoreEventMap {
   "crop:state": CropOverlayState;
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
+  "settings:handedness-changed": { handedness: Handedness };
+  "settings:icon-set-changed": { iconSet: IconSet };
 }
 
 /**

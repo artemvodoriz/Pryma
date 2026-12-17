@@ -1,6 +1,9 @@
 export { AppShell } from "./AppShell";
 export {
+  applyCursorPreset,
+  buildIconCursor,
   buildSvgCursor,
+  buildToolCursorFromIcon,
   CURSOR_CROSSHAIR,
   CURSOR_EW_RESIZE,
   CURSOR_GRAB,
@@ -15,6 +18,15 @@ export {
   CURSOR_ROTATE,
 } from "./cursors";
 export {
+  getActiveIconSet,
+  getIconPaths,
+  getIconSvg,
+  refreshMountedIcons,
+  setActiveIconSet,
+  setIcon,
+  type IconId,
+} from "./icons";
+export {
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
   ensureUnifiedBounds,
@@ -24,10 +36,12 @@ export {
   type UnifiedLayerBuffer,
 } from "./layerOverscan";
 export {
+  attachFloatingWindowDrag,
   attachLabelScrub,
   createAnchorPicker,
   createSegmentedToggle,
   createToggleSwitch,
+  getViewportBottomRightPos,
   isInputFocused,
   type AnchorPickerHandle,
   type SegmentedToggleHandle,
@@ -35,7 +49,12 @@ export {
   type ToggleSwitchHandle,
 } from "./uiWidgets";
 export {
+  sampleReferenceColorAt,
+} from "./referenceSampler";
+export {
   createDefaultEaseSide,
+  evaluateHsbAtFrame,
+  evaluateLevelsAtFrame,
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
   evaluateTransformAtFrame,
@@ -44,11 +63,20 @@ export {
   type TimelineNodeOverride,
 } from "./timelineEval";
 export {
+  applyHsbToBuffer,
+  applyLevelsToBuffer,
   BLEND_MODE_LABELS,
   blendBufferOnto,
   blendPackedPixel,
+  cloneHsb,
+  cloneLevels,
   compositeNodeTree,
+  DEFAULT_HSB,
+  DEFAULT_LEVELS,
+  isDefaultHsb,
+  isDefaultLevels,
   MASK_MODE_LABELS,
+  sampleRawLayerPixel,
 } from "./blendOps";
 export {
   CommandManager,
@@ -111,10 +139,14 @@ export {
   type DocumentNode,
   type DocumentState,
   type DocumentTabInfo,
+  type EyedropperSampleMode,
   type FolderNode,
   type GuideLine,
   type GuideLineStyle,
+  type Handedness,
   type HistoryEntry,
+  type HsbEffect,
+  type IconSet,
   type LayerBadgeContributor,
   type LayerContextMenuContributor,
   type LayerContextMenuItem,
@@ -122,6 +154,7 @@ export {
   type LayerNode,
   type LayerOverscan,
   type LayoutSlots,
+  type LevelsEffect,
   type MaskMode,
   type MenuDropdownController,
   type MoveOverlayState,
@@ -141,7 +174,9 @@ export {
   type TimelineData,
   type TimelineEaseSide,
   type TimelineEaseType,
+  type TimelineHsbKey,
   type TimelineLayerRole,
+  type TimelineLevelsKey,
   type TimelineOpacityKey,
   type TimelinePlayRange,
   type TimelineTrack,

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { attachFloatingWindowDrag, setIcon } from "../../core";
 
 export interface SaveFileModalOptions {
   title: string;
@@ -9,9 +10,7 @@ export interface SaveFileModalOptions {
 
 const RECENT_DIRS_STORAGE_KEY = "pryma:recent-save-dirs";
 const MAX_RECENT_DIRS = 5;
-
-const FOLDER_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>';
+let lastSaveWindowPos: { left: number; top: number } | null = null;
 
 function getRecentSaveDirs(): string[] {
   try {
@@ -203,6 +202,9 @@ export async function openSaveFileModal(
     modal.append(titleEl, nameRow, folderRow, recentWrap, overwriteBar, footerEl);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
+    attachFloatingWindowDrag(modal, titleEl, lastSaveWindowPos, (pos) => {
+      lastSaveWindowPos = pos;
+    });
 
     const hideOverwriteWarning = () => {
       pendingOverwritePath = null;
@@ -238,7 +240,7 @@ export async function openSaveFileModal(
 
           const icon = document.createElement("span");
           icon.className = "pryma-save-recent-icon";
-          icon.innerHTML = FOLDER_SVG;
+          setIcon(icon, "folder");
 
           const lbl = document.createElement("span");
           lbl.className = "pryma-save-recent-label";

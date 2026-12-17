@@ -8,6 +8,8 @@ import {
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
   CURSOR_ROTATE,
+  getIconSvg,
+  setIcon,
   type AnchorPickerHandle,
   type PrymaHub,
   type PrymaModule,
@@ -16,22 +18,11 @@ import {
   type ViewportTransform,
 } from "../../core";
 
-const MAX_REF_DIM = 1500;
+const MAX_REF_DIM = 1000;
+const TARGET_MAX_DATA_URL_CHARS = 136_000; // ~100 KB binary payload
 const HANDLE_HIT_PX = 10;
 const BADGE_HIT_PX = 14;
 const BADGE_DIST_PX = 28;
-
-const REF_ICON_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" /></svg>';
-
-const EYE_OPEN_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
-
-const EYE_CLOSED_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" /><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87" /><path d="M3 3l18 18" /></svg>';
-
-const EDIT_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1" /><path d="M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415z" /></svg>';
 
 type DragMode =
   | "move"
@@ -72,7 +63,7 @@ let preferInternalClipboard = false;
 /**
  * Reference Board module (`mod-refboard`):
  * Floating, non-destructive reference images above canvas and pasteboard
- * with import optimization (max 1500px), drag-to-place, Transform + Opacity HUD,
+ * with import optimization (max 1000px, WebP/JPEG <= 100KB), drag-to-place, Transform + Opacity HUD,
  * cross-document Copy/Paste, Duplicate, and Copy to Layers.
  */
 export class RefBoardModule implements PrymaModule {
@@ -157,7 +148,7 @@ export class RefBoardModule implements PrymaModule {
     addBtn.type = "button";
     addBtn.className = "pryma-btn-compact";
     addBtn.textContent = "+ Add Image";
-    addBtn.title = "Import reference image (optimized to max 1500px)";
+    addBtn.title = "Import reference image (optimized to max 1000px)";
 
     this.pasteBtn = document.createElement("button");
     this.pasteBtn.type = "button";
@@ -190,7 +181,8 @@ export class RefBoardModule implements PrymaModule {
     this.hub.ui.registerRightPanel({
       id: "refboard",
       title: "References",
-      iconSvg: REF_ICON_SVG,
+      iconId: "refboardPanel",
+      iconSvg: getIconSvg("refboardPanel"),
       element: this.panelEl,
     });
   }
@@ -565,13 +557,34 @@ export class RefBoardModule implements PrymaModule {
       canvas.height = h;
       const ctx = canvas.getContext("2d");
       if (!ctx) return null;
+      ctx.fillStyle = "#232328";
+      ctx.fillRect(0, 0, w, h);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, w, h);
 
-      let dataUrl = canvas.toDataURL("image/webp", 0.85);
-      if (!dataUrl.startsWith("data:image/webp")) {
-        dataUrl = canvas.toDataURL("image/png");
+      const encodeLossy = (quality: number): string => {
+        const webp = canvas.toDataURL("image/webp", quality);
+        if (webp.startsWith("data:image/webp")) return webp;
+        return canvas.toDataURL("image/jpeg", quality);
+      };
+
+      let dataUrl = encodeLossy(0.68);
+      for (const q of [0.56, 0.44, 0.34]) {
+        if (dataUrl.length <= TARGET_MAX_DATA_URL_CHARS) break;
+        dataUrl = encodeLossy(q);
+      }
+
+      if (scale === 1 && blob.type.startsWith("image/")) {
+        const origDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error("FileReader failed"));
+          reader.readAsDataURL(blob);
+        });
+        if (origDataUrl && origDataUrl.length < dataUrl.length) {
+          dataUrl = origDataUrl;
+        }
       }
 
       return {
@@ -618,9 +631,11 @@ export class RefBoardModule implements PrymaModule {
       return;
     }
 
-    for (const ref of refs) {
+    for (let i = refs.length - 1; i >= 0; i--) {
+      const ref = refs[i];
       const row = document.createElement("div");
       row.className = "pryma-refboard-item";
+      row.dataset.refId = ref.id;
       if (this.editingRefId === ref.id) row.classList.add("is-editing");
 
       const thumb = document.createElement("img");
@@ -679,7 +694,7 @@ export class RefBoardModule implements PrymaModule {
         const visBtn = document.createElement("button");
         visBtn.type = "button";
         visBtn.className = "pryma-btn-compact pryma-refboard-icon-btn";
-        visBtn.innerHTML = ref.visible ? EYE_OPEN_SVG : EYE_CLOSED_SVG;
+        setIcon(visBtn, ref.visible ? "eyeOpen" : "eyeSlash", { strokeWidth: 1.75 });
         visBtn.title = ref.visible ? "Hide reference" : "Show reference";
         visBtn.addEventListener("click", () => {
           ref.visible = !ref.visible;
@@ -691,7 +706,7 @@ export class RefBoardModule implements PrymaModule {
         editBtn.className = `pryma-btn-compact pryma-refboard-icon-btn ${
           this.editingRefId === ref.id ? "is-active" : ""
         }`;
-        editBtn.innerHTML = EDIT_SVG;
+        setIcon(editBtn, "edit", { strokeWidth: 1.75 });
         editBtn.title = "Edit Transform & Opacity";
         editBtn.addEventListener("click", () => {
           if (this.editingRefId === ref.id) {
@@ -735,15 +750,72 @@ export class RefBoardModule implements PrymaModule {
     ghost.style.top = `${startEvent.clientY}px`;
     document.body.appendChild(ghost);
 
+    let dropTargetId: string | null = null;
+    let dropPos: "above" | "below" | null = null;
+
+    const clearDropHighlights = () => {
+      const items = this.listEl.querySelectorAll(".pryma-refboard-item");
+      for (const item of items) {
+        item.classList.remove("is-drop-above", "is-drop-below");
+      }
+    };
+
     const onMove = (ev: PointerEvent) => {
       ghost.style.left = `${ev.clientX}px`;
       ghost.style.top = `${ev.clientY}px`;
+
+      clearDropHighlights();
+      dropTargetId = null;
+      dropPos = null;
+
+      const listRect = this.listEl.getBoundingClientRect();
+      if (
+        ev.clientX >= listRect.left &&
+        ev.clientX <= listRect.right &&
+        ev.clientY >= listRect.top &&
+        ev.clientY <= listRect.bottom
+      ) {
+        const items = this.listEl.querySelectorAll<HTMLElement>(".pryma-refboard-item");
+        for (const item of items) {
+          const r = item.getBoundingClientRect();
+          if (ev.clientY >= r.top && ev.clientY <= r.bottom) {
+            const id = item.dataset.refId;
+            if (id && id !== ref.id) {
+              dropTargetId = id;
+              dropPos = ev.clientY < r.top + r.height / 2 ? "above" : "below";
+              item.classList.add(
+                dropPos === "above" ? "is-drop-above" : "is-drop-below"
+              );
+            }
+            break;
+          }
+        }
+      }
+      ghost.style.opacity = dropTargetId ? "0.45" : "0.9";
     };
 
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      clearDropHighlights();
       ghost.remove();
+
+      if (dropTargetId && dropPos) {
+        const current = [...this.hub.doc.getState().references];
+        const fromIdx = current.findIndex((r) => r.id === ref.id);
+        if (fromIdx >= 0) {
+          const [moved] = current.splice(fromIdx, 1);
+          const toIdx = current.findIndex((r) => r.id === dropTargetId);
+          if (toIdx >= 0) {
+            // List is rendered top-to-bottom in reverse of `references` array:
+            // "above" in UI = higher Z-order = after target in array (toIdx + 1)
+            const insertIdx = dropPos === "above" ? toIdx + 1 : toIdx;
+            current.splice(insertIdx, 0, moved);
+            this.hub.doc.setReferences(current);
+          }
+        }
+        return;
+      }
 
       const vpRect = this.hub.ui.viewport.getBoundingClientRect();
       if (

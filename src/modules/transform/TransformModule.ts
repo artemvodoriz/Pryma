@@ -10,6 +10,7 @@ import {
   CURSOR_ROTATE,
   isInputFocused,
   packRgba,
+  setIcon,
   type Command,
   type GuideLine,
   type PackedColor,
@@ -69,6 +70,8 @@ interface ActiveTransform {
   angleDeg: number;
   skewXDeg: number;
   skewYDeg: number;
+  flipX: boolean;
+  flipY: boolean;
   anchorRatioX: number;
   anchorRatioY: number;
 }
@@ -81,6 +84,8 @@ interface TransformSnapshot {
   angleDeg: number;
   skewXDeg: number;
   skewYDeg: number;
+  flipX: boolean;
+  flipY: boolean;
   anchorRatioX: number;
   anchorRatioY: number;
 }
@@ -101,6 +106,9 @@ export class TransformModule implements PrymaModule {
   private snapEnabled = true;
   private isShiftDown = false;
   private isAltDown = false;
+  private lastInsideClickAt = 0;
+  private lastInsideClickClientX = 0;
+  private lastInsideClickClientY = 0;
   private activeTool: ToolId = "pencil";
   private transform: ViewportTransform = {
     panX: 0,
@@ -123,6 +131,8 @@ export class TransformModule implements PrymaModule {
   private angleInput!: HTMLInputElement;
   private skewXInput!: HTMLInputElement;
   private skewYInput!: HTMLInputElement;
+  private flipXBtn!: HTMLButtonElement;
+  private flipYBtn!: HTMLButtonElement;
   private samplingMode: TransformSamplingMode = "rotsprite";
   private readonly samplingButtons = new Map<TransformSamplingMode, HTMLButtonElement>();
   private readonly unsubscribers: Array<() => void> = [];
@@ -283,6 +293,35 @@ export class TransformModule implements PrymaModule {
     attachLabelScrub(syLbl, this.skewYInput, { dispatchChangeLive: true });
     syGroup.append(syLbl, this.skewYInput);
 
+    const flipGroup = document.createElement("div");
+    flipGroup.className = "pryma-option-group";
+
+    this.flipXBtn = document.createElement("button");
+    this.flipXBtn.type = "button";
+    this.flipXBtn.className = "pryma-option-btn";
+    this.flipXBtn.title = "Flip Horizontal";
+    setIcon(this.flipXBtn, "flipH");
+    this.flipXBtn.addEventListener("click", () => {
+      if (!this.active) return;
+      this.active.flipX = !this.active.flipX;
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+
+    this.flipYBtn = document.createElement("button");
+    this.flipYBtn.type = "button";
+    this.flipYBtn.className = "pryma-option-btn";
+    this.flipYBtn.title = "Flip Vertical";
+    setIcon(this.flipYBtn, "flipV");
+    this.flipYBtn.addEventListener("click", () => {
+      if (!this.active) return;
+      this.active.flipY = !this.active.flipY;
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+
+    flipGroup.append(this.flipXBtn, this.flipYBtn);
+
     const methodGroup = document.createElement("div");
     methodGroup.className = "pryma-option-group";
     const methods: Array<{ mode: TransformSamplingMode; label: string; title: string }> = [
@@ -343,6 +382,7 @@ export class TransformModule implements PrymaModule {
       aGroup,
       sxGroup,
       syGroup,
+      flipGroup,
       methodGroup,
       applyBtn,
       cancelBtn
@@ -583,12 +623,15 @@ export class TransformModule implements PrymaModule {
       angleDeg: 0,
       skewXDeg: 0,
       skewYDeg: 0,
+      flipX: false,
+      flipY: false,
       anchorRatioX: 0.5,
       anchorRatioY: 0.5,
     };
 
     this.localHistory = [];
     this.localHistoryIndex = -1;
+    this.lastInsideClickAt = 0;
     this.hudEl.style.display = "flex";
     this.syncInputs();
     this.applyPreview();
@@ -653,6 +696,7 @@ export class TransformModule implements PrymaModule {
     this.drag = null;
     this.localHistory = [];
     this.localHistoryIndex = -1;
+    this.lastInsideClickAt = 0;
     this.hudEl.style.display = "none";
     this.hub.events.emit("transform:state", { active: false, overlay: null });
   }
@@ -736,6 +780,25 @@ export class TransformModule implements PrymaModule {
     }
 
     if (hit.inside) {
+      const now = performance.now();
+      if (
+        now - this.lastInsideClickAt <= 350 &&
+        Math.hypot(
+          e.clientX - this.lastInsideClickClientX,
+          e.clientY - this.lastInsideClickClientY
+        ) <= 6
+      ) {
+        this.lastInsideClickAt = 0;
+        this.drag = null;
+        if (document.activeElement instanceof HTMLInputElement) {
+          document.activeElement.dispatchEvent(new Event("change"));
+        }
+        this.commitTransform();
+        return;
+      }
+      this.lastInsideClickAt = now;
+      this.lastInsideClickClientX = e.clientX;
+      this.lastInsideClickClientY = e.clientY;
       this.drag = {
         kind: "move",
         startX: e.x,
@@ -1042,18 +1105,26 @@ export class TransformModule implements PrymaModule {
       const sampleW = useRot ? rot!.width : tr.srcW;
       const sampleH = useRot ? rot!.height : tr.srcH;
 
-      const stepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
-      const stepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
-      const stepYx = l0 && ly1 ? ((ly1.x - l0.x) / tr.width) * sampleW : 0;
-      const stepYy = l0 && ly1 ? ((ly1.y - l0.y) / tr.height) * sampleH : 0;
+      const rawStepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
+      const rawStepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
+      const rawStepYx = l0 && ly1 ? ((ly1.x - l0.x) / tr.width) * sampleW : 0;
+      const rawStepYy = l0 && ly1 ? ((ly1.y - l0.y) / tr.height) * sampleH : 0;
+      const stepXx = tr.flipX ? -rawStepXx : rawStepXx;
+      const stepXy = tr.flipY ? -rawStepXy : rawStepXy;
+      const stepYx = tr.flipX ? -rawStepYx : rawStepYx;
+      const stepYy = tr.flipY ? -rawStepYy : rawStepYy;
 
       for (let py = minPY; py <= maxPY; py++) {
         for (let px = minPX; px <= maxPX; px++) {
           const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
           if (!local) continue;
 
-          const fx = (local.x / tr.width) * sampleW;
-          const fy = (local.y / tr.height) * sampleH;
+          const fx = tr.flipX
+            ? ((tr.width - local.x) / tr.width) * sampleW
+            : (local.x / tr.width) * sampleW;
+          const fy = tr.flipY
+            ? ((tr.height - local.y) / tr.height) * sampleH
+            : (local.y / tr.height) * sampleH;
 
           let src: number;
           if (useRot) {
@@ -1370,6 +1441,8 @@ export class TransformModule implements PrymaModule {
     this.angleInput.value = String(Math.round(this.active.angleDeg));
     this.skewXInput.value = String(Math.round(this.active.skewXDeg));
     this.skewYInput.value = String(Math.round(this.active.skewYDeg));
+    this.flipXBtn.classList.toggle("is-active", this.active.flipX);
+    this.flipYBtn.classList.toggle("is-active", this.active.flipY);
   }
 
   private getAnchorWorld(tr: ActiveTransform): { x: number; y: number } {
@@ -1568,6 +1641,8 @@ export class TransformModule implements PrymaModule {
       angleDeg: this.active.angleDeg,
       skewXDeg: this.active.skewXDeg,
       skewYDeg: this.active.skewYDeg,
+      flipX: this.active.flipX,
+      flipY: this.active.flipY,
       anchorRatioX: this.active.anchorRatioX,
       anchorRatioY: this.active.anchorRatioY,
     };
@@ -1582,6 +1657,8 @@ export class TransformModule implements PrymaModule {
       current.angleDeg === snap.angleDeg &&
       current.skewXDeg === snap.skewXDeg &&
       current.skewYDeg === snap.skewYDeg &&
+      current.flipX === snap.flipX &&
+      current.flipY === snap.flipY &&
       current.anchorRatioX === snap.anchorRatioX &&
       current.anchorRatioY === snap.anchorRatioY
     ) {
@@ -1614,6 +1691,8 @@ export class TransformModule implements PrymaModule {
     this.active.angleDeg = snap.angleDeg;
     this.active.skewXDeg = snap.skewXDeg;
     this.active.skewYDeg = snap.skewYDeg;
+    this.active.flipX = snap.flipX;
+    this.active.flipY = snap.flipY;
     this.active.anchorRatioX = snap.anchorRatioX;
     this.active.anchorRatioY = snap.anchorRatioY;
     this.applyPreview();

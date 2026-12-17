@@ -1,5 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { isInputFocused, type PrymaHub, type PrymaModule } from "../../core";
+import {
+  getIconSvg,
+  isInputFocused,
+  setIcon,
+  type PrymaHub,
+  type PrymaModule,
+} from "../../core";
 
 /**
  * History module: renders the History panel in the right dock
@@ -12,6 +18,7 @@ export class HistoryModule implements PrymaModule {
   private panelEl!: HTMLElement;
   private undoBtn!: HTMLButtonElement;
   private redoBtn!: HTMLButtonElement;
+  private clearBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
   private isTransforming = false;
   private lastUndoRedoAt = 0;
@@ -60,7 +67,17 @@ export class HistoryModule implements PrymaModule {
     this.redoBtn.title = "Redo (Ctrl/Cmd+Shift+Z)";
     this.redoBtn.addEventListener("click", () => this.hub.history.redo());
 
-    actions.append(this.undoBtn, this.redoBtn);
+    this.clearBtn = document.createElement("button");
+    this.clearBtn.type = "button";
+    this.clearBtn.className = "pryma-icon-btn";
+    setIcon(this.clearBtn, "trash", { size: 13, strokeWidth: 2 });
+    this.clearBtn.title = "Clear Document History";
+    this.clearBtn.addEventListener("click", () => {
+      if (this.hub.isGlobalHistoryLocked || this.isTransforming) return;
+      this.hub.doc.clearHistory();
+    });
+
+    actions.append(this.undoBtn, this.redoBtn, this.clearBtn);
     header.append(title, actions);
 
     this.listEl = document.createElement("div");
@@ -70,15 +87,15 @@ export class HistoryModule implements PrymaModule {
     this.hub.ui.registerRightPanel({
       id: "history",
       title: "History",
-      iconSvg:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8l0 4l2 2"/><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/></svg>',
+      iconId: "historyPanel",
+      iconSvg: getIconSvg("historyPanel"),
       element: this.panelEl,
     });
   }
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (this.isTransforming) return;
+      if (this.isTransforming || this.hub.isGlobalHistoryLocked) return;
       if (!this.hub.doc.hasActiveDocument()) return;
       if (isInputFocused(e.target)) return;
       if (this.hub.hotkeys.matches(e, "edit.undo")) {
@@ -100,7 +117,7 @@ export class HistoryModule implements PrymaModule {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       let unlisten: (() => void) | null = null;
       void listen<string>("menu-action", (event) => {
-        if (this.isTransforming) return;
+        if (this.isTransforming || this.hub.isGlobalHistoryLocked) return;
         if (!this.hub.doc.hasActiveDocument()) return;
         if (isInputFocused(document.activeElement)) return;
         if (performance.now() - this.lastUndoRedoAt < 80) return;
@@ -136,6 +153,8 @@ export class HistoryModule implements PrymaModule {
 
     this.undoBtn.disabled = !this.hub.history.canUndo();
     this.redoBtn.disabled = !this.hub.history.canRedo();
+    this.clearBtn.disabled =
+      !this.hub.doc.hasActiveDocument() || entries.length === 0;
 
     this.listEl.innerHTML = "";
 

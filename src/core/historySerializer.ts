@@ -1,4 +1,5 @@
 import type { DocumentStore } from "./DocumentStore";
+import { cloneHsb, cloneLevels } from "./blendOps";
 import { cloneLayerOverscan } from "./layerOverscan";
 import type {
   Command,
@@ -98,6 +99,9 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
         opacity: n.opacity,
         blendMode: n.blendMode,
         maskMode: n.maskMode,
+        locked: n.locked || undefined,
+        levels: n.levels ? cloneLevels(n.levels) : undefined,
+        hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
         color: n.color ?? null,
         isAnimated: n.isAnimated,
         timelineRole: n.timelineRole,
@@ -114,6 +118,10 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
       opacity: n.opacity,
       blendMode: n.blendMode,
       maskMode: n.maskMode,
+      locked: n.locked || undefined,
+      alphaLocked: n.alphaLocked || undefined,
+      levels: n.levels ? cloneLevels(n.levels) : undefined,
+      hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
       color: n.color ?? null,
       isAnimated: n.isAnimated,
       timelineRole: n.timelineRole,
@@ -177,9 +185,34 @@ function serializeFullLayersMap(
   return out;
 }
 
+function hasSameLayerIds(
+  a: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>,
+  b: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a.keys()) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+function collectExistingLayerNodes(
+  nodes: DocumentNode[],
+  out: Map<string, LayerNode>
+): void {
+  for (const n of nodes) {
+    if (n.kind === "folder") {
+      collectExistingLayerNodes(n.children, out);
+    } else {
+      out.set(n.id, n);
+    }
+  }
+}
+
 function rebuildNodesFromMeta(
   tree: SerializedNodeMeta[],
-  layerMap: Map<string, SerializedFullLayer>
+  layerMap: Map<string, SerializedFullLayer>,
+  existingLayers: Map<string, LayerNode>
 ): DocumentNode[] {
   return tree.map((meta): DocumentNode => {
     if (meta.kind === "folder") {
@@ -191,16 +224,20 @@ function rebuildNodesFromMeta(
         opacity: meta.opacity,
         blendMode: meta.blendMode,
         maskMode: meta.maskMode,
+        locked: meta.locked,
+        levels: meta.levels ? cloneLevels(meta.levels) : undefined,
+        hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
         color: meta.color,
         isAnimated: meta.isAnimated,
         timelineRole: meta.timelineRole,
         parentId: meta.parentId,
         expanded: meta.expanded ?? true,
-        children: rebuildNodesFromMeta(meta.children ?? [], layerMap),
+        children: rebuildNodesFromMeta(meta.children ?? [], layerMap, existingLayers),
       };
       return f;
     }
     const raw = layerMap.get(meta.id);
+    const existing = existingLayers.get(meta.id);
     const l: LayerNode = {
       id: meta.id,
       kind: "layer",
@@ -209,12 +246,24 @@ function rebuildNodesFromMeta(
       opacity: meta.opacity,
       blendMode: meta.blendMode,
       maskMode: meta.maskMode,
+      locked: meta.locked,
+      alphaLocked: meta.alphaLocked,
+      levels: meta.levels ? cloneLevels(meta.levels) : undefined,
+      hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
       color: meta.color,
       isAnimated: meta.isAnimated,
       timelineRole: meta.timelineRole,
       parentId: meta.parentId,
-      pixels: raw ? base64ToUint32(raw.pixelsBase64) : new Uint32Array(0),
-      overscan: deserializeOverscan(raw?.overscan),
+      pixels: raw
+        ? base64ToUint32(raw.pixelsBase64)
+        : existing
+          ? new Uint32Array(existing.pixels)
+          : new Uint32Array(0),
+      overscan: raw
+        ? deserializeOverscan(raw.overscan)
+        : existing
+          ? cloneLayerOverscan(existing.overscan)
+          : undefined,
     };
     return l;
   });
@@ -236,6 +285,11 @@ export function computeHistoryStep(
     prev.activeNodeId !== nextCache.activeNodeId ||
     prev.treeJson !== nextCache.treeJson;
 
+  const sameLayers =
+    prev.width === nextCache.width &&
+    prev.height === nextCache.height &&
+    hasSameLayerIds(prev.layers, nextCache.layers);
+
   if (structureChanged) {
     step.structure = {
       before: {
@@ -243,18 +297,20 @@ export function computeHistoryStep(
         height: prev.height,
         activeNodeId: prev.activeNodeId,
         tree: prev.tree,
-        layers: serializeFullLayersMap(prev.layers),
+        layers: sameLayers ? [] : serializeFullLayersMap(prev.layers),
       },
       after: {
         width: nextCache.width,
         height: nextCache.height,
         activeNodeId: nextCache.activeNodeId,
         tree: nextCache.tree,
-        layers: serializeFullLayersMap(nextCache.layers),
+        layers: sameLayers ? [] : serializeFullLayersMap(nextCache.layers),
       },
     };
     hasChanges = true;
-  } else {
+  }
+
+  if (!structureChanged || sameLayers) {
     const pixelDiffs: SerializedPixelDiff[] = [];
     const overscanDiffs: SerializedOverscanDiff[] = [];
     const w = nextCache.width;
@@ -340,7 +396,11 @@ export function reconstructCommand(
     for (const l of snap.layers) {
       layerMap.set(l.id, l);
     }
-    const nodes = rebuildNodesFromMeta(snap.tree, layerMap);
+    const existingLayers = new Map<string, LayerNode>();
+    if (snap.layers.length === 0) {
+      collectExistingLayerNodes(doc.getState().nodes, existingLayers);
+    }
+    const nodes = rebuildNodesFromMeta(snap.tree, layerMap, existingLayers);
     doc.applySerializedStructure(snap.width, snap.height, snap.activeNodeId, nodes);
   };
 
