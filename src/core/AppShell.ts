@@ -332,6 +332,7 @@ export class AppShell {
     this.centerCol.style.display = hasDoc ? "flex" : "none";
     this.rightPanels.style.display = hasDoc ? "" : "none";
     this.statusBar.style.display = hasDoc ? "flex" : "none";
+    this.rightDock.setCanvasActive(hasDoc);
   }
 
   private syncToolOptionsVisibility(): void {

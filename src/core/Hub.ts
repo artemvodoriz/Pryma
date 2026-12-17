@@ -40,8 +40,8 @@ export class PrymaHub {
   /** Active user handedness ("right" by default, or "left"). */
   handedness: Handedness = "right";
 
-  /** Maximum in-memory history steps (default 100). */
-  maxHistorySteps = 100;
+  /** Maximum in-memory history steps (default 50). */
+  maxHistorySteps = 50;
 
   /** Whether to persist recent history states inside .pryma files. */
   saveHistoryInFile = true;
@@ -69,6 +69,9 @@ export class PrymaHub {
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
     this.history = new CommandManager(this.events, this.maxHistorySteps);
+    this.history.setSerializedHistoryLimit(
+      this.saveHistoryInFile ? this.savedHistoryStates : 0
+    );
     this.doc = new DocumentStore(this.events, this.history);
     this.registry = new ModuleRegistry();
     this.shell = new AppShell(root, this.events, this.doc);

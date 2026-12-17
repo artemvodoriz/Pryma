@@ -1,3 +1,5 @@
+import type { CompressedPixelBlob } from "./pixelBlobCodec";
+
 /**
  * Packed 32-bit color in little-endian ABGR format (0xAABBGGRR),
  * matching Canvas2D ImageData Uint32Array layout for zero-copy rendering.
@@ -424,8 +426,14 @@ export interface DocumentState {
 export interface SerializedPixelDiff {
   layerId: string;
   rect: Rect;
-  beforeBase64: string;
-  afterBase64: string;
+  beforeBase64?: string;
+  afterBase64?: string;
+  beforePixels?: Uint32Array;
+  afterPixels?: Uint32Array;
+  beforeCompressed?: CompressedPixelBlob;
+  afterCompressed?: CompressedPixelBlob;
+  beforeBlobId?: number;
+  afterBlobId?: number;
 }
 
 export interface SerializedOverscanData {
@@ -433,7 +441,10 @@ export interface SerializedOverscanData {
   offsetY: number;
   width: number;
   height: number;
-  pixelsBase64: string;
+  pixelsBase64?: string;
+  pixels?: Uint32Array;
+  compressed?: CompressedPixelBlob;
+  blobId?: number;
 }
 
 export interface SerializedOverscanDiff {
@@ -464,7 +475,10 @@ export interface SerializedNodeMeta {
 
 export interface SerializedFullLayer {
   id: string;
-  pixelsBase64: string;
+  pixelsBase64?: string;
+  pixels?: Uint32Array;
+  compressed?: CompressedPixelBlob;
+  blobId?: number;
   overscan?: SerializedOverscanData | null;
 }
 
@@ -771,6 +785,9 @@ export interface CoreEventMap {
     color: string;
     style: GuideLineStyle;
     opacity: number;
+  };
+  "tabs:will-change": {
+    fromTabId: string;
   };
   "tabs:changed": {
     tabs: DocumentTabInfo[];

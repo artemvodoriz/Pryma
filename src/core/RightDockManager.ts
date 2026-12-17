@@ -32,6 +32,7 @@ export class RightDockManager {
   private iconOrder: string[] = [];
   private pinnedOrder: string[] = [];
   private openFlyoutId: string | null = null;
+  private canvasActive = true;
   private savedLayout: SavedDockLayout;
   private dockWidth = MIN_DOCK_WIDTH;
 
@@ -157,12 +158,26 @@ export class RightDockManager {
     this.flyoutEl.remove();
   }
 
+  /**
+   * Controls whether the canvas workspace is active.
+   * When switching away (e.g., to the Gallery), any open flyout popover is closed
+   * so canvas panels never overlap non-canvas views.
+   */
+  setCanvasActive(active: boolean): void {
+    if (this.canvasActive === active) return;
+    this.canvasActive = active;
+    if (!active) {
+      this.openFlyoutId = null;
+      this.render();
+    }
+  }
+
   private getZone(panelId: string): DockZone {
     return this.pinnedOrder.includes(panelId) ? "pinned" : "icon";
   }
 
   private toggleFlyout(panelId: string): void {
-    if (this.getZone(panelId) !== "icon") return;
+    if (!this.canvasActive || this.getZone(panelId) !== "icon") return;
     this.openFlyoutId = this.openFlyoutId === panelId ? null : panelId;
     this.render();
   }
@@ -531,9 +546,13 @@ export class RightDockManager {
     this.iconDockEl.appendChild(this.iconInsertLineEl);
     this.iconDockWrap.hidden = this.iconOrder.length === 0;
 
-    // 2. Render flyout if an icon panel is open
+    // 2. Render flyout if an icon panel is open and canvas is active
     this.flyoutEl.innerHTML = "";
-    if (this.openFlyoutId && this.iconOrder.includes(this.openFlyoutId)) {
+    if (
+      this.canvasActive &&
+      this.openFlyoutId &&
+      this.iconOrder.includes(this.openFlyoutId)
+    ) {
       const entry = this.panels.get(this.openFlyoutId);
       if (entry) {
         this.flyoutEl.append(this.flyoutResizeEl, entry.config.element);

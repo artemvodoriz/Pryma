@@ -4,6 +4,7 @@ import type {
   DocumentNode,
   DocumentStore,
   FolderNode,
+  LayerNode,
   MaskMode,
   TimelineData,
   TimelineLayerRole,
@@ -345,6 +346,59 @@ export function createUngroupFolderCommand(
       );
       for (let i = 0; i < childIds.length; i++) {
         doc.moveNode(childIds[i], folder.id, i);
+      }
+      restoreTimelineRoles(doc, beforeRoles);
+      doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
+      doc.setActiveNode(prevActiveId);
+    },
+  };
+}
+
+/**
+ * Creates an undoable command that merges multiple selected nodes into a single layer.
+ */
+export function createMergeNodesCommand(
+  doc: DocumentStore,
+  entries: GroupEntrySource[],
+  mergedLayer: LayerNode,
+  targetParentId: string | null,
+  targetIndex: number,
+  prevActiveId: string | null
+): Command {
+  const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
+  const beforeRoles = captureTimelineRoles(doc);
+  let removedSnapshots: Array<{
+    node: DocumentNode;
+    parentId: string | null;
+    index: number;
+  }> = [];
+
+  return {
+    id: crypto.randomUUID(),
+    label: "Merge Layers",
+    execute(): void {
+      doc.insertNode(mergedLayer, targetParentId, targetIndex);
+      const snapshots: Array<{
+        node: DocumentNode;
+        parentId: string | null;
+        index: number;
+      }> = [];
+      for (const entry of entries) {
+        const removed = doc.removeNode(entry.id);
+        if (removed) {
+          snapshots.push(removed);
+        }
+      }
+      if (removedSnapshots.length === 0) {
+        removedSnapshots = snapshots;
+      }
+      doc.setActiveNode(mergedLayer.id);
+    },
+    undo(): void {
+      doc.removeNode(mergedLayer.id);
+      for (let i = removedSnapshots.length - 1; i >= 0; i--) {
+        const snap = removedSnapshots[i];
+        doc.insertNode(snap.node, snap.parentId, snap.index);
       }
       restoreTimelineRoles(doc, beforeRoles);
       doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);

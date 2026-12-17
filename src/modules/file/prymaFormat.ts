@@ -1,4 +1,14 @@
-import { DEFAULT_GUIDE_COLOR } from "../../core";
+import {
+  DEFAULT_GUIDE_COLOR,
+  compressBytes,
+  decodePixelBlob,
+  decompressBytes,
+  detectCompressionMethod,
+  encodePixelBlob,
+  hashUint32Array,
+  uint32ArraysEqual,
+  type CompressedPixelBlob,
+} from "../../core";
 import type {
   BlendMode,
   DocumentNode,
@@ -33,13 +43,15 @@ interface SerializedLayer {
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
   parentId: string | null;
-  pixelsBase64: string;
+  pixelsBase64?: string;
+  pixelsBlobId?: number;
   overscan?: {
     offsetX: number;
     offsetY: number;
     width: number;
     height: number;
-    pixelsBase64: string;
+    pixelsBase64?: string;
+    pixelsBlobId?: number;
   };
 }
 
@@ -66,7 +78,7 @@ interface SerializedFolder {
 type SerializedNode = SerializedLayer | SerializedFolder;
 
 interface PrymaManifestV1 {
-  prymaVersion: 1;
+  prymaVersion: 1 | 2;
   id: string;
   name: string;
   width: number;
@@ -83,12 +95,369 @@ interface PrymaManifestV1 {
   history?: SerializedHistoryData;
 }
 
+const PRYM_MAGIC_0 = 0x50; // 'P'
+const PRYM_MAGIC_1 = 0x52; // 'R'
+const PRYM_MAGIC_2 = 0x59; // 'Y'
+const PRYM_MAGIC_3 = 0x4d; // 'M'
+const PRYM_VERSION_2 = 2;
+
+interface BlobEntry {
+  pixels?: Uint32Array;
+  precompressed?: CompressedPixelBlob;
+  width: number;
+  height: number;
+  hash: number;
+}
+
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a === b) return true;
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+class BlobPool {
+  readonly entries: BlobEntry[] = [];
+  private readonly buckets = new Map<number, number[]>();
+
+  register(pixels: Uint32Array, width: number, height: number): number {
+    const hash = hashUint32Array(pixels);
+    const bucket = this.buckets.get(hash);
+    if (bucket) {
+      for (const idx of bucket) {
+        const existing = this.entries[idx];
+        if (
+          existing.pixels &&
+          existing.width === width &&
+          existing.height === height &&
+          uint32ArraysEqual(existing.pixels, pixels)
+        ) {
+          return idx;
+        }
+      }
+    }
+    const id = this.entries.length;
+    this.entries.push({ pixels, width, height, hash });
+    if (bucket) {
+      bucket.push(id);
+    } else {
+      this.buckets.set(hash, [id]);
+    }
+    return id;
+  }
+
+  registerPrecompressed(blob: CompressedPixelBlob): number {
+    const bucket = this.buckets.get(blob.hash);
+    if (bucket) {
+      for (const idx of bucket) {
+        const existing = this.entries[idx];
+        if (
+          existing.precompressed &&
+          existing.precompressed.origW === blob.origW &&
+          existing.precompressed.origH === blob.origH &&
+          existing.precompressed.trimX === blob.trimX &&
+          existing.precompressed.trimY === blob.trimY &&
+          existing.precompressed.trimW === blob.trimW &&
+          existing.precompressed.trimH === blob.trimH &&
+          existing.precompressed.filterType === blob.filterType &&
+          existing.precompressed.compMethod === blob.compMethod &&
+          uint8ArraysEqual(existing.precompressed.compressed, blob.compressed)
+        ) {
+          return idx;
+        }
+      }
+    }
+    const id = this.entries.length;
+    this.entries.push({
+      precompressed: blob,
+      width: blob.origW,
+      height: blob.origH,
+      hash: blob.hash,
+    });
+    if (bucket) {
+      bucket.push(id);
+    } else {
+      this.buckets.set(blob.hash, [id]);
+    }
+    return id;
+  }
+}
+
+function resolvePixelsFromHistoryRef(
+  pixels?: Uint32Array,
+  b64?: string
+): Uint32Array {
+  if (pixels) return pixels;
+  if (b64) return base64ToUint32(b64, Math.floor((b64.length * 3) / 4 / 4));
+  return new Uint32Array(0);
+}
+
+function registerHistoryBuffer(
+  pool: BlobPool,
+  width: number,
+  height: number,
+  compressed?: CompressedPixelBlob,
+  pixels?: Uint32Array,
+  b64?: string
+): number {
+  if (compressed) {
+    return pool.registerPrecompressed(compressed);
+  }
+  return pool.register(resolvePixelsFromHistoryRef(pixels, b64), width, height);
+}
+
+function externalizeHistory(
+  history: SerializedHistoryData | undefined,
+  pool: BlobPool
+): SerializedHistoryData | undefined {
+  if (!history) return undefined;
+  return {
+    index: history.index,
+    steps: history.steps.map((step) => ({
+      id: step.id,
+      label: step.label,
+      ...(step.timeline ? { timeline: step.timeline } : {}),
+      ...(step.pixelDiffs
+        ? {
+            pixelDiffs: step.pixelDiffs.map((d) => ({
+              layerId: d.layerId,
+              rect: d.rect,
+              beforeBlobId: registerHistoryBuffer(
+                pool,
+                d.rect.w,
+                d.rect.h,
+                d.beforeCompressed,
+                d.beforePixels,
+                d.beforeBase64
+              ),
+              afterBlobId: registerHistoryBuffer(
+                pool,
+                d.rect.w,
+                d.rect.h,
+                d.afterCompressed,
+                d.afterPixels,
+                d.afterBase64
+              ),
+            })),
+          }
+        : {}),
+      ...(step.overscanDiffs
+        ? {
+            overscanDiffs: step.overscanDiffs.map((od) => ({
+              layerId: od.layerId,
+              before: od.before
+                ? {
+                    offsetX: od.before.offsetX,
+                    offsetY: od.before.offsetY,
+                    width: od.before.width,
+                    height: od.before.height,
+                    blobId: registerHistoryBuffer(
+                      pool,
+                      od.before.width,
+                      od.before.height,
+                      od.before.compressed,
+                      od.before.pixels,
+                      od.before.pixelsBase64
+                    ),
+                  }
+                : null,
+              after: od.after
+                ? {
+                    offsetX: od.after.offsetX,
+                    offsetY: od.after.offsetY,
+                    width: od.after.width,
+                    height: od.after.height,
+                    blobId: registerHistoryBuffer(
+                      pool,
+                      od.after.width,
+                      od.after.height,
+                      od.after.compressed,
+                      od.after.pixels,
+                      od.after.pixelsBase64
+                    ),
+                  }
+                : null,
+            })),
+          }
+        : {}),
+      ...(step.structure
+        ? {
+            structure: {
+              before: {
+                width: step.structure.before.width,
+                height: step.structure.before.height,
+                activeNodeId: step.structure.before.activeNodeId,
+                tree: step.structure.before.tree,
+                layers: step.structure.before.layers.map((l) => ({
+                  id: l.id,
+                  blobId: registerHistoryBuffer(
+                    pool,
+                    step.structure!.before.width,
+                    step.structure!.before.height,
+                    l.compressed,
+                    l.pixels,
+                    l.pixelsBase64
+                  ),
+                  overscan: l.overscan
+                    ? {
+                        offsetX: l.overscan.offsetX,
+                        offsetY: l.overscan.offsetY,
+                        width: l.overscan.width,
+                        height: l.overscan.height,
+                        blobId: registerHistoryBuffer(
+                          pool,
+                          l.overscan.width,
+                          l.overscan.height,
+                          l.overscan.compressed,
+                          l.overscan.pixels,
+                          l.overscan.pixelsBase64
+                        ),
+                      }
+                    : null,
+                })),
+              },
+              after: {
+                width: step.structure.after.width,
+                height: step.structure.after.height,
+                activeNodeId: step.structure.after.activeNodeId,
+                tree: step.structure.after.tree,
+                layers: step.structure.after.layers.map((l) => ({
+                  id: l.id,
+                  blobId: registerHistoryBuffer(
+                    pool,
+                    step.structure!.after.width,
+                    step.structure!.after.height,
+                    l.compressed,
+                    l.pixels,
+                    l.pixelsBase64
+                  ),
+                  overscan: l.overscan
+                    ? {
+                        offsetX: l.overscan.offsetX,
+                        offsetY: l.overscan.offsetY,
+                        width: l.overscan.width,
+                        height: l.overscan.height,
+                        blobId: registerHistoryBuffer(
+                          pool,
+                          l.overscan.width,
+                          l.overscan.height,
+                          l.overscan.compressed,
+                          l.overscan.pixels,
+                          l.overscan.pixelsBase64
+                        ),
+                      }
+                    : null,
+                })),
+              },
+            },
+          }
+        : {}),
+    })),
+  };
+}
+
+function restoreHistoryFromBlobs(
+  history: SerializedHistoryData | undefined,
+  blobs: Uint32Array[]
+): SerializedHistoryData | undefined {
+  if (!history) return undefined;
+  const pickBlob = (id?: number, b64?: string): Uint32Array => {
+    if (typeof id === "number" && blobs[id]) return blobs[id];
+    if (b64) return base64ToUint32(b64, Math.floor((b64.length * 3) / 4 / 4));
+    return new Uint32Array(0);
+  };
+  return {
+    index: history.index,
+    steps: history.steps.map((step) => ({
+      id: step.id,
+      label: step.label,
+      ...(step.timeline ? { timeline: step.timeline } : {}),
+      ...(step.pixelDiffs
+        ? {
+            pixelDiffs: step.pixelDiffs.map((d) => ({
+              layerId: d.layerId,
+              rect: d.rect,
+              beforePixels: pickBlob(d.beforeBlobId, d.beforeBase64),
+              afterPixels: pickBlob(d.afterBlobId, d.afterBase64),
+            })),
+          }
+        : {}),
+      ...(step.overscanDiffs
+        ? {
+            overscanDiffs: step.overscanDiffs.map((od) => ({
+              layerId: od.layerId,
+              before: od.before
+                ? {
+                    offsetX: od.before.offsetX,
+                    offsetY: od.before.offsetY,
+                    width: od.before.width,
+                    height: od.before.height,
+                    pixels: pickBlob(od.before.blobId, od.before.pixelsBase64),
+                  }
+                : null,
+              after: od.after
+                ? {
+                    offsetX: od.after.offsetX,
+                    offsetY: od.after.offsetY,
+                    width: od.after.width,
+                    height: od.after.height,
+                    pixels: pickBlob(od.after.blobId, od.after.pixelsBase64),
+                  }
+                : null,
+            })),
+          }
+        : {}),
+      ...(step.structure
+        ? {
+            structure: {
+              before: {
+                ...step.structure.before,
+                layers: step.structure.before.layers.map((l) => ({
+                  id: l.id,
+                  pixels: pickBlob(l.blobId, l.pixelsBase64),
+                  overscan: l.overscan
+                    ? {
+                        offsetX: l.overscan.offsetX,
+                        offsetY: l.overscan.offsetY,
+                        width: l.overscan.width,
+                        height: l.overscan.height,
+                        pixels: pickBlob(l.overscan.blobId, l.overscan.pixelsBase64),
+                      }
+                    : null,
+                })),
+              },
+              after: {
+                ...step.structure.after,
+                layers: step.structure.after.layers.map((l) => ({
+                  id: l.id,
+                  pixels: pickBlob(l.blobId, l.pixelsBase64),
+                  overscan: l.overscan
+                    ? {
+                        offsetX: l.overscan.offsetX,
+                        offsetY: l.overscan.offsetY,
+                        width: l.overscan.width,
+                        height: l.overscan.height,
+                        pixels: pickBlob(l.overscan.blobId, l.overscan.pixelsBase64),
+                      }
+                    : null,
+                })),
+              },
+            },
+          }
+        : {}),
+    })),
+  };
+}
+
 export async function serializePrymaDocument(
   state: DocumentState,
   savedHistory?: SerializedHistoryData
 ): Promise<Uint8Array> {
+  const pool = new BlobPool();
   const manifest: PrymaManifestV1 = {
-    prymaVersion: 1,
+    prymaVersion: PRYM_VERSION_2,
     id: state.id,
     name: state.name,
     width: state.width,
@@ -96,7 +465,7 @@ export async function serializePrymaDocument(
     activeNodeId: state.activeNodeId,
     primaryColor: state.primaryColor,
     secondaryColor: state.secondaryColor,
-    nodes: state.nodes.map(serializeNode),
+    nodes: state.nodes.map((n) => serializeNodeV2(n, state.width, state.height, pool)),
     tabColor: state.tabColor ?? null,
     camera: state.camera ? { ...state.camera } : null,
     rulers: {
@@ -111,16 +480,87 @@ export async function serializePrymaDocument(
     },
     timeline: state.timeline,
     references: state.references.map((r) => ({ ...r })),
-    history: savedHistory,
+    history: externalizeHistory(savedHistory, pool),
   };
 
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
-  return compressGzipIfSupported(jsonBytes);
+  const compMethod = detectCompressionMethod();
+  const manifestJson = new TextEncoder().encode(JSON.stringify(manifest));
+
+  const [compressedManifest, encodedBlobs] = await Promise.all([
+    compressBytes(manifestJson, compMethod),
+    Promise.all(
+      pool.entries.map((entry) => {
+        if (entry.precompressed && entry.precompressed.compMethod === compMethod) {
+          return Promise.resolve(entry.precompressed);
+        }
+        return encodePixelBlob(
+          entry.pixels ?? new Uint32Array(0),
+          entry.width,
+          entry.height,
+          compMethod
+        );
+      })
+    ),
+  ]);
+
+  let totalSize = 16 + compressedManifest.byteLength;
+  for (const b of encodedBlobs) {
+    totalSize += 32 + b.compressed.byteLength;
+  }
+
+  const out = new Uint8Array(totalSize);
+  const view = new DataView(out.buffer);
+  out[0] = PRYM_MAGIC_0;
+  out[1] = PRYM_MAGIC_1;
+  out[2] = PRYM_MAGIC_2;
+  out[3] = PRYM_MAGIC_3;
+  out[4] = PRYM_VERSION_2;
+  out[5] = compMethod;
+  out[6] = 0;
+  out[7] = 0;
+  view.setUint32(8, compressedManifest.byteLength, true);
+  out.set(compressedManifest, 12);
+
+  let offset = 12 + compressedManifest.byteLength;
+  view.setUint32(offset, encodedBlobs.length, true);
+  offset += 4;
+
+  for (const b of encodedBlobs) {
+    view.setUint32(offset, b.origW, true);
+    view.setUint32(offset + 4, b.origH, true);
+    view.setUint32(offset + 8, b.trimX, true);
+    view.setUint32(offset + 12, b.trimY, true);
+    view.setUint32(offset + 16, b.trimW, true);
+    view.setUint32(offset + 20, b.trimH, true);
+    out[offset + 24] = b.filterType;
+    out[offset + 25] = 0;
+    out[offset + 26] = 0;
+    out[offset + 27] = 0;
+    view.setUint32(offset + 28, b.compressed.byteLength, true);
+    offset += 32;
+    if (b.compressed.byteLength > 0) {
+      out.set(b.compressed, offset);
+      offset += b.compressed.byteLength;
+    }
+  }
+
+  return offset === out.byteLength ? out : out.subarray(0, offset);
 }
 
 export async function deserializePrymaDocument(
   bytes: Uint8Array
 ): Promise<DocumentState> {
+  if (
+    bytes.byteLength >= 16 &&
+    bytes[0] === PRYM_MAGIC_0 &&
+    bytes[1] === PRYM_MAGIC_1 &&
+    bytes[2] === PRYM_MAGIC_2 &&
+    bytes[3] === PRYM_MAGIC_3 &&
+    bytes[4] === PRYM_VERSION_2
+  ) {
+    return deserializePrymaV2(bytes);
+  }
+
   const raw = await decompressGzipIfNeeded(bytes);
   const text = new TextDecoder().decode(raw);
   const parsed = JSON.parse(text) as PrymaManifestV1;
@@ -152,6 +592,85 @@ export async function deserializePrymaDocument(
       typeof parsed.history.index === "number" &&
       Array.isArray(parsed.history.steps)
         ? parsed.history
+        : undefined,
+  };
+}
+
+async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const compMethod = bytes[5];
+  const manifestLen = view.getUint32(8, true);
+  let offset = 12;
+  const manifestSlice = bytes.subarray(offset, offset + manifestLen);
+  offset += manifestLen;
+  const blobCount = view.getUint32(offset, true);
+  offset += 4;
+
+  const rawBlobs: {
+    origW: number;
+    origH: number;
+    trimX: number;
+    trimY: number;
+    trimW: number;
+    trimH: number;
+    filterType: number;
+    payload: Uint8Array;
+  }[] = [];
+
+  for (let i = 0; i < blobCount; i++) {
+    const origW = view.getUint32(offset, true);
+    const origH = view.getUint32(offset + 4, true);
+    const trimX = view.getUint32(offset + 8, true);
+    const trimY = view.getUint32(offset + 12, true);
+    const trimW = view.getUint32(offset + 16, true);
+    const trimH = view.getUint32(offset + 20, true);
+    const filterType = bytes[offset + 24];
+    const compLen = view.getUint32(offset + 28, true);
+    offset += 32;
+    const payload = bytes.subarray(offset, offset + compLen);
+    offset += compLen;
+    rawBlobs.push({
+      origW,
+      origH,
+      trimX,
+      trimY,
+      trimW,
+      trimH,
+      filterType,
+      payload,
+    });
+  }
+
+  const [manifestBytes, decodedBlobs] = await Promise.all([
+    decompressBytes(manifestSlice, compMethod),
+    Promise.all(rawBlobs.map((b) => decodePixelBlob(b, compMethod))),
+  ]);
+
+  const parsed = JSON.parse(new TextDecoder().decode(manifestBytes)) as PrymaManifestV1;
+  const expectedLen = parsed.width * parsed.height;
+
+  return {
+    id: parsed.id || crypto.randomUUID(),
+    name: parsed.name || "Untitled",
+    width: parsed.width,
+    height: parsed.height,
+    nodes: parsed.nodes.map((n) => deserializeNode(n, expectedLen, decodedBlobs)),
+    activeNodeId: parsed.activeNodeId ?? null,
+    selectionMask: new Uint8Array(expectedLen),
+    hasSelection: false,
+    selectionBounds: null,
+    primaryColor: parsed.primaryColor >>> 0,
+    secondaryColor: parsed.secondaryColor >>> 0,
+    tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
+    camera: normalizeCamera(parsed.camera),
+    rulers: normalizeRulerSettings(parsed.rulers),
+    timeline: normalizeTimelineData(parsed.timeline),
+    references: normalizeReferences(parsed.references),
+    savedHistory:
+      parsed.history &&
+      typeof parsed.history.index === "number" &&
+      Array.isArray(parsed.history.steps)
+        ? restoreHistoryFromBlobs(parsed.history, decodedBlobs)
         : undefined,
   };
 }
@@ -308,7 +827,12 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
   };
 }
 
-function serializeNode(node: DocumentNode): SerializedNode {
+function serializeNodeV2(
+  node: DocumentNode,
+  docWidth: number,
+  docHeight: number,
+  pool: BlobPool
+): SerializedNode {
   if (node.kind === "layer") {
     return {
       kind: "layer",
@@ -326,7 +850,7 @@ function serializeNode(node: DocumentNode): SerializedNode {
       isAnimated: node.isAnimated ?? false,
       timelineRole: node.timelineRole,
       parentId: node.parentId,
-      pixelsBase64: uint32ToBase64(node.pixels),
+      pixelsBlobId: pool.register(node.pixels, docWidth, docHeight),
       ...(node.overscan
         ? {
             overscan: {
@@ -334,7 +858,11 @@ function serializeNode(node: DocumentNode): SerializedNode {
               offsetY: node.overscan.offsetY,
               width: node.overscan.width,
               height: node.overscan.height,
-              pixelsBase64: uint32ToBase64(node.overscan.pixels),
+              pixelsBlobId: pool.register(
+                node.overscan.pixels,
+                node.overscan.width,
+                node.overscan.height
+              ),
             },
           }
         : {}),
@@ -356,13 +884,14 @@ function serializeNode(node: DocumentNode): SerializedNode {
     isAnimated: node.isAnimated ?? false,
     parentId: node.parentId,
     expanded: node.expanded,
-    children: node.children.map(serializeNode),
+    children: node.children.map((c) => serializeNodeV2(c, docWidth, docHeight, pool)),
   };
 }
 
 function deserializeNode(
   node: SerializedNode,
-  expectedPixelLen: number
+  expectedPixelLen: number,
+  blobs?: Uint32Array[]
 ): DocumentNode {
   const color = typeof node.color === "string" ? node.color : null;
   const isAnimated = Boolean(node.isAnimated);
@@ -373,7 +902,55 @@ function deserializeNode(
       ? node.timelineRole
       : undefined;
   if (node.kind === "layer") {
-    const pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
+    let pixels: Uint32Array;
+    if (typeof node.pixelsBlobId === "number" && blobs && blobs[node.pixelsBlobId]) {
+      const src = blobs[node.pixelsBlobId];
+      if (src.length === expectedPixelLen) {
+        pixels = new Uint32Array(src);
+      } else {
+        pixels = new Uint32Array(expectedPixelLen);
+        pixels.set(src.subarray(0, expectedPixelLen));
+      }
+    } else if (typeof node.pixelsBase64 === "string") {
+      pixels = base64ToUint32(node.pixelsBase64, expectedPixelLen);
+    } else {
+      pixels = new Uint32Array(expectedPixelLen);
+    }
+
+    let overscan: LayerNode["overscan"];
+    if (
+      node.overscan &&
+      typeof node.overscan.width === "number" &&
+      typeof node.overscan.height === "number" &&
+      node.overscan.width > 0 &&
+      node.overscan.height > 0
+    ) {
+      const ovW = Math.round(node.overscan.width);
+      const ovH = Math.round(node.overscan.height);
+      const ovLen = ovW * ovH;
+      let ovPixels: Uint32Array | null = null;
+      if (
+        typeof node.overscan.pixelsBlobId === "number" &&
+        blobs &&
+        blobs[node.overscan.pixelsBlobId]
+      ) {
+        const src = blobs[node.overscan.pixelsBlobId];
+        ovPixels = new Uint32Array(ovLen);
+        ovPixels.set(src.subarray(0, ovLen));
+      } else if (typeof node.overscan.pixelsBase64 === "string") {
+        ovPixels = base64ToUint32(node.overscan.pixelsBase64, ovLen);
+      }
+      if (ovPixels) {
+        overscan = {
+          offsetX: Math.round(node.overscan.offsetX || 0),
+          offsetY: Math.round(node.overscan.offsetY || 0),
+          width: ovW,
+          height: ovH,
+          pixels: ovPixels,
+        };
+      }
+    }
+
     const layer: LayerNode = {
       kind: "layer",
       id: node.id,
@@ -391,25 +968,7 @@ function deserializeNode(
       timelineRole,
       parentId: node.parentId,
       pixels,
-      ...(node.overscan &&
-      typeof node.overscan.width === "number" &&
-      typeof node.overscan.height === "number" &&
-      node.overscan.width > 0 &&
-      node.overscan.height > 0 &&
-      typeof node.overscan.pixelsBase64 === "string"
-        ? {
-            overscan: {
-              offsetX: Math.round(node.overscan.offsetX || 0),
-              offsetY: Math.round(node.overscan.offsetY || 0),
-              width: Math.round(node.overscan.width),
-              height: Math.round(node.overscan.height),
-              pixels: base64ToUint32(
-                node.overscan.pixelsBase64,
-                Math.round(node.overscan.width) * Math.round(node.overscan.height)
-              ),
-            },
-          }
-        : {}),
+      ...(overscan ? { overscan } : {}),
     };
     return layer;
   }
@@ -430,20 +989,9 @@ function deserializeNode(
     isAnimated,
     parentId: node.parentId,
     expanded: node.expanded,
-    children: node.children.map((c) => deserializeNode(c, expectedPixelLen)),
+    children: node.children.map((c) => deserializeNode(c, expectedPixelLen, blobs)),
   };
   return folder;
-}
-
-function uint32ToBase64(arr: Uint32Array): string {
-  const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
 }
 
 function base64ToUint32(b64: string, expectedLen: number): Uint32Array {
@@ -460,17 +1008,6 @@ function base64ToUint32(b64: string, expectedLen: number): Uint32Array {
   const out = new Uint32Array(expectedLen);
   out.set(view.subarray(0, expectedLen));
   return out;
-}
-
-async function compressGzipIfSupported(data: Uint8Array): Promise<Uint8Array> {
-  if (typeof CompressionStream === "undefined") {
-    return data;
-  }
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream("gzip"));
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
 }
 
 async function decompressGzipIfNeeded(data: Uint8Array): Promise<Uint8Array> {

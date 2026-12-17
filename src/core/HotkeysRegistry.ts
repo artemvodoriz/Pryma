@@ -52,6 +52,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   { id: "layers.new-layer", category: "Layers", label: "New Layer", defaultCombo: "Mod+Shift+KeyN" },
   { id: "layers.new-folder", category: "Layers", label: "New Folder", defaultCombo: "Mod+Shift+KeyF" },
   { id: "layers.duplicate", category: "Layers", label: "Duplicate Layer/Folder", defaultCombo: "Mod+KeyD" },
+  { id: "layers.merge", category: "Layers", label: "Merge Selected", defaultCombo: "Mod+KeyE" },
   { id: "layers.levels", category: "Layers", label: "Levels Adjustment", defaultCombo: "Mod+KeyL" },
   { id: "layers.levels-last", category: "Layers", label: "Levels (Last Settings)", defaultCombo: "Mod+Alt+KeyL" },
   { id: "layers.hsb", category: "Layers", label: "Hue / Saturation Adjustment", defaultCombo: "Mod+KeyU" },

@@ -472,9 +472,8 @@ export class FileModule implements PrymaModule {
         this.hub.doc.getState(),
         savedHistory
       );
-      await invoke("write_pryma_file", {
-        path: targetPath,
-        data: Array.from(bytes),
+      await invoke("write_pryma_file", bytes, {
+        headers: { "x-pryma-path": encodeURIComponent(targetPath) },
       });
       recordRecentSaveDir(targetPath);
       this.hub.doc.markActiveSaved();
@@ -547,7 +546,7 @@ export class FileModule implements PrymaModule {
       this.hub.doc.switchTab(existingTabId);
       return;
     }
-    const raw = await invoke<number[]>("read_pryma_file", { path });
+    const raw = await invoke<ArrayBuffer>("read_pryma_file", { path });
     const docState = await deserializePrymaDocument(new Uint8Array(raw));
     this.hub.doc.loadDocument(docState, path);
   }

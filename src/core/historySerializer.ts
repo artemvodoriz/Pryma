@@ -1,3 +1,7 @@
+import {
+  encodePixelBlob,
+  uint32ArraysEqual,
+} from "./pixelBlobCodec";
 import type { DocumentStore } from "./DocumentStore";
 import { cloneHsb, cloneLevels } from "./blendOps";
 import { cloneLayerOverscan } from "./layerOverscan";
@@ -55,18 +59,23 @@ function serializeOverscan(ov: LayerOverscan | undefined): SerializedOverscanDat
     offsetY: ov.offsetY,
     width: ov.width,
     height: ov.height,
-    pixelsBase64: uint32ToBase64(ov.pixels),
+    pixels: new Uint32Array(ov.pixels),
   };
 }
 
 function deserializeOverscan(ov: SerializedOverscanData | null | undefined): LayerOverscan | undefined {
   if (!ov) return undefined;
+  const pixels = ov.pixels
+    ? new Uint32Array(ov.pixels)
+    : ov.pixelsBase64
+      ? base64ToUint32(ov.pixelsBase64)
+      : new Uint32Array(0);
   return {
     offsetX: ov.offsetX,
     offsetY: ov.offsetY,
     width: ov.width,
     height: ov.height,
-    pixels: base64ToUint32(ov.pixelsBase64),
+    pixels,
   };
 }
 
@@ -132,24 +141,34 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
 
 function collectLayers(
   nodes: DocumentNode[],
-  out: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>
+  out: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>,
+  prevLayers?: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>
 ): void {
   for (const n of nodes) {
     if (n.kind === "folder") {
-      collectLayers(n.children, out);
+      collectLayers(n.children, out, prevLayers);
     } else {
-      out.set(n.id, {
-        pixels: new Uint32Array(n.pixels),
-        overscan: cloneLayerOverscan(n.overscan),
-      });
+      const prev = prevLayers?.get(n.id);
+      const pixels =
+        prev && uint32ArraysEqual(prev.pixels, n.pixels)
+          ? prev.pixels
+          : new Uint32Array(n.pixels);
+      const overscan =
+        prev && overscanEqual(prev.overscan, n.overscan)
+          ? prev.overscan
+          : cloneLayerOverscan(n.overscan);
+      out.set(n.id, { pixels, overscan });
     }
   }
 }
 
-export function snapshotStateCache(state: DocumentState): HistoryStateCache {
+export function snapshotStateCache(
+  state: DocumentState,
+  prevCache?: HistoryStateCache | null
+): HistoryStateCache {
   const tree = serializeTreeMeta(state.nodes);
   const layers = new Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>();
-  collectLayers(state.nodes, layers);
+  collectLayers(state.nodes, layers, prevCache?.layers);
   return {
     width: state.width,
     height: state.height,
@@ -171,14 +190,23 @@ function extractRect(buf: Uint32Array, docW: number, rect: Rect): Uint32Array {
   return out;
 }
 
-function serializeFullLayersMap(
-  layers: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>
+function serializeChangedLayersMap(
+  target: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>,
+  other: Map<string, { pixels: Uint32Array; overscan: LayerOverscan | undefined }>
 ): SerializedFullLayer[] {
   const out: SerializedFullLayer[] = [];
-  for (const [id, data] of layers) {
+  for (const [id, data] of target) {
+    const peer = other.get(id);
+    if (
+      peer &&
+      uint32ArraysEqual(data.pixels, peer.pixels) &&
+      overscanEqual(data.overscan, peer.overscan)
+    ) {
+      continue;
+    }
     out.push({
       id,
-      pixelsBase64: uint32ToBase64(data.pixels),
+      pixels: new Uint32Array(data.pixels),
       overscan: serializeOverscan(data.overscan),
     });
   }
@@ -254,11 +282,13 @@ function rebuildNodesFromMeta(
       isAnimated: meta.isAnimated,
       timelineRole: meta.timelineRole,
       parentId: meta.parentId,
-      pixels: raw
-        ? base64ToUint32(raw.pixelsBase64)
-        : existing
-          ? new Uint32Array(existing.pixels)
-          : new Uint32Array(0),
+      pixels: raw?.pixels
+        ? new Uint32Array(raw.pixels)
+        : raw?.pixelsBase64
+          ? base64ToUint32(raw.pixelsBase64)
+          : existing
+            ? new Uint32Array(existing.pixels)
+            : new Uint32Array(0),
       overscan: raw
         ? deserializeOverscan(raw.overscan)
         : existing
@@ -275,7 +305,7 @@ export function computeHistoryStep(
   prev: HistoryStateCache,
   currState: DocumentState
 ): { step: SerializedHistoryStep | null; nextCache: HistoryStateCache } {
-  const nextCache = snapshotStateCache(currState);
+  const nextCache = snapshotStateCache(currState, prev);
   const step: SerializedHistoryStep = { id, label };
   let hasChanges = false;
 
@@ -291,20 +321,22 @@ export function computeHistoryStep(
     hasSameLayerIds(prev.layers, nextCache.layers);
 
   if (structureChanged) {
+    const beforeLayers = sameLayers ? [] : serializeChangedLayersMap(prev.layers, nextCache.layers);
+    const afterLayers = sameLayers ? [] : serializeChangedLayersMap(nextCache.layers, prev.layers);
     step.structure = {
       before: {
         width: prev.width,
         height: prev.height,
         activeNodeId: prev.activeNodeId,
         tree: prev.tree,
-        layers: sameLayers ? [] : serializeFullLayersMap(prev.layers),
+        layers: beforeLayers,
       },
       after: {
         width: nextCache.width,
         height: nextCache.height,
         activeNodeId: nextCache.activeNodeId,
         tree: nextCache.tree,
-        layers: sameLayers ? [] : serializeFullLayersMap(nextCache.layers),
+        layers: afterLayers,
       },
     };
     hasChanges = true;
@@ -350,8 +382,8 @@ export function computeHistoryStep(
         pixelDiffs.push({
           layerId,
           rect,
-          beforeBase64: uint32ToBase64(extractRect(a, w, rect)),
-          afterBase64: uint32ToBase64(extractRect(b, w, rect)),
+          beforePixels: extractRect(a, w, rect),
+          afterPixels: extractRect(b, w, rect),
         });
       }
 
@@ -385,6 +417,89 @@ export function computeHistoryStep(
   return { step: hasChanges ? step : null, nextCache };
 }
 
+const COMPRESS_THRESHOLD_PIXELS = 4096;
+
+/**
+ * Compresses large raw Uint32Array buffers inside a recorded history step
+ * during idle time so inactive steps occupy minimal RAM without blocking edits.
+ */
+export function scheduleCompressHistoryStep(step: SerializedHistoryStep): void {
+  const run = () => {
+    void compressHistoryStepInPlace(step);
+  };
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(run, { timeout: 1000 });
+  } else {
+    setTimeout(run, 0);
+  }
+}
+
+async function compressHistoryStepInPlace(step: SerializedHistoryStep): Promise<void> {
+  const tasks: Promise<void>[] = [];
+
+  if (step.pixelDiffs) {
+    for (const d of step.pixelDiffs) {
+      if (d.beforePixels && d.beforePixels.length >= COMPRESS_THRESHOLD_PIXELS && !d.beforeCompressed) {
+        const px = d.beforePixels;
+        tasks.push(
+          encodePixelBlob(px, d.rect.w, d.rect.h).then((blob) => {
+            d.beforeCompressed = blob;
+            d.beforePixels = undefined;
+          })
+        );
+      }
+      if (d.afterPixels && d.afterPixels.length >= COMPRESS_THRESHOLD_PIXELS && !d.afterCompressed) {
+        const px = d.afterPixels;
+        tasks.push(
+          encodePixelBlob(px, d.rect.w, d.rect.h).then((blob) => {
+            d.afterCompressed = blob;
+            d.afterPixels = undefined;
+          })
+        );
+      }
+    }
+  }
+
+  const compressOv = (ov: SerializedOverscanData | null | undefined) => {
+    if (!ov || !ov.pixels || ov.pixels.length < COMPRESS_THRESHOLD_PIXELS || ov.compressed) return;
+    const px = ov.pixels;
+    tasks.push(
+      encodePixelBlob(px, ov.width, ov.height).then((blob) => {
+        ov.compressed = blob;
+        ov.pixels = undefined;
+      })
+    );
+  };
+
+  if (step.overscanDiffs) {
+    for (const od of step.overscanDiffs) {
+      compressOv(od.before);
+      compressOv(od.after);
+    }
+  }
+
+  if (step.structure) {
+    for (const snap of [step.structure.before, step.structure.after]) {
+      for (const l of snap.layers) {
+        if (l.pixels && l.pixels.length >= COMPRESS_THRESHOLD_PIXELS && !l.compressed) {
+          const px = l.pixels;
+          tasks.push(
+            encodePixelBlob(px, snap.width, snap.height).then((blob) => {
+              l.compressed = blob;
+              l.pixels = undefined;
+            })
+          );
+        }
+        compressOv(l.overscan);
+      }
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
 export function reconstructCommand(
   doc: DocumentStore,
   step: SerializedHistoryStep
@@ -397,9 +512,7 @@ export function reconstructCommand(
       layerMap.set(l.id, l);
     }
     const existingLayers = new Map<string, LayerNode>();
-    if (snap.layers.length === 0) {
-      collectExistingLayerNodes(doc.getState().nodes, existingLayers);
-    }
+    collectExistingLayerNodes(doc.getState().nodes, existingLayers);
     const nodes = rebuildNodesFromMeta(snap.tree, layerMap, existingLayers);
     doc.applySerializedStructure(snap.width, snap.height, snap.activeNodeId, nodes);
   };
@@ -421,7 +534,12 @@ export function reconstructCommand(
       }
       if (step.pixelDiffs) {
         for (const d of step.pixelDiffs) {
-          doc.applyPixelPatch(d.layerId, d.rect, base64ToUint32(d.afterBase64));
+          const patch = d.afterPixels
+            ? d.afterPixels
+            : d.afterBase64
+              ? base64ToUint32(d.afterBase64)
+              : new Uint32Array(0);
+          doc.applyPixelPatch(d.layerId, d.rect, patch);
         }
       }
       if (step.overscanDiffs) {
@@ -440,7 +558,12 @@ export function reconstructCommand(
       }
       if (step.pixelDiffs) {
         for (const d of step.pixelDiffs) {
-          doc.applyPixelPatch(d.layerId, d.rect, base64ToUint32(d.beforeBase64));
+          const patch = d.beforePixels
+            ? d.beforePixels
+            : d.beforeBase64
+              ? base64ToUint32(d.beforeBase64)
+              : new Uint32Array(0);
+          doc.applyPixelPatch(d.layerId, d.rect, patch);
         }
       }
       if (step.overscanDiffs) {

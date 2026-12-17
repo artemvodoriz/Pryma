@@ -316,7 +316,7 @@ export class SettingsModal {
     maxInput.addEventListener("change", () => {
       const val = Number.parseInt(maxInput.value, 10);
       const clamped = Number.isNaN(val)
-        ? 100
+        ? 50
         : Math.max(10, Math.min(500, val));
       this.hub.maxHistorySteps = clamped;
       maxInput.value = String(clamped);
@@ -342,6 +342,9 @@ export class SettingsModal {
       const clamped = Number.isNaN(val) ? 20 : Math.max(1, Math.min(50, val));
       this.hub.savedHistoryStates = clamped;
       savedInput.value = String(clamped);
+      this.hub.history.setSerializedHistoryLimit(
+        this.hub.saveHistoryInFile ? clamped : 0
+      );
       this.hub.saveHistoryPrefs();
     });
     savedRow.append(savedLbl, savedInput);
@@ -354,6 +357,9 @@ export class SettingsModal {
         this.hub.saveHistoryInFile = checked;
         savedInput.disabled = !checked;
         savedRow.style.opacity = checked ? "1" : "0.5";
+        this.hub.history.setSerializedHistoryLimit(
+          checked ? this.hub.savedHistoryStates : 0
+        );
         this.hub.saveHistoryPrefs();
       },
     });
@@ -427,8 +433,10 @@ export class SettingsModal {
           filters: [{ name: "Pryma Settings", extensions: ["json"] }],
         });
         if (!path) return;
-        const bytes = Array.from(new TextEncoder().encode(payload));
-        await invoke("write_pryma_file", { path, data: bytes });
+        const bytes = new TextEncoder().encode(payload);
+        await invoke("write_pryma_file", bytes, {
+          headers: { "x-pryma-path": encodeURIComponent(path) },
+        });
         statusEl.textContent = "Settings exported.";
       } catch {
         statusEl.textContent = "Failed to export settings.";
@@ -457,7 +465,7 @@ export class SettingsModal {
         });
         const path = typeof selected === "string" ? selected : null;
         if (!path) return;
-        const bytes = await invoke<number[]>("read_pryma_file", { path });
+        const bytes = await invoke<ArrayBuffer>("read_pryma_file", { path });
         rawText = new TextDecoder().decode(new Uint8Array(bytes));
       } catch {
         statusEl.textContent = "Failed to read settings file.";

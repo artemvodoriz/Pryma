@@ -144,6 +144,7 @@ export class ViewportModule implements PrymaModule {
   private refTransformOverlay: TransformOverlayState | null = null;
   private readonly refImageCache = new Map<string, HTMLImageElement>();
   private isPanning = false;
+  private currentCursor = "";
   private isSpaceDown = false;
   private isShiftDown = false;
   private isAltDown = false;
@@ -643,26 +644,9 @@ export class ViewportModule implements PrymaModule {
         this.panStartY = e.clientY;
         this.panOriginX = this.panX;
         this.panOriginY = this.panY;
-        this.canvas.style.cursor = CURSOR_GRABBING;
-        if (
-        e.button === 0 &&
-        e.altKey &&
-        e.metaKey &&
-        !e.ctrlKey &&
-        !this.isSpaceDown &&
-        this.hub.doc.hasActiveDocument()
-      ) {
-        e.preventDefault();
-        const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
-        const hitLayerId = this.findTopLayerAtPixel(px, py);
-        if (hitLayerId) {
-          this.hub.doc.setActiveNode(hitLayerId);
-        }
-        return;
-      }
-
-      this.updateEyedropperSideFromEvent(e);
-      this.canvas.setPointerCapture(e.pointerId);
+        this.setCanvasCursor(CURSOR_GRABBING);
+        document.body.classList.add("pryma-cursor-grabbing");
+        this.canvas.setPointerCapture(e.pointerId);
         return;
       }
 
@@ -740,6 +724,7 @@ export class ViewportModule implements PrymaModule {
 
       if (this.isPanning) {
         this.isPanning = false;
+        document.body.classList.remove("pryma-cursor-grabbing");
         this.updateCursorStyle();
         return;
       }
@@ -941,7 +926,9 @@ export class ViewportModule implements PrymaModule {
       this.isCmdDown = false;
       this.isMetaDown = false;
       this.isCtrlDown = false;
-      if (this.isSpaceDown || hadMods) {
+      if (this.isPanning || this.isSpaceDown || hadMods) {
+        this.isPanning = false;
+        document.body.classList.remove("pryma-cursor-grabbing");
         this.isSpaceDown = false;
         this.updateCursorStyle();
         this.scheduleRender();
@@ -957,11 +944,13 @@ export class ViewportModule implements PrymaModule {
     this.canvas.addEventListener("pointerdown", onPointerDown);
     this.canvas.addEventListener("pointermove", onPointerMove);
     this.canvas.addEventListener("pointerup", onPointerUp);
+    this.canvas.addEventListener("pointercancel", onPointerUp);
     this.canvas.addEventListener("pointerleave", onPointerLeave);
     this.canvas.addEventListener("wheel", onWheel, { passive: false });
     this.canvas.addEventListener("contextmenu", onContextMenu);
 
     this.unsubscribers.push(() => {
+      document.body.classList.remove("pryma-cursor-grabbing");
       window.removeEventListener("keydown", onSpaceKeyDown);
       window.removeEventListener("keyup", onSpaceKeyUp);
       window.removeEventListener("keydown", onModKeyDown);
@@ -970,6 +959,7 @@ export class ViewportModule implements PrymaModule {
       this.canvas.removeEventListener("pointerdown", onPointerDown);
       this.canvas.removeEventListener("pointermove", onPointerMove);
       this.canvas.removeEventListener("pointerup", onPointerUp);
+      this.canvas.removeEventListener("pointercancel", onPointerUp);
       this.canvas.removeEventListener("pointerleave", onPointerLeave);
       this.canvas.removeEventListener("wheel", onWheel);
       this.canvas.removeEventListener("contextmenu", onContextMenu);
@@ -990,7 +980,13 @@ export class ViewportModule implements PrymaModule {
   }
 
   private updateGuideHoverCursor(clientX: number, clientY: number): void {
-    if (!this.guidesVisible || this.activeTool !== "move" || this.guides.length === 0) {
+    if (
+      this.isPanning ||
+      this.isSpaceDown ||
+      !this.guidesVisible ||
+      this.activeTool !== "move" ||
+      this.guides.length === 0
+    ) {
       return;
     }
     const rect = this.canvas.getBoundingClientRect();
@@ -1009,17 +1005,17 @@ export class ViewportModule implements PrymaModule {
         const sy = drawY + (g.anchorY ?? 0) * this.zoom;
         const dist = Math.abs((mx - sx) * uy - (my - sy) * ux);
         if (dist <= threshold) {
-          this.canvas.style.cursor = CURSOR_MOVE;
+          this.setCanvasCursor(CURSOR_MOVE);
           return;
         }
       } else if (g.axis === "x") {
         if (Math.abs(mx - (drawX + g.pos * this.zoom)) <= threshold) {
-          this.canvas.style.cursor = CURSOR_EW_RESIZE;
+          this.setCanvasCursor(CURSOR_EW_RESIZE);
           return;
         }
       } else {
         if (Math.abs(my - (drawY + g.pos * this.zoom)) <= threshold) {
-          this.canvas.style.cursor = CURSOR_NS_RESIZE;
+          this.setCanvasCursor(CURSOR_NS_RESIZE);
           return;
         }
       }
@@ -1108,33 +1104,40 @@ export class ViewportModule implements PrymaModule {
     return scan(state.nodes, 0, 0);
   }
 
+  private setCanvasCursor(cursor: string): void {
+    if (this.currentCursor === cursor) return;
+    this.currentCursor = cursor;
+    this.canvas.style.cursor = cursor;
+  }
+
   private updateCursorStyle(): void {
+    let nextCursor: string;
     if (this.isPanning) {
-      this.canvas.style.cursor = CURSOR_GRABBING;
+      nextCursor = CURSOR_GRABBING;
     } else if (this.isSpaceDown || this.activeTool === "hand") {
-      this.canvas.style.cursor = CURSOR_GRAB;
+      nextCursor = CURSOR_GRAB;
     } else if (this.isLayerPickActive()) {
-      this.canvas.style.cursor = CURSOR_LAYER_PICK;
+      nextCursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
-      this.canvas.style.cursor = TOOL_CURSORS.zoom!;
+      nextCursor = TOOL_CURSORS.zoom!;
     } else if (this.activeTool === "eyedropper") {
-      this.canvas.style.cursor = TOOL_CURSORS.eyedropper!;
+      nextCursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
-      this.canvas.style.cursor = this.transformOverlay.cursor;
+      nextCursor = this.transformOverlay.cursor;
     } else if (this.refTransformOverlay) {
-      this.canvas.style.cursor = this.refTransformOverlay.cursor;
+      nextCursor = this.refTransformOverlay.cursor;
     } else if (this.cropOverlay?.active) {
-      this.canvas.style.cursor = this.cropOverlay.cursor;
+      nextCursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
-      this.canvas.style.cursor = CURSOR_NOT_ALLOWED;
+      nextCursor = CURSOR_NOT_ALLOWED;
     } else if (this.activeTool === "move" && this.moveAxisLock === "h") {
-      this.canvas.style.cursor = CURSOR_EW_RESIZE;
+      nextCursor = CURSOR_EW_RESIZE;
     } else if (this.activeTool === "move" && this.moveAxisLock === "v") {
-      this.canvas.style.cursor = CURSOR_NS_RESIZE;
+      nextCursor = CURSOR_NS_RESIZE;
     } else if (this.activeTool === "move" && this.moveAxisLock === "nwse") {
-      this.canvas.style.cursor = CURSOR_NWSE_RESIZE;
+      nextCursor = CURSOR_NWSE_RESIZE;
     } else if (this.activeTool === "move" && this.moveAxisLock === "nesw") {
-      this.canvas.style.cursor = CURSOR_NESW_RESIZE;
+      nextCursor = CURSOR_NESW_RESIZE;
     } else if (this.activeTool === "lasso") {
       const poly = this.lassoPolygonal !== this.isCmdDown;
       const effectiveMode = this.isShiftDown
@@ -1143,15 +1146,16 @@ export class ViewportModule implements PrymaModule {
           ? "subtract"
           : this.lassoMode;
       const key = `${poly ? "poly" : "free"}-${effectiveMode}`;
-      this.canvas.style.cursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
+      nextCursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
     } else if (this.activeTool === "bucket") {
       const contiguous = this.bucketContiguous !== this.isCmdDown;
-      this.canvas.style.cursor = contiguous
+      nextCursor = contiguous
         ? TOOL_CURSORS.bucket!
         : BUCKET_ROLLER_CURSOR;
     } else {
-      this.canvas.style.cursor = TOOL_CURSORS[this.activeTool] ?? CURSOR_CROSSHAIR;
+      nextCursor = TOOL_CURSORS[this.activeTool] ?? CURSOR_CROSSHAIR;
     }
+    this.setCanvasCursor(nextCursor);
   }
 
   private clientToDocPixel(

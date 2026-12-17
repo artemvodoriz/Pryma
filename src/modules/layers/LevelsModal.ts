@@ -8,6 +8,7 @@ import {
   evaluateLevelsAtFrame,
   getViewportBottomRightPos,
   isDefaultLevels,
+  lockEwResizeCursor,
   type Command,
   type DocumentNode,
   type LevelsEffect,
@@ -101,6 +102,8 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
   }
 
   const { hub, node, timelineFrame, applyLast } = options;
+  if (!hub.doc.hasActiveDocument()) return;
+  const openedTabId = hub.doc.getActiveTabId();
   const state = hub.doc.getState();
   const track = state.timeline.tracks.find((t) => t.nodeId === node.id);
   const useTimelineKey =
@@ -485,6 +488,7 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      const releaseCursor = lockEwResizeCursor();
       const updateFromClientX = (clientX: number) => {
         const rect = bar.getBoundingClientRect();
         const norm = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
@@ -494,12 +498,15 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
       };
       const onMove = (ev: PointerEvent) => updateFromClientX(ev.clientX);
       const onUp = () => {
+        releaseCursor();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         pushLocalSnapshot();
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
   };
 
@@ -562,6 +569,8 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
   };
 
   const closeAndCleanup = () => {
+    unsubWillChange();
+    unsubTabsChanged();
     hub.isGlobalHistoryLocked = false;
     localHistory.length = 0;
     window.removeEventListener("keydown", onKeyDown, true);
@@ -674,6 +683,14 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
     }
   };
   window.addEventListener("keydown", onKeyDown, true);
+  const unsubWillChange = hub.events.on("tabs:will-change", () => {
+    handleCancel();
+  });
+  const unsubTabsChanged = hub.events.on("tabs:changed", ({ activeTabId }) => {
+    if (activeTabId !== openedTabId) {
+      closeAndCleanup();
+    }
+  });
 
   syncUI();
   if (lastSaved) {

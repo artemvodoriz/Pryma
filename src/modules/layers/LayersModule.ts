@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   attachLabelScrub,
   BLEND_MODE_LABELS,
+  compositeNodeTree,
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
@@ -31,6 +32,7 @@ import {
 import {
   createAddNodeCommand,
   createGroupNodesCommand,
+  createMergeNodesCommand,
   createMoveNodeCommand,
   createRemoveNodeCommand,
   createSetNodeColorCommand,
@@ -105,6 +107,7 @@ export class LayersModule implements PrymaModule {
 
   private pointerDrag: PointerDragState | null = null;
   private suppressNextClick = false;
+  private suppressNextVisClick = false;
   private readonly rowMeta = new Map<HTMLElement, RowMeta>();
   private readonly selectedIds = new Set<string>();
   private readonly selectedCloneCelIds = new Set<string>();
@@ -119,6 +122,14 @@ export class LayersModule implements PrymaModule {
   private isTimelinePlaying = false;
   private soloTriggerNodeId: string | null = null;
   private soloHiddenNodeIds = new Set<string>();
+  private pendingOpacitySession: {
+    beforeTl: TimelineData;
+    nodeSnapshots: Array<{
+      id: string;
+      prevOpacity: number;
+      hasAnimatedOpacity: boolean;
+    }>;
+  } | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -191,6 +202,12 @@ export class LayersModule implements PrymaModule {
 
     attachLabelScrub(opacityLbl, this.opacityInput, { dispatchChangeLive: false });
 
+    this.opacityInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(this.opacityInput.value.trim(), 10);
+      if (Number.isNaN(parsed)) return;
+      const nextVal = Math.max(0, Math.min(100, parsed));
+      this.previewSelectedOpacity(nextVal);
+    });
     this.opacityInput.addEventListener("change", () => {
       const parsed = Number.parseInt(this.opacityInput.value.trim(), 10);
       const nextVal = Number.isNaN(parsed)
@@ -205,6 +222,7 @@ export class LayersModule implements PrymaModule {
         this.opacityInput.blur();
       } else if (e.key === "Escape") {
         e.preventDefault();
+        this.revertPendingOpacity();
         this.syncTopToolbarOpacity();
         this.opacityInput.blur();
       }
@@ -412,6 +430,11 @@ export class LayersModule implements PrymaModule {
       if (this.hub.hotkeys.matches(e, "layers.duplicate")) {
         e.preventDefault();
         this.handleDuplicate();
+        return;
+      }
+      if (this.hub.hotkeys.matches(e, "layers.merge")) {
+        e.preventDefault();
+        this.handleMergeSelected();
         return;
       }
       if (this.hub.hotkeys.matches(e, "layers.levels-last")) {
@@ -947,15 +970,8 @@ export class LayersModule implements PrymaModule {
     this.hub.history.execute(cmd);
   }
 
-  private applySelectedOpacity(nextOpacity: number): void {
-    const targets = this.getTargetSelectedNodes();
-    if (targets.length === 0) return;
-
-    const state = this.hub.doc.getState();
-    const frame = state.timeline.currentFrame;
-    const clamped = Math.max(0, Math.min(100, Math.round(nextOpacity)));
-
-    const cloneTl = (src: TimelineData): TimelineData => ({
+  private cloneTimelineForOpacity(src: TimelineData): TimelineData {
+    return {
       ...src,
       playRanges: src.playRanges?.map((r) => ({ ...r })),
       tracks: src.tracks.map((t) => ({
@@ -971,42 +987,119 @@ export class LayersModule implements PrymaModule {
           outEase: { ...k.outEase },
         })),
       })),
-    });
+    };
+  }
 
-    const nodeSnapshots = targets.map((node) => {
-      const tr = state.timeline.tracks.find((t) => t.nodeId === node.id);
-      return {
-        id: node.id,
-        prevOpacity: node.opacity,
-        hasAnimatedOpacity: Boolean(tr && tr.opacityKeyframes.length > 0),
-      };
-    });
+  private captureOpacitySession(): {
+    beforeTl: TimelineData;
+    nodeSnapshots: Array<{
+      id: string;
+      prevOpacity: number;
+      hasAnimatedOpacity: boolean;
+    }>;
+  } | null {
+    const targets = this.getTargetSelectedNodes();
+    if (targets.length === 0) return null;
+    const state = this.hub.doc.getState();
+    return {
+      beforeTl: this.cloneTimelineForOpacity(state.timeline),
+      nodeSnapshots: targets.map((node) => {
+        const tr = state.timeline.tracks.find((t) => t.nodeId === node.id);
+        return {
+          id: node.id,
+          prevOpacity: node.opacity,
+          hasAnimatedOpacity: Boolean(tr && tr.opacityKeyframes.length > 0),
+        };
+      }),
+    };
+  }
 
-    const anyHasTrack = nodeSnapshots.some((s) => s.hasAnimatedOpacity);
-    if (anyHasTrack) {
-      const beforeTl = cloneTl(state.timeline);
-      const afterTl = cloneTl(state.timeline);
-      for (const snap of nodeSnapshots) {
-        if (!snap.hasAnimatedOpacity) continue;
-        const targetTrack = afterTl.tracks.find((t) => t.nodeId === snap.id);
-        if (!targetTrack) continue;
-        const existing = targetTrack.opacityKeyframes.find(
-          (k) => k.frame === frame
-        );
-        if (existing) {
-          existing.opacity = clamped;
-        } else {
-          const key: TimelineOpacityKey = {
-            frame,
-            opacity: clamped,
-            inEase: createDefaultEaseSide("linear"),
-            outEase: createDefaultEaseSide("linear"),
-          };
-          targetTrack.opacityKeyframes.push(key);
-          targetTrack.opacityKeyframes.sort((a, b) => a.frame - b.frame);
-        }
-        afterTl.totalFrames = Math.max(afterTl.totalFrames, frame + 1);
+  private buildAfterOpacityTimeline(
+    baseTl: TimelineData,
+    nodeSnapshots: Array<{ id: string; hasAnimatedOpacity: boolean }>,
+    clamped: number
+  ): TimelineData {
+    const frame = baseTl.currentFrame;
+    const afterTl = this.cloneTimelineForOpacity(baseTl);
+    for (const snap of nodeSnapshots) {
+      if (!snap.hasAnimatedOpacity) continue;
+      const targetTrack = afterTl.tracks.find((t) => t.nodeId === snap.id);
+      if (!targetTrack) continue;
+      const existing = targetTrack.opacityKeyframes.find(
+        (k) => k.frame === frame
+      );
+      if (existing) {
+        existing.opacity = clamped;
+      } else {
+        const key: TimelineOpacityKey = {
+          frame,
+          opacity: clamped,
+          inEase: createDefaultEaseSide("linear"),
+          outEase: createDefaultEaseSide("linear"),
+        };
+        targetTrack.opacityKeyframes.push(key);
+        targetTrack.opacityKeyframes.sort((a, b) => a.frame - b.frame);
       }
+      afterTl.totalFrames = Math.max(afterTl.totalFrames, frame + 1);
+    }
+    return afterTl;
+  }
+
+  private previewSelectedOpacity(nextOpacity: number): void {
+    if (!this.pendingOpacitySession) {
+      this.pendingOpacitySession = this.captureOpacitySession();
+    }
+    const session = this.pendingOpacitySession;
+    if (!session) return;
+
+    const clamped = Math.max(0, Math.min(100, Math.round(nextOpacity)));
+    const anyHasTrack = session.nodeSnapshots.some((s) => s.hasAnimatedOpacity);
+
+    for (const snap of session.nodeSnapshots) {
+      this.hub.doc.updateNodeProps(snap.id, { opacity: clamped });
+    }
+    if (anyHasTrack) {
+      const afterTl = this.buildAfterOpacityTimeline(
+        session.beforeTl,
+        session.nodeSnapshots,
+        clamped
+      );
+      this.hub.doc.setTimelineData(afterTl, true);
+    }
+  }
+
+  private revertPendingOpacity(): void {
+    const session = this.pendingOpacitySession;
+    if (!session) return;
+    this.pendingOpacitySession = null;
+
+    const anyHasTrack = session.nodeSnapshots.some((s) => s.hasAnimatedOpacity);
+    for (const snap of session.nodeSnapshots) {
+      this.hub.doc.updateNodeProps(snap.id, { opacity: snap.prevOpacity });
+    }
+    if (anyHasTrack) {
+      this.hub.doc.setTimelineData(
+        this.cloneTimelineForOpacity(session.beforeTl),
+        true
+      );
+    }
+  }
+
+  private applySelectedOpacity(nextOpacity: number): void {
+    const session = this.pendingOpacitySession ?? this.captureOpacitySession();
+    this.pendingOpacitySession = null;
+    if (!session) return;
+
+    const clamped = Math.max(0, Math.min(100, Math.round(nextOpacity)));
+    const { beforeTl, nodeSnapshots } = session;
+    const anyHasTrack = nodeSnapshots.some((s) => s.hasAnimatedOpacity);
+
+    if (anyHasTrack) {
+      const afterTl = this.buildAfterOpacityTimeline(
+        beforeTl,
+        nodeSnapshots,
+        clamped
+      );
 
       const cmd: Command = {
         id: crypto.randomUUID(),
@@ -1015,17 +1108,26 @@ export class LayersModule implements PrymaModule {
           for (const snap of nodeSnapshots) {
             this.hub.doc.updateNodeProps(snap.id, { opacity: clamped });
           }
-          this.hub.doc.setTimelineData(cloneTl(afterTl), true);
+          this.hub.doc.setTimelineData(
+            this.cloneTimelineForOpacity(afterTl),
+            true
+          );
         },
         undo: () => {
           for (const snap of nodeSnapshots) {
             this.hub.doc.updateNodeProps(snap.id, { opacity: snap.prevOpacity });
           }
-          this.hub.doc.setTimelineData(cloneTl(beforeTl), true);
+          this.hub.doc.setTimelineData(
+            this.cloneTimelineForOpacity(beforeTl),
+            true
+          );
         },
       };
       this.hub.history.execute(cmd);
     } else {
+      const changed = nodeSnapshots.some((s) => s.prevOpacity !== clamped);
+      if (!changed) return;
+
       const cmd: Command = {
         id: crypto.randomUUID(),
         label: "Layer Opacity",
@@ -1433,6 +1535,7 @@ export class LayersModule implements PrymaModule {
     const visBtn = document.createElement("button");
     visBtn.type = "button";
     visBtn.className = "pryma-layer-vis";
+    visBtn.dataset.nodeId = node.id;
     const hiddenByAncestor = node.visible && this.hub.doc.isHiddenByAncestor(node);
     const nodeEditable = this.isRowDrawEditable(node.id);
     if (nodeEditable) {
@@ -1450,8 +1553,18 @@ export class LayersModule implements PrymaModule {
     if (node.color) {
       visBtn.style.color = resolveUiColor(node.color);
     }
+    visBtn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.startEyeDrag(node.id, visBtn.getBoundingClientRect());
+    });
     visBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (this.suppressNextVisClick) {
+        this.suppressNextVisClick = false;
+        return;
+      }
       if (e.metaKey || e.ctrlKey) {
         this.selectNodePixelsOnCanvas(node, e.shiftKey);
         return;
@@ -2310,6 +2423,81 @@ export class LayersModule implements PrymaModule {
       : editableLayerIds.has(nodeId);
   }
 
+  private startEyeDrag(
+    initialNodeId: string,
+    initialEyeRect: DOMRect
+  ): void {
+    this.suppressNextVisClick = true;
+    const eyeColLeft = initialEyeRect.left - 2;
+    const eyeColRight = initialEyeRect.right + 2;
+    const visitedIds = new Set<string>();
+    const changes: Array<{ id: string; before: boolean; after: boolean }> = [];
+
+    const applyToNode = (nodeId: string) => {
+      if (visitedIds.has(nodeId)) return;
+      visitedIds.add(nodeId);
+      const target = this.hub.doc.findNode(nodeId);
+      if (!target) return;
+      const nextVisible = !target.visible;
+      changes.push({ id: nodeId, before: target.visible, after: nextVisible });
+      this.hub.doc.updateNodeProps(nodeId, { visible: nextVisible });
+    };
+
+    applyToNode(initialNodeId);
+
+    const onMove = (ev: PointerEvent) => {
+      const hitEl = document.elementFromPoint(ev.clientX, ev.clientY);
+      if (!(hitEl instanceof Element)) return;
+      const eyeEl = hitEl.closest<HTMLElement>(".pryma-layer-vis[data-node-id]");
+      if (eyeEl?.dataset.nodeId) {
+        applyToNode(eyeEl.dataset.nodeId);
+        return;
+      }
+      if (ev.clientX >= eyeColLeft && ev.clientX <= eyeColRight) {
+        const rowEl = hitEl.closest<HTMLElement>(".pryma-layer-row[data-node-id]");
+        if (rowEl?.dataset.nodeId) {
+          applyToNode(rowEl.dataset.nodeId);
+        }
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      queueMicrotask(() => {
+        this.suppressNextVisClick = false;
+      });
+      if (changes.length === 0) return;
+      const label =
+        changes.length === 1
+          ? changes[0].after
+            ? "Show Layer"
+            : "Hide Layer"
+          : "Toggle Layers Visibility";
+      const snapshot = [...changes];
+      const cmd: Command = {
+        id: crypto.randomUUID(),
+        label,
+        execute: () => {
+          for (const c of snapshot) {
+            this.hub.doc.updateNodeProps(c.id, { visible: c.after });
+          }
+        },
+        undo: () => {
+          for (const c of snapshot) {
+            this.hub.doc.updateNodeProps(c.id, { visible: c.before });
+          }
+        },
+      };
+      this.hub.history.pushExecuted(cmd);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
   private resolveEyeIconId(node: DocumentNode, isDrawEditable: boolean): IconId {
     if (!node.visible) return "eyeClosed";
     if (this.hub.doc.isHiddenByAncestor(node)) return "eyeDotted";
@@ -2558,27 +2746,87 @@ export class LayersModule implements PrymaModule {
     this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
   }
 
-  private handleGroupSelected(): void {
+  private collectTopLevelSelectedEntries(): Array<
+    GroupEntrySource & { node: DocumentNode }
+  > {
     const state = this.hub.doc.getState();
-    if (this.selectedIds.size === 0) return;
-
-    // Collect top-level selected entries in bottom-to-top render order
-    const entries: GroupEntrySource[] = [];
-    const collectSelected = (nodes: DocumentNode[], parentId: string | null) => {
+    const entries: Array<GroupEntrySource & { node: DocumentNode }> = [];
+    const collect = (nodes: DocumentNode[], parentId: string | null) => {
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (this.selectedIds.has(n.id)) {
-          entries.push({ id: n.id, parentId, index: i });
+          entries.push({ id: n.id, parentId, index: i, node: n });
           // Skip children if parent folder itself is already selected
           continue;
         }
         if (n.kind === "folder") {
-          collectSelected(n.children, n.id);
+          collect(n.children, n.id);
         }
       }
     };
-    collectSelected(state.nodes, null);
+    collect(state.nodes, null);
+    return entries;
+  }
 
+  private canMergeSelected(): boolean {
+    if (!this.hub.doc.hasActiveDocument() || this.hub.isGlobalHistoryLocked) {
+      return false;
+    }
+    if (this.selectedIds.size < 2) return false;
+    const entries = this.collectTopLevelSelectedEntries();
+    if (entries.length < 2) return false;
+    return entries.every((entry) => !this.hub.doc.isNodeLocked(entry.node));
+  }
+
+  private handleMergeSelected(): void {
+    if (!this.canMergeSelected()) return;
+    const state = this.hub.doc.getState();
+    const entries = this.collectTopLevelSelectedEntries();
+    if (entries.length < 2) return;
+
+    const topmost = entries[entries.length - 1];
+    const targetParentId = topmost.parentId;
+    const targetIndex = topmost.index + 1;
+    const mergedLayer = this.hub.doc.createLayerNode(
+      topmost.node.name,
+      targetParentId
+    );
+    if (topmost.node.color) {
+      mergedLayer.color = topmost.node.color;
+    }
+
+    const selectedNodes = entries.map((entry) => entry.node);
+    compositeNodeTree(
+      selectedNodes,
+      mergedLayer.pixels,
+      state.width,
+      state.height,
+      1
+    );
+
+    this.hub.history.execute(
+      createMergeNodesCommand(
+        this.hub.doc,
+        entries,
+        mergedLayer,
+        targetParentId,
+        targetIndex,
+        state.activeNodeId
+      )
+    );
+
+    this.selectedIds.clear();
+    this.selectedIds.add(mergedLayer.id);
+    this.lastClickedId = mergedLayer.id;
+    this.hub.doc.setSelectedNodeIds([mergedLayer.id]);
+    this.renderTree();
+  }
+
+  private handleGroupSelected(): void {
+    const state = this.hub.doc.getState();
+    if (this.selectedIds.size === 0) return;
+
+    const entries = this.collectTopLevelSelectedEntries();
     if (entries.length === 0) return;
 
     const topmost = entries[entries.length - 1];
@@ -2701,6 +2949,13 @@ export class LayersModule implements PrymaModule {
           : "Group Layer",
         () => this.handleGroupSelected()
       );
+      if (this.selectedIds.size > 1) {
+        addItem(
+          "Merge",
+          () => this.handleMergeSelected(),
+          !this.canMergeSelected()
+        );
+      }
       if (node.kind === "folder") {
         addItem("Ungroup", () => this.handleUngroupFolder(node));
       }

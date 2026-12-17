@@ -8,6 +8,7 @@ import {
   evaluateHsbAtFrame,
   getViewportBottomRightPos,
   isDefaultHsb,
+  lockEwResizeCursor,
   type Command,
   type HsbEffect,
   type PrymaHub,
@@ -110,11 +111,13 @@ export function openHsbModal(
   hub: PrymaHub,
   options: { nodeId: string; frame?: number; applyLast?: boolean }
 ): void {
+  if (!hub.doc.hasActiveDocument()) return;
   if (activeHsbWindow) {
     activeHsbWindow.focus();
     return;
   }
 
+  const openedTabId = hub.doc.getActiveTabId();
   const node = hub.doc.findNode(options.nodeId);
   if (!node) return;
 
@@ -288,12 +291,14 @@ export function openHsbModal(
       e.preventDefault();
       e.stopPropagation();
       bar.setPointerCapture(e.pointerId);
+      const releaseCursor = lockEwResizeCursor();
       updateFromValue(valueFromPointer(e.clientX), false);
 
       const onMove = (ev: PointerEvent) => {
         updateFromValue(valueFromPointer(ev.clientX), false);
       };
       const onUp = (ev: PointerEvent) => {
+        releaseCursor();
         bar.releasePointerCapture(ev.pointerId);
         bar.removeEventListener("pointermove", onMove);
         bar.removeEventListener("pointerup", onUp);
@@ -412,6 +417,8 @@ export function openHsbModal(
   };
 
   const cleanup = (): void => {
+    unsubWillChange();
+    unsubTabsChanged();
     window.removeEventListener("keydown", onKeyDown, true);
     detachDrag();
     modal.remove();
@@ -554,6 +561,14 @@ export function openHsbModal(
   };
 
   window.addEventListener("keydown", onKeyDown, true);
+  const unsubWillChange = hub.events.on("tabs:will-change", () => {
+    cancel();
+  });
+  const unsubTabsChanged = hub.events.on("tabs:changed", ({ activeTabId }) => {
+    if (activeTabId !== openedTabId) {
+      cleanup();
+    }
+  });
 
   if (lastSaved) {
     applyLivePreview(workingHsb);

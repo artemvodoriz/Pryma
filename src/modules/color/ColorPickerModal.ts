@@ -3,6 +3,7 @@ import {
   attachLabelScrub,
   getViewportBottomRightPos,
   hexToPacked,
+  lockEwResizeCursor,
   packedToHex,
   packRgba,
   setIcon,
@@ -89,11 +90,13 @@ export function openColorPickerModal(
   target: "primary" | "secondary",
   initialTab: ColorTab = "oklch"
 ): void {
+  if (!hub.doc.hasActiveDocument()) return;
   if (activeColorModal) {
     activeColorModal.focus();
     return;
   }
 
+  const openedTabId = hub.doc.getActiveTabId();
   const state = hub.doc.getState();
   const initialColor: PackedColor =
     target === "primary" ? state.primaryColor : state.secondaryColor;
@@ -565,12 +568,14 @@ export function openColorPickerModal(
       e.preventDefault();
       e.stopPropagation();
       ctrl.barEl.setPointerCapture(e.pointerId);
+      const releaseCursor = lockEwResizeCursor();
       applyChannelValue(idx, valueFromPointer(e.clientX), false);
 
       const onMove = (ev: PointerEvent) => {
         applyChannelValue(idx, valueFromPointer(ev.clientX), false);
       };
       const onUp = (ev: PointerEvent) => {
+        releaseCursor();
         ctrl.barEl.releasePointerCapture(ev.pointerId);
         ctrl.barEl.removeEventListener("pointermove", onMove);
         ctrl.barEl.removeEventListener("pointerup", onUp);
@@ -643,6 +648,8 @@ export function openColorPickerModal(
   };
 
   const cleanup = () => {
+    unsubWillChange();
+    unsubTabsChanged();
     window.removeEventListener("keydown", onKeyDown, true);
     detachDrag();
     modal.remove();
@@ -715,6 +722,14 @@ export function openColorPickerModal(
   };
 
   window.addEventListener("keydown", onKeyDown, true);
+  const unsubWillChange = hub.events.on("tabs:will-change", () => {
+    cancel();
+  });
+  const unsubTabsChanged = hub.events.on("tabs:changed", ({ activeTabId }) => {
+    if (activeTabId !== openedTabId) {
+      cancel();
+    }
+  });
 
   syncAllUI();
 

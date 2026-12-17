@@ -35,6 +35,7 @@ import {
   getUiColors,
   hexToPacked,
   isInputFocused,
+  lockEwResizeCursor,
   resolveUiColor,
   setIcon,
   UI_COLORS,
@@ -603,6 +604,7 @@ export class TimelineModule implements PrymaModule {
       e.preventDefault();
       const startX = e.clientX;
       const startW = this.tracksWidth;
+      const releaseCursor = lockEwResizeCursor();
 
       const onMove = (ev: PointerEvent) => {
         const nextW = Math.max(
@@ -613,8 +615,10 @@ export class TimelineModule implements PrymaModule {
         this.rootEl.style.setProperty("--tl-tracks-width", `${nextW}px`);
       };
       const onUp = () => {
+        releaseCursor();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         try {
           localStorage.setItem(STORAGE_TRACKS_WIDTH_KEY, String(this.tracksWidth));
         } catch {
@@ -623,6 +627,7 @@ export class TimelineModule implements PrymaModule {
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
 
     // Synchronize vertical scroll between tracks list and grid

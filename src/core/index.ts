@@ -40,6 +40,7 @@ export {
   createToggleSwitch,
   getViewportBottomRightPos,
   isInputFocused,
+  lockEwResizeCursor,
   type AnchorPickerHandle,
   type SegmentedToggleHandle,
   type SegmentedToggleOption,
@@ -184,3 +185,18 @@ export {
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "./types";
+export {
+  COMP_DEFLATE,
+  COMP_GZIP,
+  COMP_NONE,
+  FILTER_NONE,
+  FILTER_SUB,
+  compressBytes,
+  decodePixelBlob,
+  decompressBytes,
+  detectCompressionMethod,
+  encodePixelBlob,
+  hashUint32Array,
+  uint32ArraysEqual,
+  type CompressedPixelBlob,
+} from "./pixelBlobCodec";

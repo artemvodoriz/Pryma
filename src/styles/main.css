@@ -2274,17 +2274,16 @@ input[type="number"]::-webkit-outer-spin-button {
 .pryma-viewport-swatch {
   position: absolute;
   border-radius: 50%;
-  border: 1.5px solid #111114;
-  outline: 1px solid rgba(255, 255, 255, 0.32);
+  border: none;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   padding: 0;
   pointer-events: auto;
   cursor: var(--cursor-pointer);
-  transition: transform 0.12s ease, outline-color 0.12s ease;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .pryma-viewport-swatch:hover {
-  outline-color: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6);
   transform: scale(1.04);
 }
 
@@ -4908,5 +4907,15 @@ input[type="number"]::-webkit-outer-spin-button {
 .pryma-scrub-label {
   cursor: var(--cursor-ew-resize);
   user-select: none;
+}
+
+body.pryma-cursor-ew-resize,
+body.pryma-cursor-ew-resize * {
+  cursor: var(--cursor-ew-resize) !important;
+}
+
+body.pryma-cursor-grabbing,
+body.pryma-cursor-grabbing * {
+  cursor: var(--cursor-grabbing) !important;
 }
 

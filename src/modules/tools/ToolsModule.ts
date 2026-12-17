@@ -99,6 +99,7 @@ export class ToolsModule implements PrymaModule {
   private airbrushSize = 16;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
+  private eraserOpacity = 100;
   private bucketOpacity = 100;
   private airbrushShape: AirbrushShape = "circle";
   private airbrushSoftness = 80;
@@ -627,6 +628,7 @@ export class ToolsModule implements PrymaModule {
         : this.primaryTool;
     if (targetTool === "airbrush") return this.airbrushOpacity;
     if (targetTool === "bucket") return this.bucketOpacity;
+    if (targetTool === "eraser") return this.eraserOpacity;
     return this.brushOpacity;
   }
 
@@ -642,9 +644,11 @@ export class ToolsModule implements PrymaModule {
     if (targetTool === "airbrush") {
       this.airbrushOpacity = clamped;
       this.emitAirbrushParams();
-    this.hub.events.emit("tool:brush-opacity", { opacity: this.brushOpacity });
     } else if (targetTool === "bucket") {
       this.bucketOpacity = clamped;
+    } else if (targetTool === "eraser") {
+      this.eraserOpacity = clamped;
+      this.hub.events.emit("tool:brush-opacity", { opacity: clamped });
     } else {
       this.brushOpacity = clamped;
       this.hub.events.emit("tool:brush-opacity", { opacity: clamped });
@@ -895,6 +899,27 @@ export class ToolsModule implements PrymaModule {
           this.isZoomKeyDown = true;
         }
 
+        if (
+          this.isZoomKeyDown &&
+          !isInputFocused &&
+          this.hub.doc.hasActiveDocument()
+        ) {
+          const isZoomIn =
+            e.code === "Equal" || e.code === "NumpadAdd" || e.key === "+";
+          const isZoomOut =
+            e.code === "Minus" || e.code === "NumpadSubtract" || e.key === "-";
+          if (isZoomIn || isZoomOut) {
+            e.preventDefault();
+            this.hotkeys?.markActionUsed();
+            this.clearZoomDigitBuffer();
+            const factor = this.computeZoomClickFactor(isZoomIn ? 1 : -1, false);
+            this.hub.events.emit("viewport:set-zoom", {
+              zoom: this.currentZoom * factor,
+            });
+            return;
+          }
+        }
+
         const digitMatch = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
         if (digitMatch) {
           if (isInputFocused) return;
@@ -1101,12 +1126,19 @@ export class ToolsModule implements PrymaModule {
           ? this.airbrushOpacity
           : optionsTool === "bucket"
             ? this.bucketOpacity
-            : this.brushOpacity;
+            : optionsTool === "eraser"
+              ? this.eraserOpacity
+              : this.brushOpacity;
       this.opacityInput.value = String(op);
     }
     if (toolId === "pencil" || toolId === "eraser" || toolId === "airbrush") {
       this.hub.events.emit("tool:brush-size", {
         size: this.getBrushSizeForTool(toolId),
+      });
+    }
+    if (toolId === "pencil" || toolId === "eraser") {
+      this.hub.events.emit("tool:brush-opacity", {
+        opacity: toolId === "eraser" ? this.eraserOpacity : this.brushOpacity,
       });
     }
 
@@ -1562,8 +1594,9 @@ export class ToolsModule implements PrymaModule {
     this.strokeOffCanvas = offCanvas;
     this.clearShiftLinePreview();
     const isAirbrush = this.activeTool === "airbrush";
+    const activeOpacity = this.getActiveOpacity();
     const needTouched =
-      isAirbrush ? !this.airbrushBuildUp : this.brushOpacity < 100;
+      isAirbrush ? !this.airbrushBuildUp : activeOpacity < 100;
     this.strokeTargets = layers.map((layer) => {
       const startUnified = offCanvas
         ? buildUnifiedLayerBuffer(
@@ -2396,9 +2429,10 @@ export class ToolsModule implements PrymaModule {
     const bufMinY = offCanvas ? target.unified!.minY : 0;
     const bufW = offCanvas ? target.unified!.width : width;
 
-    const fullOpacity = this.brushOpacity >= 100;
-    const opacityScale = this.brushOpacity / 100;
     const isEraser = this.activeTool === "eraser";
+    const activeOpacity = isEraser ? this.eraserOpacity : this.brushOpacity;
+    const fullOpacity = activeOpacity >= 100;
+    const opacityScale = activeOpacity / 100;
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
 
     for (let y = y0; y <= y1; y++) {

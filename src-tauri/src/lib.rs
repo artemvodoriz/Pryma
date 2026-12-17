@@ -1,11 +1,45 @@
-#[tauri::command]
-fn write_pryma_file(path: String, data: Vec<u8>) -> Result<(), String> {
-  std::fs::write(&path, &data).map_err(|e| format!("Failed to write file: {e}"))
+fn decode_percent(input: &str) -> Result<String, String> {
+  let bytes = input.as_bytes();
+  let mut out = Vec::with_capacity(bytes.len());
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'%' && i + 2 < bytes.len() {
+      let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+        .map_err(|_| "Invalid percent-encoding in path header".to_string())?;
+      let byte = u8::from_str_radix(hex, 16)
+        .map_err(|_| "Invalid hex escape in path header".to_string())?;
+      out.push(byte);
+      i += 3;
+    } else {
+      out.push(bytes[i]);
+      i += 1;
+    }
+  }
+  String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 path: {e}"))
 }
 
 #[tauri::command]
-fn read_pryma_file(path: String) -> Result<Vec<u8>, String> {
-  std::fs::read(&path).map_err(|e| format!("Failed to read file: {e}"))
+fn write_pryma_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+  let encoded_path = request
+    .headers()
+    .get("x-pryma-path")
+    .and_then(|v| v.to_str().ok())
+    .ok_or_else(|| "Missing x-pryma-path header".to_string())?;
+  let path = decode_percent(encoded_path)?;
+  match request.body() {
+    tauri::ipc::InvokeBody::Raw(data) => {
+      std::fs::write(&path, data).map_err(|e| format!("Failed to write file: {e}"))
+    }
+    tauri::ipc::InvokeBody::Json(_) => {
+      Err("Expected raw binary body for write_pryma_file".to_string())
+    }
+  }
+}
+
+#[tauri::command]
+fn read_pryma_file(path: String) -> Result<tauri::ipc::Response, String> {
+  let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read file: {e}"))?;
+  Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

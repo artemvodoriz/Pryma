@@ -1,3 +1,4 @@
+import { scheduleCompressHistoryStep } from "./historySerializer";
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
 import type {
@@ -8,7 +9,7 @@ import type {
   SerializedHistoryStep,
 } from "./types";
 
-const DEFAULT_MAX_HISTORY = 100;
+const DEFAULT_MAX_HISTORY = 50;
 
 export interface HistorySnapshot {
   stack: Command[];
@@ -23,6 +24,7 @@ export class CommandManager {
   private stack: Command[] = [];
   private currentIndex = -1;
   private maxHistory: number;
+  private serializedHistoryLimit = 20;
   private captureStepFn: ((id: string, label: string) => SerializedHistoryStep | null) | null = null;
   private syncCacheFn: (() => void) | null = null;
 
@@ -39,6 +41,35 @@ export class CommandManager {
   ): void {
     this.captureStepFn = captureStep;
     this.syncCacheFn = syncCache;
+  }
+
+  setSerializedHistoryLimit(limit: number): void {
+    const next = Math.max(0, Math.min(50, Math.round(limit)));
+    const wasZero = this.serializedHistoryLimit === 0;
+    this.serializedHistoryLimit = next;
+    this.pruneSerializedDeltas();
+    if (wasZero && next > 0) {
+      this.syncCacheFn?.();
+    } else if (next === 0) {
+      this.syncCacheFn?.();
+    }
+  }
+
+  getSerializedHistoryLimit(): number {
+    return this.serializedHistoryLimit;
+  }
+
+  private pruneSerializedDeltas(): void {
+    if (this.serializedHistoryLimit <= 0) {
+      for (const cmd of this.stack) {
+        cmd.serializedDelta = undefined;
+      }
+      return;
+    }
+    const cutoff = Math.max(0, this.stack.length - this.serializedHistoryLimit);
+    for (let i = 0; i < cutoff; i++) {
+      this.stack[i].serializedDelta = undefined;
+    }
   }
 
   setMaxHistory(max: number): void {
@@ -65,9 +96,12 @@ export class CommandManager {
       this.stack = this.stack.slice(0, this.currentIndex + 1);
     }
 
-    if (!command.serializedDelta && this.captureStepFn) {
-      command.serializedDelta =
-        this.captureStepFn(command.id, command.label) ?? undefined;
+    if (this.serializedHistoryLimit > 0 && !command.serializedDelta && this.captureStepFn) {
+      const step = this.captureStepFn(command.id, command.label);
+      if (step) {
+        command.serializedDelta = step;
+        scheduleCompressHistoryStep(step);
+      }
     }
 
     this.stack.push(command);
@@ -76,6 +110,7 @@ export class CommandManager {
     } else {
       this.currentIndex++;
     }
+    this.pruneSerializedDeltas();
 
     this.emitHistoryChanged();
   }

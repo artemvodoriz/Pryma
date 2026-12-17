@@ -60,7 +60,12 @@ export class DocumentStore {
     this.state = this.buildNewDocument(32, 32, "Untitled");
     this.history.bindDocumentHooks(
       (id, label) => {
-        if (!this.activeTabId || !this.historyCache) return null;
+        if (!this.activeTabId || this.history.getSerializedHistoryLimit() === 0) {
+          return null;
+        }
+        if (!this.historyCache) {
+          this.historyCache = snapshotStateCache(this.state);
+        }
         const { step, nextCache } = computeHistoryStep(
           id,
           label,
@@ -71,8 +76,8 @@ export class DocumentStore {
         return step;
       },
       () => {
-        if (this.activeTabId) {
-          this.historyCache = snapshotStateCache(this.state);
+        if (this.activeTabId && this.history.getSerializedHistoryLimit() > 0) {
+          this.historyCache = snapshotStateCache(this.state, this.historyCache);
         } else {
           this.historyCache = null;
         }
@@ -94,7 +99,10 @@ export class DocumentStore {
   clearHistory(): void {
     if (!this.activeTabId) return;
     this.history.clear();
-    this.historyCache = snapshotStateCache(this.state);
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
     this.markDirty();
   }
 
@@ -182,7 +190,10 @@ export class DocumentStore {
     this.tabs.push(tab);
     this.activeTabId = tab.id;
     this.state = nextState;
-    this.historyCache = snapshotStateCache(this.state);
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -215,7 +226,10 @@ export class DocumentStore {
     this.tabs.push(tab);
     this.activeTabId = tab.id;
     this.state = nextState;
-    this.historyCache = snapshotStateCache(this.state);
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
 
     if (nextState.savedHistory && nextState.savedHistory.steps.length > 0) {
       const stack = nextState.savedHistory.steps.map((s) =>
@@ -249,7 +263,10 @@ export class DocumentStore {
     this.activeTabId = target.id;
     this.state = target.state;
     this.history.restore(target.history);
-    this.historyCache = snapshotStateCache(this.state);
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -281,7 +298,10 @@ export class DocumentStore {
     this.activeTabId = nextTab.id;
     this.state = nextTab.state;
     this.history.restore(nextTab.history);
-    this.historyCache = snapshotStateCache(this.state);
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
 
     this.emitTabsChanged();
     this.emitDocumentActivated();
@@ -289,6 +309,7 @@ export class DocumentStore {
 
   private saveCurrentTabSnapshot(): void {
     if (!this.activeTabId) return;
+    this.events.emit("tabs:will-change", { fromTabId: this.activeTabId });
     this.events.emit("viewport:sync-camera", {});
     const current = this.tabs.find((t) => t.id === this.activeTabId);
     if (current) {

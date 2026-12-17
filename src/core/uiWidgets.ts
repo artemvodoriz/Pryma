@@ -122,6 +122,27 @@ export function createAnchorPicker(options: {
   };
 }
 
+let ewResizeLockCount = 0;
+
+/**
+ * Locks the horizontal resize cursor (`--cursor-ew-resize`) across the entire
+ * document during pointer-drag scrubbing or slider dragging, returning a
+ * release callback that restores normal cursor behavior.
+ */
+export function lockEwResizeCursor(): () => void {
+  ewResizeLockCount++;
+  document.body.classList.add("pryma-cursor-ew-resize");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    ewResizeLockCount = Math.max(0, ewResizeLockCount - 1);
+    if (ewResizeLockCount === 0) {
+      document.body.classList.remove("pryma-cursor-ew-resize");
+    }
+  };
+}
+
 /**
  * Attaches horizontal drag-scrubbing (`ew-resize`) to any label element paired
  * with a numeric/range `<input>`. Works across all modules uniformly.
@@ -161,6 +182,7 @@ export function attachLabelScrub(
     let changed = false;
 
     const precision = step < 1 ? Math.max(1, String(step).split(".")[1]?.length ?? 1) : 0;
+    const releaseCursor = lockEwResizeCursor();
 
     const onMove = (ev: PointerEvent) => {
       const mult = ev.shiftKey ? shiftMult : 1;
@@ -181,6 +203,7 @@ export function attachLabelScrub(
     };
 
     const onUp = () => {
+      releaseCursor();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
