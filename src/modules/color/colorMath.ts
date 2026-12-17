@@ -172,9 +172,9 @@ export function rgbToOklch(r: number, g: number, b: number, fallbackHue = 0): Ok
   const H = C > 1e-4 ? (Math.atan2(bLab, a) * (180 / Math.PI) + 360) % 360 : fallbackHue;
 
   return {
-    l: Math.round(clamp(L * 100, 0, 100)),
-    c: Math.round(clamp(C, 0, 0.4) * 1000) / 1000,
-    h: Math.round(H) % 360,
+    l: clamp(L * 100, 0, 100),
+    c: clamp(C, 0, 0.4),
+    h: ((H % 360) + 360) % 360,
   };
 }
 
@@ -204,6 +204,30 @@ function isInGamut(rgb: [number, number, number]): boolean {
     rgb[2] >= eps &&
     rgb[2] <= 1 - eps
   );
+}
+
+/**
+ * Returns the maximum in-gamut sRGB Chroma for the given OKLCH Lightness and Hue.
+ */
+export function getMaxOklchChroma(lPercent: number, h: number): number {
+  const L = clamp(lPercent / 100, 0, 1);
+  if (L <= 0 || L >= 1) return 0.01;
+
+  const rad = (((h % 360) + 360) % 360) * (Math.PI / 180);
+  const cosH = Math.cos(rad);
+  const sinH = Math.sin(rad);
+
+  let low = 0;
+  let high = 0.37;
+  for (let i = 0; i < 14; i++) {
+    const mid = (low + high) * 0.5;
+    if (isInGamut(oklabToLinearSrgb(L, mid * cosH, mid * sinH))) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return Math.max(0.005, low);
 }
 
 /**

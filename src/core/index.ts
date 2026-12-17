@@ -1,6 +1,5 @@
 export { AppShell } from "./AppShell";
 export {
-  applyCursorPreset,
   buildIconCursor,
   buildSvgCursor,
   buildToolCursorFromIcon,
@@ -16,13 +15,11 @@ export {
   CURSOR_NWSE_RESIZE,
   CURSOR_POINTER,
   CURSOR_ROTATE,
+  initCursorCssVars,
 } from "./cursors";
 export {
-  getActiveIconSet,
   getIconPaths,
   getIconSvg,
-  refreshMountedIcons,
-  setActiveIconSet,
   setIcon,
   type IconId,
 } from "./icons";
@@ -146,7 +143,6 @@ export {
   type Handedness,
   type HistoryEntry,
   type HsbEffect,
-  type IconSet,
   type LayerBadgeContributor,
   type LayerContextMenuContributor,
   type LayerContextMenuItem,

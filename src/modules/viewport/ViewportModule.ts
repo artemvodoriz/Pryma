@@ -36,7 +36,6 @@ import {
   type FolderNode,
   type GuideLine,
   type GuideLineStyle,
-  type IconSet,
   type LayerNode,
   type MoveOverlayState,
   type OnionSkinColorPreset,
@@ -64,34 +63,26 @@ const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 64;
 const AUTO_GRID_THRESHOLD = 8;
 
-let LASSO_CURSORS: Record<string, string> = {};
-let BUCKET_ROLLER_CURSOR = "";
-let TOOL_CURSORS: Partial<Record<ToolId, string>> = {};
-
-function rebuildToolCursors(iconSet?: IconSet): void {
-  LASSO_CURSORS = {
-    "free-replace": buildToolCursorFromIcon("lasso", undefined, iconSet),
-    "free-add": buildToolCursorFromIcon("lasso", "add", iconSet),
-    "free-subtract": buildToolCursorFromIcon("lasso", "subtract", iconSet),
-    "poly-replace": buildToolCursorFromIcon("lassoPoly", undefined, iconSet),
-    "poly-add": buildToolCursorFromIcon("lassoPoly", "add", iconSet),
-    "poly-subtract": buildToolCursorFromIcon("lassoPoly", "subtract", iconSet),
-  };
-  BUCKET_ROLLER_CURSOR = buildToolCursorFromIcon("bucketRoller", undefined, iconSet);
-  TOOL_CURSORS = {
-    pencil: buildToolCursorFromIcon("pencil", undefined, iconSet),
-    eraser: buildToolCursorFromIcon("eraser", undefined, iconSet),
-    airbrush: buildToolCursorFromIcon("airbrush", undefined, iconSet),
-    bucket: buildToolCursorFromIcon("bucket", undefined, iconSet),
-    eyedropper: buildToolCursorFromIcon("eyedropper", undefined, iconSet),
-    move: buildToolCursorFromIcon("move", undefined, iconSet),
-    marquee: buildToolCursorFromIcon("marquee", undefined, iconSet),
-    lasso: buildToolCursorFromIcon("lasso", undefined, iconSet),
-    zoom: buildIconCursor("zoom", 10, 10, "zoom-in", true, iconSet),
-  };
-}
-
-rebuildToolCursors();
+const LASSO_CURSORS: Record<string, string> = {
+  "free-replace": buildToolCursorFromIcon("lasso"),
+  "free-add": buildToolCursorFromIcon("lasso", "add"),
+  "free-subtract": buildToolCursorFromIcon("lasso", "subtract"),
+  "poly-replace": buildToolCursorFromIcon("lassoPoly"),
+  "poly-add": buildToolCursorFromIcon("lassoPoly", "add"),
+  "poly-subtract": buildToolCursorFromIcon("lassoPoly", "subtract"),
+};
+const BUCKET_ROLLER_CURSOR = buildToolCursorFromIcon("bucketRoller");
+const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
+  pencil: buildToolCursorFromIcon("pencil"),
+  eraser: buildToolCursorFromIcon("eraser"),
+  airbrush: buildToolCursorFromIcon("airbrush"),
+  bucket: buildToolCursorFromIcon("bucket"),
+  eyedropper: buildToolCursorFromIcon("eyedropper"),
+  move: buildToolCursorFromIcon("move"),
+  marquee: buildToolCursorFromIcon("marquee"),
+  lasso: buildToolCursorFromIcon("lasso"),
+  zoom: buildIconCursor("zoom", 10, 10, "zoom-in", true),
+};
 
 /**
  * Viewport module: composites the document tree, renders pixelated canvas,
@@ -252,7 +243,6 @@ export class ViewportModule implements PrymaModule {
     this.saveIndicatorEl.setAttribute("aria-hidden", "true");
     setIcon(this.saveIndicatorEl, "save", { size: 16 });
     hub.ui.viewport.appendChild(this.saveIndicatorEl);
-    rebuildToolCursors(hub.iconSet);
     this.mountControls(hub);
     this.allocateOffscreenBuffers();
 
@@ -544,10 +534,6 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("settings:handedness-changed", ({ handedness }) => {
         this.eyedropperSide = handedness === "left" ? "right" : "left";
         this.scheduleRender();
-      }),
-      this.hub.events.on("settings:icon-set-changed", ({ iconSet }) => {
-        rebuildToolCursors(iconSet);
-        this.updateCursorStyle();
       }),
       this.hub.events.on("viewport:grid-mode", ({ mode }) => {
         this.gridMode = mode;

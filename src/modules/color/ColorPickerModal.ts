@@ -5,6 +5,7 @@ import {
   hexToPacked,
   packedToHex,
   packRgba,
+  setIcon,
   unpackRgba,
   type Command,
   type PackedColor,
@@ -12,12 +13,16 @@ import {
 } from "../../core";
 import {
   clamp,
+  getMaxOklchChroma,
   hslToRgb,
+  hsvToRgb,
   oklchToRgb,
   rgbToCss,
   rgbToHsl,
+  rgbToHsv,
   rgbToOklch,
   type HslColor,
+  type HsvColor,
   type OklchColor,
   type RgbColor,
 } from "./colorMath";
@@ -36,6 +41,43 @@ interface ChannelControl {
 
 let activeColorModal: HTMLElement | null = null;
 let lastColorModalPos: { left: number; top: number } | null = null;
+
+/**
+ * Parses a pasted or typed color string in #RRGGBB, RRGGBB, #RRGGBBAA,
+ * #RGB / RGB, or rgb(r, g, b) format into an RGB color.
+ */
+function parseColorText(raw: string): RgbColor | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const rgbMatch = trimmed.match(
+    /rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i
+  );
+  if (rgbMatch) {
+    return {
+      r: clamp(Number(rgbMatch[1]), 0, 255),
+      g: clamp(Number(rgbMatch[2]), 0, 255),
+      b: clamp(Number(rgbMatch[3]), 0, 255),
+    };
+  }
+
+  const hex6Match = trimmed.match(
+    /(?:^|[^0-9a-fA-F])(?:#|0x)?([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?(?=$|[^0-9a-fA-F])/
+  );
+  if (hex6Match) {
+    const [r, g, b] = unpackRgba(hexToPacked(`#${hex6Match[1]}`));
+    return { r, g, b };
+  }
+
+  const hex3Match = trimmed.match(/^#?([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/);
+  if (hex3Match) {
+    const expanded = `#${hex3Match[1]}${hex3Match[1]}${hex3Match[2]}${hex3Match[2]}${hex3Match[3]}${hex3Match[3]}`;
+    const [r, g, b] = unpackRgba(hexToPacked(expanded));
+    return { r, g, b };
+  }
+
+  return null;
+}
 
 /**
  * Opens the expanded floating color picker modal for Primary or Secondary color,
@@ -59,6 +101,7 @@ export function openColorPickerModal(
 
   let workingColor: PackedColor = (initialColor | 0xff000000) >>> 0;
   let rgb: RgbColor = { r: ir, g: ig, b: ib };
+  let hsv: HsvColor = rgbToHsv(ir, ig, ib);
   let hsl: HslColor = rgbToHsl(ir, ig, ib);
   let oklch: OklchColor = rgbToOklch(ir, ig, ib);
   let activeTab: ColorTab = initialTab;
@@ -111,13 +154,30 @@ export function openColorPickerModal(
   const topMeta = document.createElement("div");
   topMeta.className = "pryma-color-modal-meta";
 
+  const hexRow = document.createElement("div");
+  hexRow.className = "pryma-color-hex-row";
+
   const hexInput = document.createElement("input");
   hexInput.type = "text";
   hexInput.className = "pryma-hex-input pryma-color-modal-hex";
-  hexInput.maxLength = 7;
+  hexInput.maxLength = 40;
   hexInput.spellcheck = false;
-  hexInput.title = "Hex color (#RRGGBB)";
+  hexInput.title = "Hex or RGB color (#RRGGBB, RRGGBB, rgb(...))";
   hexInput.addEventListener("focus", () => hexInput.select());
+
+  const copyHexBtn = document.createElement("button");
+  copyHexBtn.type = "button";
+  copyHexBtn.className = "pryma-color-hex-btn";
+  copyHexBtn.title = "Copy HEX color";
+  setIcon(copyHexBtn, "copy", { size: 13, strokeWidth: 1.9 });
+
+  const pasteHexBtn = document.createElement("button");
+  pasteHexBtn.type = "button";
+  pasteHexBtn.className = "pryma-color-hex-btn";
+  pasteHexBtn.title = "Paste color from clipboard";
+  setIcon(pasteHexBtn, "paste", { size: 13, strokeWidth: 1.9 });
+
+  hexRow.append(hexInput, copyHexBtn, pasteHexBtn);
 
   const tabsEl = document.createElement("div");
   tabsEl.className = "pryma-color-modal-tabs";
@@ -139,7 +199,7 @@ export function openColorPickerModal(
     tabsEl.appendChild(btn);
   }
 
-  topMeta.append(hexInput, tabsEl);
+  topMeta.append(hexRow, tabsEl);
   topRow.append(compareBox, topMeta);
 
   // Large 2D picker canvas
@@ -235,7 +295,7 @@ export function openColorPickerModal(
 
   const setFromRgb = (
     next: RgbColor,
-    source: ColorTab | "external",
+    source: ColorTab | "hsv" | "external",
     pushHistory = false
   ) => {
     rgb = {
@@ -243,6 +303,7 @@ export function openColorPickerModal(
       g: clamp(Math.round(next.g), 0, 255),
       b: clamp(Math.round(next.b), 0, 255),
     };
+    if (source !== "hsv") hsv = rgbToHsv(rgb.r, rgb.g, rgb.b, hsv.h);
     if (source !== "hsl") hsl = rgbToHsl(rgb.r, rgb.g, rgb.b, hsl.h);
     if (source !== "oklch") oklch = rgbToOklch(rgb.r, rgb.g, rgb.b, oklch.h);
     workingColor = packRgba(rgb.r, rgb.g, rgb.b, 255);
@@ -254,23 +315,13 @@ export function openColorPickerModal(
     const w = rectOffscreen.width;
     const h = rectOffscreen.height;
     const data = rectOffscreenImage.data;
+    const hue = hsv.h;
 
     for (let y = 0; y < h; y++) {
-      const ny = y / (h - 1);
+      const val = 1 - y / (h - 1);
       for (let x = 0; x < w; x++) {
-        const nx = x / (w - 1);
-        let c: RgbColor;
-        if (activeTab === "rgb") {
-          c = {
-            r: Math.round(nx * 255),
-            g: Math.round((1 - ny) * 255),
-            b: rgb.b,
-          };
-        } else if (activeTab === "hsl") {
-          c = hslToRgb(nx * 360, hsl.s, (1 - ny) * 100);
-        } else {
-          c = oklchToRgb((1 - ny) * 100, oklch.c, nx * 360);
-        }
+        const sat = x / (w - 1);
+        const c = hsvToRgb(hue, sat, val);
         const idx = (y * w + x) * 4;
         data[idx] = c.r;
         data[idx + 1] = c.g;
@@ -286,18 +337,8 @@ export function openColorPickerModal(
     pickerCtx.imageSmoothingEnabled = true;
     pickerCtx.drawImage(rectOffscreen, 0, 0, cw, ch);
 
-    let mxNorm = 0;
-    let myNorm = 0;
-    if (activeTab === "rgb") {
-      mxNorm = rgb.r / 255;
-      myNorm = 1 - rgb.g / 255;
-    } else if (activeTab === "hsl") {
-      mxNorm = hsl.h / 360;
-      myNorm = 1 - hsl.l / 100;
-    } else {
-      mxNorm = oklch.h / 360;
-      myNorm = 1 - oklch.l / 100;
-    }
+    const mxNorm = hsv.s;
+    const myNorm = 1 - hsv.v;
 
     const mx = clamp(mxNorm * cw, 6, cw - 6);
     const my = clamp(myNorm * ch, 6, ch - 6);
@@ -316,6 +357,8 @@ export function openColorPickerModal(
   };
 
   const syncSliders = () => {
+    const maxChroma = getMaxOklchChroma(oklch.l, oklch.h);
+    const chromaPct = maxChroma > 0 ? clamp((oklch.c / maxChroma) * 100, 0, 100) : 0;
     const specs: Array<{
       label: string;
       min: number;
@@ -327,27 +370,27 @@ export function openColorPickerModal(
       activeTab === "oklch"
         ? [
             {
-              label: "Lightness",
+              label: "Lightness (%)",
               min: 0,
               max: 100,
               step: 1,
-              value: Math.round(oklch.l),
+              value: oklch.l,
               gradient: `linear-gradient(to right, ${rgbToCss(oklchToRgb(0, oklch.c, oklch.h))}, ${rgbToCss(oklchToRgb(50, oklch.c, oklch.h))}, ${rgbToCss(oklchToRgb(100, oklch.c, oklch.h))})`,
             },
             {
-              label: "Chroma",
+              label: "Chroma (%)",
               min: 0,
-              max: 0.37,
-              step: 0.01,
-              value: Number(oklch.c.toFixed(2)),
-              gradient: `linear-gradient(to right, ${rgbToCss(oklchToRgb(oklch.l, 0, oklch.h))}, ${rgbToCss(oklchToRgb(oklch.l, 0.18, oklch.h))}, ${rgbToCss(oklchToRgb(oklch.l, 0.37, oklch.h))})`,
+              max: 100,
+              step: 1,
+              value: chromaPct,
+              gradient: `linear-gradient(to right, ${rgbToCss(oklchToRgb(oklch.l, 0, oklch.h))}, ${rgbToCss(oklchToRgb(oklch.l, maxChroma * 0.5, oklch.h))}, ${rgbToCss(oklchToRgb(oklch.l, maxChroma, oklch.h))})`,
             },
             {
-              label: "Hue",
+              label: "Hue (°)",
               min: 0,
               max: 360,
               step: 1,
-              value: Math.round(oklch.h),
+              value: oklch.h,
               gradient:
                 "linear-gradient(to right, #f00 0%, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00 100%)",
             },
@@ -424,7 +467,9 @@ export function openColorPickerModal(
       ctrl.numberEl.min = String(spec.min);
       ctrl.numberEl.max = String(spec.max);
       ctrl.numberEl.step = String(spec.step);
-      ctrl.numberEl.value = String(spec.value);
+      if (document.activeElement !== ctrl.numberEl) {
+        ctrl.numberEl.value = String(Math.round(spec.value));
+      }
     });
   };
 
@@ -440,25 +485,14 @@ export function openColorPickerModal(
     renderPickerRect();
   };
 
-  // Interactions: 2D rect
+  // Interactions: 2D rect (Photoshop-style Saturation x Brightness for active Hue)
   let draggingRect = false;
   const updateRectFromPointer = (e: PointerEvent) => {
     const rect = pickerCanvas.getBoundingClientRect();
     const nx = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
     const ny = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
-    if (activeTab === "rgb") {
-      setFromRgb({ r: nx * 255, g: (1 - ny) * 255, b: rgb.b }, "rgb");
-    } else if (activeTab === "hsl") {
-      const h = Math.round(nx * 360) % 360;
-      const l = Math.round((1 - ny) * 100);
-      hsl = { ...hsl, h, l };
-      setFromRgb(hslToRgb(h, hsl.s, l), "hsl");
-    } else {
-      const h = Math.round(nx * 360) % 360;
-      const l = Math.round((1 - ny) * 100);
-      oklch = { ...oklch, h, l };
-      setFromRgb(oklchToRgb(l, oklch.c, h), "oklch");
-    }
+    hsv = { h: hsv.h, s: nx, v: 1 - ny };
+    setFromRgb(hsvToRgb(hsv.h, hsv.s, hsv.v), "hsv");
   };
   pickerCanvas.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -484,11 +518,23 @@ export function openColorPickerModal(
   const applyChannelValue = (idx: number, raw: number, commit: boolean) => {
     if (!Number.isFinite(raw)) return;
     if (activeTab === "oklch") {
+      const prevMax = getMaxOklchChroma(oklch.l, oklch.h);
+      const chromaRatio = prevMax > 0 ? clamp(oklch.c / prevMax, 0, 1) : 0;
       const next = { ...oklch };
-      if (idx === 0) next.l = clamp(raw, 0, 100);
-      else if (idx === 1) next.c = clamp(raw, 0, 0.37);
-      else next.h = clamp(raw, 0, 360) % 360;
+      if (idx === 0) {
+        next.l = clamp(raw, 0, 100);
+        next.c = chromaRatio * getMaxOklchChroma(next.l, next.h);
+      } else if (idx === 1) {
+        next.c = (clamp(raw, 0, 100) / 100) * prevMax;
+      } else {
+        next.h = ((raw % 360) + 360) % 360;
+        next.c = chromaRatio * getMaxOklchChroma(next.l, next.h);
+      }
       oklch = next;
+      if (idx === 2 && chromaRatio < 0.01) {
+        const refRgb = oklchToRgb(65, 0.2, next.h);
+        hsv = { ...hsv, h: rgbToHsv(refRgb.r, refRgb.g, refRgb.b, hsv.h).h };
+      }
       setFromRgb(oklchToRgb(next.l, next.c, next.h), "oklch", commit);
     } else if (activeTab === "hsl") {
       const next = { ...hsl };
@@ -496,6 +542,7 @@ export function openColorPickerModal(
       else if (idx === 1) next.s = clamp(raw, 0, 100);
       else next.l = clamp(raw, 0, 100);
       hsl = next;
+      if (idx === 0) hsv = { ...hsv, h: next.h };
       setFromRgb(hslToRgb(next.h, next.s, next.l), "hsl", commit);
     } else {
       const next = { ...rgb };
@@ -510,8 +557,7 @@ export function openColorPickerModal(
     const valueFromPointer = (clientX: number): number => {
       const rect = ctrl.barEl.getBoundingClientRect();
       const ratio = rect.width > 0 ? clamp((clientX - rect.left) / rect.width, 0, 1) : 0;
-      const raw = ctrl.min + ratio * (ctrl.max - ctrl.min);
-      return ctrl.step < 1 ? Math.round(raw * 100) / 100 : Math.round(raw);
+      return ctrl.min + ratio * (ctrl.max - ctrl.min);
     };
 
     ctrl.barEl.addEventListener("pointerdown", (e) => {
@@ -545,13 +591,36 @@ export function openColorPickerModal(
   });
 
   hexInput.addEventListener("change", () => {
-    const val = hexInput.value.trim();
-    const normalized = val.startsWith("#") ? val : `#${val}`;
-    if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
-      const [r, g, b] = unpackRgba(hexToPacked(normalized));
-      setFromRgb({ r, g, b }, "external", true);
+    const parsed = parseColorText(hexInput.value);
+    if (parsed) {
+      setFromRgb(parsed, "external", true);
     } else {
       syncAllUI();
+    }
+  });
+
+  let copyResetTimer: number | null = null;
+  copyHexBtn.addEventListener("click", () => {
+    const hex = packedToHex(workingColor).toUpperCase();
+    void navigator.clipboard?.writeText(hex).catch(() => {});
+    copyHexBtn.classList.add("is-copied");
+    if (copyResetTimer !== null) window.clearTimeout(copyResetTimer);
+    copyResetTimer = window.setTimeout(() => {
+      copyResetTimer = null;
+      copyHexBtn.classList.remove("is-copied");
+    }, 650);
+  });
+
+  pasteHexBtn.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard?.readText();
+      if (!text) return;
+      const parsed = parseColorText(text);
+      if (parsed) {
+        setFromRgb(parsed, "external", true);
+      }
+    } catch {
+      // Clipboard read denied or unavailable.
     }
   });
 

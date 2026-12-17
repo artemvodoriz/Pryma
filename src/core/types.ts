@@ -527,8 +527,6 @@ export interface HistoryEntry {
 
 export type Handedness = "right" | "left";
 
-export type IconSet = "tabler" | "phosphor";
-
 export interface DocumentTabInfo {
   id: string;
   name: string;
@@ -542,7 +540,7 @@ export interface RightPanelConfig {
   title: string;
   /** Tabler SVG icon markup (18x18) */
   iconSvg: string;
-  /** Optional centralized icon ID for automatic preset switching */
+  /** Optional centralized icon ID */
   iconId?: import("./icons").IconId;
   element: HTMLElement;
 }
@@ -809,7 +807,6 @@ export interface CoreEventMap {
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
   "settings:handedness-changed": { handedness: Handedness };
-  "settings:icon-set-changed": { iconSet: IconSet };
 }
 
 /**

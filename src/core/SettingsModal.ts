@@ -14,7 +14,6 @@ import {
   setOnionSkinPrefs,
   STORAGE_ONION_SKIN_KEY,
   type Handedness,
-  type IconSet,
   type OnionSkinColorPreset,
   type OnionSkinRange,
   type UiColorScheme,
@@ -296,31 +295,7 @@ export class SettingsModal {
     });
     handRow.append(handLbl, handSelect);
 
-    const iconRow = document.createElement("label");
-    iconRow.className = "pryma-modal-field";
-    const iconLbl = document.createElement("span");
-    iconLbl.textContent = "Icon & Cursor Set";
-
-    const iconSelect = document.createElement("select");
-    iconSelect.className = "pryma-modal-input";
-    for (const [val, text] of [
-      ["tabler", "Tabler (Default)"],
-      ["phosphor", "Phosphor"],
-    ] as const) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = text;
-      iconSelect.appendChild(o);
-    }
-    iconSelect.value = this.hub.iconSet;
-    iconSelect.addEventListener("change", () => {
-      const next: IconSet =
-        iconSelect.value === "phosphor" ? "phosphor" : "tabler";
-      this.hub.setIconSet(next);
-    });
-    iconRow.append(iconLbl, iconSelect);
-
-    block.append(header, row, handRow, iconRow, schemeRow, palettePreview);
+    block.append(header, row, handRow, schemeRow, palettePreview);
 
     const historyBlock = document.createElement("div");
     historyBlock.className = "pryma-modal-field is-stacked";

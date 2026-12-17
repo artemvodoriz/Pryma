@@ -1,43 +1,31 @@
 import { getIconPaths, type IconId } from "./icons";
-import { PHOSPHOR_PATHS } from "./phosphorPaths";
-import type { IconSet } from "./types";
 
 /**
- * Unified 24x24 custom SVG cursors (white glyph with black outline)
- * supporting both Tabler (24x24 stroke) and Phosphor (256x256 fill) presets.
+ * Unified 24x24 custom Tabler SVG cursors (white glyph with black outline).
  */
 export function buildSvgCursor(
   paths: string,
   hotX = 12,
   hotY = 12,
   fallback = "default",
-  compact = false,
-  viewBox: 24 | 256 = 24
+  compact = false
 ): string {
-  let body: string;
-  if (viewBox === 256) {
-    const scale = compact ? 0.078125 : 0.09375; // 20/256 or 24/256
-    const offset = compact ? 2 : 0;
-    body = `<g transform="translate(${offset}, ${offset}) scale(${scale})"><g fill="#000" stroke="#000" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g fill="#fff">${paths}</g></g>`;
-  } else {
-    body = compact
-      ? `<g transform="translate(2, 2) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g>`
-      : `<g stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`;
-  }
+  const body = compact
+    ? `<g transform="translate(2, 2) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g>`
+    : `<g stroke="#000" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">${body}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotX} ${hotY}, ${fallback}`;
 }
 
 /**
  * Builds a 24x24 tool cursor with bottom-left crosshair hotspot (4, 20),
- * optional +/- selection badge, and tool icon from the active preset.
+ * optional +/- selection badge, and Tabler tool icon.
  */
 export function buildToolCursorFromIcon(
   iconId: IconId,
-  badge?: "add" | "subtract",
-  iconSet?: IconSet
+  badge?: "add" | "subtract"
 ): string {
-  const { viewBox, paths } = getIconPaths(iconId, iconSet);
+  const paths = getIconPaths(iconId);
   const crosshair = '<path d="M4 17.5v5M1.5 20h5"/>';
   const badgePath =
     badge === "add"
@@ -45,27 +33,22 @@ export function buildToolCursorFromIcon(
       : badge === "subtract"
         ? '<path d="M7.5 21.5h4"/>'
         : "";
-  const glyph =
-    viewBox === 256
-      ? `<g transform="translate(4, 0) scale(0.078125)"><g fill="#000" stroke="#000" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g fill="#fff">${paths}</g></g>`
-      : `<g transform="translate(4, 0) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g>`;
+  const glyph = `<g transform="translate(4, 0) scale(0.8333)"><g stroke="#000" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${paths}</g><g stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${paths}</g></g>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><g stroke="#000" stroke-width="2.75" stroke-linecap="round">${crosshair}${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${crosshair}${badgePath}</g>${glyph}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 20, crosshair`;
 }
 
 /**
- * Builds a centered 24x24 cursor from an IconId in the active preset.
+ * Builds a centered 24x24 cursor from an IconId.
  */
 export function buildIconCursor(
   iconId: IconId,
   hotX = 12,
   hotY = 12,
   fallback = "default",
-  compact = false,
-  iconSet?: IconSet
+  compact = false
 ): string {
-  const { viewBox, paths } = getIconPaths(iconId, iconSet);
-  return buildSvgCursor(paths, hotX, hotY, fallback, compact, viewBox);
+  return buildSvgCursor(getIconPaths(iconId), hotX, hotY, fallback, compact);
 }
 
 const TABLER_CURSORS = {
@@ -87,88 +70,33 @@ const TABLER_CURSORS = {
   tlPair: '<path d="M12 5v14"/><path d="M7 9l-3 3l3 3"/><path d="M17 9l3 3l-3 3"/>',
 };
 
-export let CURSOR_GRAB = buildSvgCursor(TABLER_CURSORS.grab, 12, 12, "grab", true);
-export let CURSOR_GRABBING = buildSvgCursor(TABLER_CURSORS.grabbing, 12, 12, "grabbing", true);
-export let CURSOR_POINTER = buildSvgCursor(TABLER_CURSORS.pointer, 10, 5, "pointer", true);
-export let CURSOR_MOVE = buildSvgCursor(TABLER_CURSORS.move, 12, 12, "move");
-export let CURSOR_EW_RESIZE = buildSvgCursor(TABLER_CURSORS.ewResize, 12, 12, "ew-resize");
-export let CURSOR_NS_RESIZE = buildSvgCursor(TABLER_CURSORS.nsResize, 12, 12, "ns-resize");
-export let CURSOR_NWSE_RESIZE = buildSvgCursor(TABLER_CURSORS.nwseResize, 12, 12, "nwse-resize");
-export let CURSOR_NESW_RESIZE = buildSvgCursor(TABLER_CURSORS.neswResize, 12, 12, "nesw-resize");
-export let CURSOR_CROSSHAIR = buildSvgCursor(TABLER_CURSORS.crosshair, 12, 12, "crosshair");
-export let CURSOR_ROTATE = buildSvgCursor(TABLER_CURSORS.rotate, 12, 12, "crosshair");
-export let CURSOR_LAYER_PICK = buildSvgCursor(TABLER_CURSORS.layerPick, 12, 12, "crosshair");
-export let CURSOR_NOT_ALLOWED = buildSvgCursor(TABLER_CURSORS.notAllowed, 12, 12, "not-allowed");
+export const CURSOR_GRAB = buildSvgCursor(TABLER_CURSORS.grab, 12, 12, "grab", true);
+export const CURSOR_GRABBING = buildSvgCursor(TABLER_CURSORS.grabbing, 12, 12, "grabbing", true);
+export const CURSOR_POINTER = buildSvgCursor(TABLER_CURSORS.pointer, 10, 5, "pointer", true);
+export const CURSOR_MOVE = buildSvgCursor(TABLER_CURSORS.move, 12, 12, "move");
+export const CURSOR_EW_RESIZE = buildSvgCursor(TABLER_CURSORS.ewResize, 12, 12, "ew-resize");
+export const CURSOR_NS_RESIZE = buildSvgCursor(TABLER_CURSORS.nsResize, 12, 12, "ns-resize");
+export const CURSOR_NWSE_RESIZE = buildSvgCursor(TABLER_CURSORS.nwseResize, 12, 12, "nwse-resize");
+export const CURSOR_NESW_RESIZE = buildSvgCursor(TABLER_CURSORS.neswResize, 12, 12, "nesw-resize");
+export const CURSOR_CROSSHAIR = buildSvgCursor(TABLER_CURSORS.crosshair, 12, 12, "crosshair");
+export const CURSOR_ROTATE = buildSvgCursor(TABLER_CURSORS.rotate, 12, 12, "crosshair");
+export const CURSOR_LAYER_PICK = buildSvgCursor(TABLER_CURSORS.layerPick, 12, 12, "crosshair");
+export const CURSOR_NOT_ALLOWED = buildSvgCursor(TABLER_CURSORS.notAllowed, 12, 12, "not-allowed");
 
 /**
- * Rebuilds all cursor tokens and updates `:root` CSS cursor variables
- * for the selected icon preset ("tabler" | "phosphor").
+ * Initializes `:root` CSS cursor variables using the Tabler cursor set.
  */
-export function applyCursorPreset(iconSet: IconSet): void {
-  if (iconSet === "phosphor") {
-    CURSOR_GRAB = buildSvgCursor(PHOSPHOR_PATHS.handGrab, 12, 12, "grab", true, 256);
-    CURSOR_GRABBING = buildSvgCursor(PHOSPHOR_PATHS.handGrabbing, 12, 12, "grabbing", true, 256);
-    CURSOR_POINTER = buildSvgCursor(PHOSPHOR_PATHS.handPointer, 10, 5, "pointer", true, 256);
-    CURSOR_MOVE = buildSvgCursor(PHOSPHOR_PATHS.move, 12, 12, "move", false, 256);
-    CURSOR_EW_RESIZE = buildSvgCursor(PHOSPHOR_PATHS.ewResize, 12, 12, "ew-resize", false, 256);
-    CURSOR_NS_RESIZE = buildSvgCursor(PHOSPHOR_PATHS.nsResize, 12, 12, "ns-resize", false, 256);
-    CURSOR_NWSE_RESIZE = buildSvgCursor(
-      `<g transform="rotate(90 128 128)">${PHOSPHOR_PATHS.diagResize}</g>`,
-      12,
-      12,
-      "nwse-resize",
-      false,
-      256
-    );
-    CURSOR_NESW_RESIZE = buildSvgCursor(PHOSPHOR_PATHS.diagResize, 12, 12, "nesw-resize", false, 256);
-    CURSOR_CROSSHAIR = buildSvgCursor(PHOSPHOR_PATHS.crosshair, 12, 12, "crosshair", false, 256);
-    CURSOR_ROTATE = buildSvgCursor(PHOSPHOR_PATHS.rotate, 12, 12, "crosshair", false, 256);
-    CURSOR_LAYER_PICK = buildSvgCursor(PHOSPHOR_PATHS.marquee, 12, 12, "crosshair", false, 256);
-    CURSOR_NOT_ALLOWED = buildSvgCursor(PHOSPHOR_PATHS.notAllowed, 12, 12, "not-allowed", false, 256);
-  } else {
-    CURSOR_GRAB = buildSvgCursor(TABLER_CURSORS.grab, 12, 12, "grab", true);
-    CURSOR_GRABBING = buildSvgCursor(TABLER_CURSORS.grabbing, 12, 12, "grabbing", true);
-    CURSOR_POINTER = buildSvgCursor(TABLER_CURSORS.pointer, 10, 5, "pointer", true);
-    CURSOR_MOVE = buildSvgCursor(TABLER_CURSORS.move, 12, 12, "move");
-    CURSOR_EW_RESIZE = buildSvgCursor(TABLER_CURSORS.ewResize, 12, 12, "ew-resize");
-    CURSOR_NS_RESIZE = buildSvgCursor(TABLER_CURSORS.nsResize, 12, 12, "ns-resize");
-    CURSOR_NWSE_RESIZE = buildSvgCursor(TABLER_CURSORS.nwseResize, 12, 12, "nwse-resize");
-    CURSOR_NESW_RESIZE = buildSvgCursor(TABLER_CURSORS.neswResize, 12, 12, "nesw-resize");
-    CURSOR_CROSSHAIR = buildSvgCursor(TABLER_CURSORS.crosshair, 12, 12, "crosshair");
-    CURSOR_ROTATE = buildSvgCursor(TABLER_CURSORS.rotate, 12, 12, "crosshair");
-    CURSOR_LAYER_PICK = buildSvgCursor(TABLER_CURSORS.layerPick, 12, 12, "crosshair");
-    CURSOR_NOT_ALLOWED = buildSvgCursor(TABLER_CURSORS.notAllowed, 12, 12, "not-allowed");
-  }
-
-  if (typeof document !== "undefined") {
-    const rootStyle = document.documentElement.style;
-    rootStyle.setProperty("--cursor-grab", CURSOR_GRAB);
-    rootStyle.setProperty("--cursor-grabbing", CURSOR_GRABBING);
-    rootStyle.setProperty("--cursor-ew-resize", CURSOR_EW_RESIZE);
-    rootStyle.setProperty("--cursor-ns-resize", CURSOR_NS_RESIZE);
-    rootStyle.setProperty("--cursor-crosshair", CURSOR_CROSSHAIR);
-    rootStyle.setProperty("--cursor-pointer", CURSOR_POINTER);
-
-    const tlReorder =
-      iconSet === "phosphor"
-        ? buildSvgCursor(PHOSPHOR_PATHS.tlReorder, 12, 12, "ew-resize", false, 256)
-        : buildSvgCursor(TABLER_CURSORS.tlReorder, 12, 12, "ew-resize");
-    const tlLeft =
-      iconSet === "phosphor"
-        ? buildSvgCursor(PHOSPHOR_PATHS.chevronLeft, 12, 12, "w-resize", false, 256)
-        : buildSvgCursor(TABLER_CURSORS.tlLeft, 12, 12, "w-resize");
-    const tlRight =
-      iconSet === "phosphor"
-        ? buildSvgCursor(PHOSPHOR_PATHS.chevronRight, 12, 12, "e-resize", false, 256)
-        : buildSvgCursor(TABLER_CURSORS.tlRight, 12, 12, "e-resize");
-    const tlPair =
-      iconSet === "phosphor"
-        ? buildSvgCursor(PHOSPHOR_PATHS.tlSplit, 12, 12, "col-resize", false, 256)
-        : buildSvgCursor(TABLER_CURSORS.tlPair, 12, 12, "col-resize");
-
-    rootStyle.setProperty("--cursor-tl-reorder", tlReorder);
-    rootStyle.setProperty("--cursor-tl-left", tlLeft);
-    rootStyle.setProperty("--cursor-tl-right", tlRight);
-    rootStyle.setProperty("--cursor-tl-pair", tlPair);
-  }
+export function initCursorCssVars(): void {
+  if (typeof document === "undefined") return;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty("--cursor-grab", CURSOR_GRAB);
+  rootStyle.setProperty("--cursor-grabbing", CURSOR_GRABBING);
+  rootStyle.setProperty("--cursor-ew-resize", CURSOR_EW_RESIZE);
+  rootStyle.setProperty("--cursor-ns-resize", CURSOR_NS_RESIZE);
+  rootStyle.setProperty("--cursor-crosshair", CURSOR_CROSSHAIR);
+  rootStyle.setProperty("--cursor-pointer", CURSOR_POINTER);
+  rootStyle.setProperty("--cursor-tl-reorder", buildSvgCursor(TABLER_CURSORS.tlReorder, 12, 12, "ew-resize"));
+  rootStyle.setProperty("--cursor-tl-left", buildSvgCursor(TABLER_CURSORS.tlLeft, 12, 12, "w-resize"));
+  rootStyle.setProperty("--cursor-tl-right", buildSvgCursor(TABLER_CURSORS.tlRight, 12, 12, "e-resize"));
+  rootStyle.setProperty("--cursor-tl-pair", buildSvgCursor(TABLER_CURSORS.tlPair, 12, 12, "col-resize"));
 }

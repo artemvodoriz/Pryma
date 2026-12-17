@@ -5,6 +5,7 @@ import {
   isInputFocused,
   packedToHex,
   packRgba,
+  setIcon,
   unpackRgba,
   type PackedColor,
   type PrymaHub,
@@ -12,6 +13,7 @@ import {
 } from "../../core";
 import {
   clamp,
+  getMaxOklchChroma,
   hslToRgb,
   oklchToRgb,
   rgbToCss,
@@ -50,6 +52,8 @@ export class ColorModule implements PrymaModule {
   private viewportHudEl!: HTMLElement;
   private viewportPrimarySwatch!: HTMLButtonElement;
   private viewportSecondarySwatch!: HTMLButtonElement;
+  private viewportPrimaryHexEl!: HTMLButtonElement;
+  private viewportSecondaryHexEl!: HTMLButtonElement;
   private hexInput!: HTMLInputElement;
 
   private pickerCanvas!: HTMLCanvasElement;
@@ -109,12 +113,10 @@ export class ColorModule implements PrymaModule {
     this.viewportHudEl.className = "pryma-viewport-color-hud";
     this.viewportHudEl.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    const stack = document.createElement("div");
-    stack.className = "pryma-swatch-stack";
-
     this.viewportSecondarySwatch = document.createElement("button");
     this.viewportSecondarySwatch.type = "button";
-    this.viewportSecondarySwatch.className = "pryma-swatch pryma-swatch-secondary";
+    this.viewportSecondarySwatch.className =
+      "pryma-viewport-swatch pryma-viewport-swatch-secondary";
     this.viewportSecondarySwatch.title = "Secondary Color (click to edit)";
     this.viewportSecondarySwatch.addEventListener("click", () => {
       openColorPickerModal(this.hub, "secondary", this.activeTab);
@@ -122,15 +124,85 @@ export class ColorModule implements PrymaModule {
 
     this.viewportPrimarySwatch = document.createElement("button");
     this.viewportPrimarySwatch.type = "button";
-    this.viewportPrimarySwatch.className = "pryma-swatch pryma-swatch-primary";
+    this.viewportPrimarySwatch.className =
+      "pryma-viewport-swatch pryma-viewport-swatch-primary";
     this.viewportPrimarySwatch.title = "Primary Color (click to edit)";
     this.viewportPrimarySwatch.addEventListener("click", () => {
       openColorPickerModal(this.hub, "primary", this.activeTab);
     });
 
-    stack.append(this.viewportSecondarySwatch, this.viewportPrimarySwatch);
-    this.viewportHudEl.appendChild(stack);
+    const swapBtn = document.createElement("button");
+    swapBtn.type = "button";
+    swapBtn.className = "pryma-viewport-color-swap";
+    swapBtn.title = "Swap Primary / Secondary (X)";
+    setIcon(swapBtn, "swapColors", { size: 13, strokeWidth: 2 });
+    swapBtn.addEventListener("click", () => this.hub.doc.swapColors());
+
+    this.viewportPrimaryHexEl = this.createViewportHexPill(
+      "pryma-viewport-hex-primary",
+      "Primary Color HEX (click to copy)",
+      () => packedToHex(this.hub.doc.getState().primaryColor)
+    );
+    this.viewportSecondaryHexEl = this.createViewportHexPill(
+      "pryma-viewport-hex-secondary",
+      "Secondary Color HEX (click to copy)",
+      () => packedToHex(this.hub.doc.getState().secondaryColor)
+    );
+
+    this.viewportHudEl.append(
+      this.viewportPrimarySwatch,
+      this.viewportSecondarySwatch,
+      swapBtn,
+      this.viewportPrimaryHexEl,
+      this.viewportSecondaryHexEl
+    );
     this.hub.ui.viewport.appendChild(this.viewportHudEl);
+  }
+
+  private createViewportHexPill(
+    className: string,
+    title: string,
+    getHex: () => string
+  ): HTMLButtonElement {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `pryma-viewport-hex-pill ${className}`;
+    pill.title = title;
+    let resetTimer: number | null = null;
+    pill.addEventListener("click", () => {
+      const hex = getHex().toUpperCase();
+      void navigator.clipboard?.writeText(hex).catch(() => {});
+      pill.textContent = "COPIED";
+      pill.classList.add("is-copied");
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        resetTimer = null;
+        pill.classList.remove("is-copied");
+        pill.textContent = getHex().toUpperCase();
+      }, 650);
+    });
+    return pill;
+  }
+
+  private syncViewportHud(primaryHex: string, secondaryHex: string): void {
+    if (this.viewportPrimarySwatch) {
+      this.viewportPrimarySwatch.style.backgroundColor = primaryHex;
+    }
+    if (this.viewportSecondarySwatch) {
+      this.viewportSecondarySwatch.style.backgroundColor = secondaryHex;
+    }
+    if (
+      this.viewportPrimaryHexEl &&
+      !this.viewportPrimaryHexEl.classList.contains("is-copied")
+    ) {
+      this.viewportPrimaryHexEl.textContent = primaryHex.toUpperCase();
+    }
+    if (
+      this.viewportSecondaryHexEl &&
+      !this.viewportSecondaryHexEl.classList.contains("is-copied")
+    ) {
+      this.viewportSecondaryHexEl.textContent = secondaryHex.toUpperCase();
+    }
   }
 
   private seedInitialHistory(): void {
@@ -509,10 +581,18 @@ export class ColorModule implements PrymaModule {
       return;
     }
 
+    const prevMax = getMaxOklchChroma(this.oklch.l, this.oklch.h);
+    const chromaRatio = prevMax > 0 ? clamp(this.oklch.c / prevMax, 0, 1) : 0;
     const next = { ...this.oklch };
-    if (index === 0) next.l = Math.round(clamp(rawVal, 0, 100));
-    else if (index === 1) next.c = Math.round(clamp(rawVal, 0, 0.4) * 1000) / 1000;
-    else next.h = Math.round(clamp(rawVal, 0, 360)) % 360;
+    if (index === 0) {
+      next.l = clamp(rawVal, 0, 100);
+      next.c = chromaRatio * getMaxOklchChroma(next.l, next.h);
+    } else if (index === 1) {
+      next.c = (clamp(rawVal, 0, 100) / 100) * prevMax;
+    } else {
+      next.h = ((rawVal % 360) + 360) % 360;
+      next.c = chromaRatio * getMaxOklchChroma(next.l, next.h);
+    }
     this.oklch = next;
     const rgb = oklchToRgb(next.l, next.c, next.h);
     this.applyRgbFromUI(rgb, "oklch");
@@ -525,12 +605,7 @@ export class ColorModule implements PrymaModule {
 
     this.primarySwatch.style.backgroundColor = primaryHex;
     this.secondarySwatch.style.backgroundColor = secondaryHex;
-    if (this.viewportPrimarySwatch) {
-      this.viewportPrimarySwatch.style.backgroundColor = primaryHex;
-    }
-    if (this.viewportSecondarySwatch) {
-      this.viewportSecondarySwatch.style.backgroundColor = secondaryHex;
-    }
+    this.syncViewportHud(primaryHex, secondaryHex);
     this.primarySwatch.classList.toggle("is-editing", this.editingTarget === "primary");
     this.secondarySwatch.classList.toggle("is-editing", this.editingTarget === "secondary");
 
@@ -563,12 +638,7 @@ export class ColorModule implements PrymaModule {
 
     this.primarySwatch.style.backgroundColor = primaryHex;
     this.secondarySwatch.style.backgroundColor = secondaryHex;
-    if (this.viewportPrimarySwatch) {
-      this.viewportPrimarySwatch.style.backgroundColor = primaryHex;
-    }
-    if (this.viewportSecondarySwatch) {
-      this.viewportSecondarySwatch.style.backgroundColor = secondaryHex;
-    }
+    this.syncViewportHud(primaryHex, secondaryHex);
     this.primarySwatch.classList.toggle("is-editing", this.editingTarget === "primary");
     this.secondarySwatch.classList.toggle("is-editing", this.editingTarget === "secondary");
 
@@ -654,18 +724,28 @@ export class ColorModule implements PrymaModule {
     }
 
     const { l, c, h } = this.oklch;
+    const maxChroma = getMaxOklchChroma(l, h);
+    const chromaPct = maxChroma > 0 ? clamp((c / maxChroma) * 100, 0, 100) : 0;
     const lStops = [0, 20, 40, 60, 80, 100]
       .map((lp) => rgbToCss(oklchToRgb(lp, c, h)))
       .join(", ");
-    const cStops = [0, 0.1, 0.2, 0.3, 0.4]
-      .map((cp) => rgbToCss(oklchToRgb(l, cp, h)))
+    const cStops = [0, 0.25, 0.5, 0.75, 1]
+      .map((t) => rgbToCss(oklchToRgb(l, t * maxChroma, h)))
       .join(", ");
     const hStops = [0, 60, 120, 180, 240, 300, 360]
       .map((hp) => rgbToCss(oklchToRgb(l, Math.max(c, 0.14), hp)))
       .join(", ");
 
     this.configureSlider(0, "L", 0, 100, 1, l, `linear-gradient(to right, ${lStops})`);
-    this.configureSlider(1, "C", 0, 0.4, 0.005, c, `linear-gradient(to right, ${cStops})`);
+    this.configureSlider(
+      1,
+      "C%",
+      0,
+      100,
+      1,
+      chromaPct,
+      `linear-gradient(to right, ${cStops})`
+    );
     this.configureSlider(2, "H", 0, 360, 1, h, `linear-gradient(to right, ${hStops})`);
   }
 
@@ -690,7 +770,7 @@ export class ColorModule implements PrymaModule {
       this.activeTab === "rgb" ? `Lock ${label} axis in 2D picker` : label;
     row.rangeEl.min = String(min);
     row.rangeEl.max = String(max);
-    row.rangeEl.step = String(step);
+    row.rangeEl.step = "any";
     row.rangeEl.value = String(value);
     row.rangeEl.style.background = gradient;
 
@@ -698,7 +778,7 @@ export class ColorModule implements PrymaModule {
     row.numberEl.max = String(max);
     row.numberEl.step = String(step);
     if (document.activeElement !== row.numberEl) {
-      row.numberEl.value = step < 1 ? value.toFixed(2) : String(Math.round(value));
+      row.numberEl.value = String(Math.round(value));
     }
   }
 

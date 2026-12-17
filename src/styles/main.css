@@ -2266,11 +2266,114 @@ input[type="number"]::-webkit-outer-spin-button {
   right: 12px;
   bottom: 12px;
   z-index: 22;
-  padding: 5px;
-  border-radius: 6px;
-  background-color: rgba(35, 35, 40, 0.9);
+  width: 92px;
+  height: 88px;
+  pointer-events: none;
+}
+
+.pryma-viewport-swatch {
+  position: absolute;
+  border-radius: 50%;
+  border: 1.5px solid #111114;
+  outline: 1px solid rgba(255, 255, 255, 0.32);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  padding: 0;
+  pointer-events: auto;
+  cursor: var(--cursor-pointer);
+  transition: transform 0.12s ease, outline-color 0.12s ease;
+}
+
+.pryma-viewport-swatch:hover {
+  outline-color: rgba(255, 255, 255, 0.72);
+  transform: scale(1.04);
+}
+
+.pryma-viewport-swatch-primary {
+  left: 0;
+  top: 0;
+  width: 68px;
+  height: 68px;
+  z-index: 1;
+}
+
+.pryma-viewport-swatch-secondary {
+  left: 36px;
+  top: 40px;
+  width: 48px;
+  height: 48px;
+  z-index: 2;
+}
+
+.pryma-viewport-color-swap {
+  position: absolute;
+  left: 44px;
+  top: 46px;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background-color: rgba(35, 35, 40, 0.94);
+  color: var(--text-secondary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  cursor: var(--cursor-pointer);
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.pryma-viewport-color-swap:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+  background-color: rgba(45, 45, 52, 0.98);
+}
+
+.pryma-viewport-hex-pill {
+  position: absolute;
+  z-index: 3;
+  width: 58px;
+  height: 18px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  background-color: rgba(35, 35, 40, 0.9);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  user-select: none;
+  pointer-events: auto;
+  cursor: var(--cursor-pointer);
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.pryma-viewport-hex-pill:hover {
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.pryma-viewport-hex-pill.is-copied {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pryma-viewport-hex-primary {
+  left: 34px;
+  top: 0;
+}
+
+.pryma-viewport-hex-secondary {
+  left: 2px;
+  top: 70px;
 }
 
 /* Expanded Color Picker Modal */
@@ -2314,12 +2417,25 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-color-compare-tag {
-  font-size: 9px;
+  position: absolute;
+  font-size: 8px;
   font-weight: 600;
+  line-height: 1;
   letter-spacing: 0.03em;
   color: #fff;
+  opacity: 0.5;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
   pointer-events: none;
+}
+
+.pryma-color-compare-half.is-new .pryma-color-compare-tag {
+  top: 3px;
+  left: 5px;
+}
+
+.pryma-color-compare-half.is-current .pryma-color-compare-tag {
+  bottom: 3px;
+  right: 5px;
 }
 
 .pryma-color-modal-meta {
@@ -2331,9 +2447,43 @@ input[type="number"]::-webkit-outer-spin-button {
   gap: 6px;
 }
 
+.pryma-color-hex-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .pryma-color-modal-hex {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  width: auto;
   box-sizing: border-box;
+}
+
+.pryma-color-hex-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-panel-elevated);
+  color: var(--text-secondary);
+  cursor: var(--cursor-pointer);
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.pryma-color-hex-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.pryma-color-hex-btn.is-copied {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .pryma-color-modal-tabs {
