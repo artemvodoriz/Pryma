@@ -14,11 +14,11 @@ const ICON_DEFS = {
   },
   eraser: {
     tabler:
-      '<path d="M19 20h-10.5l-4.21 -4.3a1 1 0 0 1 0 -1.41l10 -10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3" /><path d="M18 13.3l-6.3 -6.3" />',
+      '<path d="m11.607 6.535l-7.779 7.779a2 2 0 0 0 0 2.828l1.536 1.536a2 2 0 0 0 1.414.585h6.243M11.607 6.535l2.12-2.12a2 2 0 0 1 2.83 0l4.242 4.242a2 2 0 0 1 0 2.828l-2.121 2.122m-7.071-7.072l7.07 7.072m0 0l-5.656 5.656m0 0H20" />',
   },
   airbrush: {
     tabler:
-      '<g transform="translate(24, 0) scale(-1, 1)"><path d="M4 10h8v10a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-10z" /><path d="M6 10v-2a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v2" /><path d="M15 7h.01" /><path d="M18 9h.01" /><path d="M18 5h.01" /><path d="M21 11h.01" /><path d="M21 7h.01" /><path d="M21 3h.01" /></g>',
+      '<g transform="translate(24, 0) scale(-1, 1)"><path d="M4 12a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-2V6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v4m5-3h.01M18 9h.01M18 5h.01M21 3h.01M21 7h.01M21 11h.01M10 7h1" /></g>',
   },
   bucket: {
     tabler:
@@ -30,7 +30,7 @@ const ICON_DEFS = {
   },
   eyedropper: {
     tabler:
-      '<path d="M11 7l6 6" /><path d="M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4" />',
+      '<path d="m14 13l-5 5l-5 2l2-5l5-5M9 8l7 7m-2-2l1 1l4-4a3.536 3.536 0 0 0-5-5l-4 4l1 1" />',
   },
   move: {
     tabler:
@@ -46,7 +46,7 @@ const ICON_DEFS = {
   },
   lassoPoly: {
     tabler:
-      '<path d="M4 17l4 -11l11 3l-5 11z" /><path d="M3 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />',
+      '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255" /><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M5 17c0 1.42 .316 2.805 1 4" />',
   },
   crop: {
     tabler:
