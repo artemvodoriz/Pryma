@@ -1,11 +1,14 @@
 import {
   attachLabelScrub,
+  cloneShapeLayerData,
   createAnchorPicker,
   CURSOR_EW_RESIZE,
   CURSOR_NESW_RESIZE,
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
   isInputFocused,
+  rasterizeShapeLayerData,
+  translateShapeLayerData,
   type AnchorPickerHandle,
   type Command,
   type CropOverlayState,
@@ -16,6 +19,7 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type ShapeLayerData,
   type ToolId,
   type ViewportPointerPayload,
   type ViewportTransform,
@@ -32,8 +36,10 @@ interface LayerCropSnapshot {
   layer: LayerNode;
   prevPixels: Uint32Array;
   prevOverscan: LayerOverscan | undefined;
+  prevShape?: ShapeLayerData;
   nextPixels: Uint32Array;
   nextOverscan: LayerOverscan | undefined;
+  nextShape?: ShapeLayerData;
 }
 
 /**
@@ -577,6 +583,19 @@ export class CropModule implements PrymaModule {
       s.width = targetW;
       s.height = targetH;
       for (const snap of layerSnapshots) {
+        if (snap.prevShape && snap.nextShape) {
+          snap.layer.shape = cloneShapeLayerData(
+            forward ? snap.nextShape : snap.prevShape
+          );
+          snap.layer.pixels = rasterizeShapeLayerData(
+            snap.layer.shape!,
+            targetW,
+            targetH
+          );
+          snap.layer.overscan = undefined;
+          this.hub.events.emit("shapes:changed", { layerId: snap.layer.id });
+          continue;
+        }
         snap.layer.pixels = new Uint32Array(
           forward ? snap.nextPixels : snap.prevPixels
         );
@@ -645,6 +664,22 @@ export class CropModule implements PrymaModule {
     for (const node of nodes) {
       if (node.kind === "folder") {
         this.collectLayerSnapshots(node.children, oldW, oldH, crop, out);
+        continue;
+      }
+
+      if (node.shape) {
+        const prevShape = cloneShapeLayerData(node.shape)!;
+        const nextShape = cloneShapeLayerData(node.shape)!;
+        translateShapeLayerData(nextShape, -crop.x, -crop.y);
+        out.push({
+          layer: node,
+          prevPixels: new Uint32Array(node.pixels),
+          prevOverscan: undefined,
+          prevShape,
+          nextPixels: rasterizeShapeLayerData(nextShape, crop.w, crop.h),
+          nextOverscan: undefined,
+          nextShape,
+        });
         continue;
       }
 

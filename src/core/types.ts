@@ -22,6 +22,8 @@ export type ToolId =
   | "move"
   | "marquee"
   | "lasso"
+  | "shapes"
+  | "pen"
   | "crop"
   | "zoom"
   | "hand";
@@ -358,12 +360,129 @@ export interface LayerOverscan {
   pixels: Uint32Array;
 }
 
+export type ShapeBoolOp = "union" | "subtract" | "intersect" | "exclude";
+export type ShapePrimitiveKind = "rect" | "ellipse" | "triangle" | "polygon";
+
+export interface ShapeVec2 {
+  x: number;
+  y: number;
+}
+
+/**
+ * Anchor node of a freeform cubic Bezier path.
+ * Control handles are stored in absolute canvas coordinates (null means a sharp corner on that side).
+ */
+export interface ShapeAnchor {
+  x: number;
+  y: number;
+  inHandle: ShapeVec2 | null;
+  outHandle: ShapeVec2 | null;
+}
+
+export interface ShapeRectItem {
+  id: string;
+  name: string;
+  kind: "rect";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotationDeg?: number;
+}
+
+export interface ShapeEllipseItem {
+  id: string;
+  name: string;
+  kind: "ellipse";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  rotationDeg?: number;
+}
+
+export interface ShapeTriangleItem {
+  id: string;
+  name: string;
+  kind: "triangle";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  rotationDeg?: number;
+}
+
+export interface ShapePolygonItem {
+  id: string;
+  name: string;
+  kind: "polygon";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  sides: number;
+  rotationDeg?: number;
+}
+
+export interface ShapePathItem {
+  id: string;
+  name: string;
+  kind: "path";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  closed: boolean;
+  anchors: ShapeAnchor[];
+}
+
+export type ShapeItem =
+  | ShapeRectItem
+  | ShapeEllipseItem
+  | ShapeTriangleItem
+  | ShapePolygonItem
+  | ShapePathItem;
+
+export interface ShapeFillStyle {
+  enabled: boolean;
+  /** Packed ABGR uint32 (alpha channel ignored; opacity controls alpha) */
+  color: PackedColor;
+  /** Opacity in range 0..100 */
+  opacity: number;
+}
+
+export interface ShapeStrokeStyle {
+  enabled: boolean;
+  /** Packed ABGR uint32 (alpha channel ignored; opacity controls alpha) */
+  color: PackedColor;
+  /** Stroke thickness in canvas pixels (>= 1) */
+  width: number;
+  /** Opacity in range 0..100 */
+  opacity: number;
+}
+
+export interface ShapeLayerData {
+  version: 1;
+  antiAliased: boolean;
+  fill: ShapeFillStyle;
+  stroke: ShapeStrokeStyle;
+  items: ShapeItem[];
+}
+
 export interface LayerNode extends BaseNode {
   kind: "layer";
-  /** Pixel buffer of size width * height (packed ABGR uint32) */
+  /** Pixel buffer of size width * height (packed ABGR uint32). Serves as raster cache for shape layers. */
   pixels: Uint32Array;
   /** Non-destructive off-canvas pixel storage preserved across crops */
   overscan?: LayerOverscan;
+  /** Optional non-destructive vector shape definition for this layer */
+  shape?: ShapeLayerData;
 }
 
 export interface FolderNode extends BaseNode {
@@ -499,6 +618,7 @@ export interface SerializedNodeMeta {
   alphaLocked?: boolean;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  shape?: ShapeLayerData;
   color: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -729,10 +849,14 @@ export interface AirbrushParams {
 export type PixelGridMode = "auto" | "on" | "off";
 
 export interface ViewportPointerPayload {
-  /** Pixel X in document space */
+  /** Pixel X in document space (floored integer) */
   x: number;
-  /** Pixel Y in document space */
+  /** Pixel Y in document space (floored integer) */
   y: number;
+  /** Exact sub-pixel X in document space (aligned with rendered vector overlays) */
+  exactX?: number;
+  /** Exact sub-pixel Y in document space (aligned with rendered vector overlays) */
+  exactY?: number;
   /** Screen clientX */
   clientX: number;
   /** Screen clientY */
@@ -844,6 +968,13 @@ export interface CoreEventMap {
   "selection:preview": SelectionPreview;
   "color:changed": { primary: PackedColor; secondary: PackedColor };
   "color:used": { color: PackedColor };
+  "color:pick-custom": {
+    initialColor: PackedColor;
+    title?: string;
+    onPreview?: (color: PackedColor) => void;
+    onCommit: (color: PackedColor) => void;
+    onCancel?: () => void;
+  };
   "tool:changed": { toolId: ToolId; temporary: boolean };
   "tool:select": { toolId: ToolId };
   "tool:brush-size": { size: number };
@@ -913,6 +1044,26 @@ export interface CoreEventMap {
   "layers:selection-changed": { nodeIds: string[]; cloneCelIds: string[] };
   "symmetry:changed": { state: SymmetryState };
   "symmetry:edit-mode": { active: boolean };
+  "shapes:changed": { layerId: string | null };
+  "shapes:tool-settings": {
+    primitive: ShapePrimitiveKind;
+    sides: number;
+    boolOp: ShapeBoolOp;
+    antiAliased: boolean;
+    pixelSnap: boolean;
+    fill: ShapeFillStyle;
+    stroke: ShapeStrokeStyle;
+  };
+  "shapes:preview": {
+    layerId: string | null;
+    items: ShapeItem[];
+    activeItemId: string | null;
+    selectedAnchorIndex: number | null;
+    hoveredAnchorIndex: number | null;
+    draftPath: ShapePathItem | null;
+    draftCursor: ShapeVec2 | null;
+    draftPrimitive: ShapeItem | null;
+  } | null;
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };

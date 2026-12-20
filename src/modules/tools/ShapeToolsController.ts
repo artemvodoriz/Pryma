@@ -1,0 +1,1783 @@
+import {
+  attachLabelScrub,
+  cloneShapeAnchor,
+  cloneShapeItem,
+  cloneShapeLayerData,
+  createDefaultShapeLayerData,
+  createSegmentedToggle,
+  createToggleSwitch,
+  distanceToSegment,
+  evalCubicBezier,
+  flattenShapeItem,
+  hexToPacked,
+  isInputFocused,
+  isShapeLayer,
+  mirrorShapeItemWithSymmetry,
+  nextShapeItemId,
+  packedToHex,
+  primitiveToPathItem,
+  setIcon,
+  shapeLayerDataEqual,
+  splitCubicBezier,
+  type IconId,
+  type LayerNode,
+  type PrymaHub,
+  type SegmentedToggleHandle,
+  type ShapeAnchor,
+  type ShapeBoolOp,
+  type ShapeFillStyle,
+  type ShapeItem,
+  type ShapeLayerData,
+  type ShapePathItem,
+  type ShapePrimitiveKind,
+  type ShapeStrokeStyle,
+  type ShapeVec2,
+  type ToggleSwitchHandle,
+  type ToolId,
+  type ViewportPointerPayload,
+} from "../../core";
+
+export type ShapeTargetMode = "new" | ShapeBoolOp;
+
+const PRIMITIVE_DEFS: Array<{
+  kind: ShapePrimitiveKind;
+  icon: IconId;
+  title: string;
+}> = [
+  { kind: "rect", icon: "shapeRect", title: "Rectangle / Square (Shift: square, Alt: center)" },
+  { kind: "ellipse", icon: "shapeEllipse", title: "Ellipse / Circle (Shift: circle, Alt: center)" },
+  { kind: "triangle", icon: "shapeTriangle", title: "Triangle (Shift: equal sides, Alt: center)" },
+  { kind: "polygon", icon: "shapePolygon", title: "Polygon (variable sides, Alt: center)" },
+];
+
+const BOOL_OP_DEFS: Array<{
+  mode: ShapeTargetMode;
+  icon: IconId;
+  title: string;
+}> = [
+  { mode: "new", icon: "plusSquare", title: "New Shape Layer" },
+  { mode: "union", icon: "boolUnion", title: "Union (add to active shape layer)" },
+  { mode: "subtract", icon: "boolSubtract", title: "Subtract (cut from active shape layer)" },
+  { mode: "intersect", icon: "boolIntersect", title: "Intersect with active shape layer" },
+  { mode: "exclude", icon: "boolExclude", title: "Exclude / XOR with active shape layer" },
+];
+
+const PRIMITIVE_LABELS: Record<ShapePrimitiveKind, string> = {
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  triangle: "Triangle",
+  polygon: "Polygon",
+};
+
+type PenDragState =
+  | {
+      kind: "draft-handle";
+      anchorIndex: number;
+      startPos: ShapeVec2;
+      moved: boolean;
+    }
+  | {
+      kind: "edit-anchor";
+      layerId: string;
+      itemId: string;
+      anchorIndex: number;
+      startPos: ShapeVec2;
+      origAnchor: ShapeAnchor;
+      beforeShape: ShapeLayerData;
+      moved: boolean;
+      altMode: boolean;
+    }
+  | {
+      kind: "edit-handle";
+      layerId: string;
+      itemId: string;
+      anchorIndex: number;
+      side: "in" | "out";
+      origAnchor: ShapeAnchor;
+      beforeShape: ShapeLayerData;
+      breakSymmetry: boolean;
+      moved: boolean;
+    };
+
+/**
+ * Coordinates the Shapes (U) and Pen (P) vector tools inside ToolsModule.
+ * Uses non-destructive ShapeLayerData stored on LayerNode with live pixel rasterization.
+ */
+export class ShapeToolsController {
+  private readonly hub: PrymaHub;
+  private activeTool: ToolId = "pencil";
+  private zoom = 1;
+
+  // Persistent tool settings
+  private primitive: ShapePrimitiveKind = "rect";
+  private sides = 5;
+  private targetMode: ShapeTargetMode = "new";
+  private antiAliased = false;
+  private pixelSnap = true;
+  private fill: ShapeFillStyle = {
+    enabled: true,
+    color: hexToPacked("#5acfed", 255),
+    opacity: 100,
+  };
+  private stroke: ShapeStrokeStyle = {
+    enabled: true,
+    color: hexToPacked("#18181b", 255),
+    width: 1,
+    opacity: 100,
+  };
+
+  // Dragging state for primitive creation (Shapes)
+  private isDraggingPrimitive = false;
+  private dragStart: ShapeVec2 = { x: 0, y: 0 };
+  private dragItem: ShapeItem | null = null;
+  private dragItemId: string | null = null;
+
+  // Pen drafting & Bezier editing state
+  private draftPath: ShapePathItem | null = null;
+  private draftCursor: ShapeVec2 | null = null;
+  private activeItemId: string | null = null;
+  private selectedAnchorIndex: number | null = null;
+  private hoveredAnchorIndex: number | null = null;
+  private penDrag: PenDragState | null = null;
+
+  // UI elements mounted inside ToolsModule's options bar
+  readonly root: HTMLElement;
+  private readonly primitiveGroup: HTMLElement;
+  private readonly primitiveButtons = new Map<ShapePrimitiveKind, HTMLButtonElement>();
+  private readonly sidesGroup: HTMLElement;
+  private readonly sidesInput: HTMLInputElement;
+  private readonly penActionsGroup: HTMLElement;
+  private readonly penCloseBtn: HTMLButtonElement;
+  private readonly penConvertBtn: HTMLButtonElement;
+  private readonly penDeletePtBtn: HTMLButtonElement;
+  private readonly boolGroup: HTMLElement;
+  private readonly boolButtons = new Map<ShapeTargetMode, HTMLButtonElement>();
+  private readonly aaToggle: SegmentedToggleHandle<"px" | "aa">;
+  private readonly snapSwitch: ToggleSwitchHandle;
+
+  private readonly fillEnableBtn: HTMLButtonElement;
+  private readonly fillColorBtn: HTMLButtonElement;
+  private readonly fillOpacityInput: HTMLInputElement;
+
+  private readonly strokeEnableBtn: HTMLButtonElement;
+  private readonly strokeColorBtn: HTMLButtonElement;
+  private readonly strokeWidthInput: HTMLInputElement;
+  private readonly strokeOpacityInput: HTMLInputElement;
+
+  private isSyncingUi = false;
+  private lastTabId: string | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  constructor(hub: PrymaHub) {
+    this.hub = hub;
+
+    const docState = this.hub.doc.getState();
+    this.fill.color = docState.primaryColor >>> 0;
+    this.stroke.color = docState.secondaryColor >>> 0;
+
+    this.root = document.createElement("div");
+    this.root.className = "pryma-option-group pryma-shape-options";
+    this.root.style.display = "none";
+
+    // 1. Primitive buttons (visible for Shapes tool)
+    this.primitiveGroup = document.createElement("div");
+    this.primitiveGroup.className = "pryma-option-group";
+    for (const def of PRIMITIVE_DEFS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact pryma-shape-icon-btn";
+      btn.title = def.title;
+      btn.setAttribute("aria-label", def.title);
+      setIcon(btn, def.icon, { size: 14, strokeWidth: 1.9 });
+      btn.addEventListener("click", () => {
+        this.primitive = def.kind;
+        this.syncUi();
+        this.emitSettings();
+      });
+      this.primitiveButtons.set(def.kind, btn);
+      this.primitiveGroup.appendChild(btn);
+    }
+
+    // 2. Polygon sides input
+    this.sidesGroup = document.createElement("label");
+    this.sidesGroup.className = "pryma-option-group";
+    const sidesLbl = document.createElement("span");
+    sidesLbl.textContent = "Sides:";
+    this.sidesInput = document.createElement("input");
+    this.sidesInput.type = "number";
+    this.sidesInput.min = "3";
+    this.sidesInput.max = "64";
+    this.sidesInput.value = String(this.sides);
+    this.sidesInput.className = "pryma-option-input pryma-shape-num-sm";
+    this.sidesInput.addEventListener("change", () => {
+      const val = Number.parseInt(this.sidesInput.value, 10);
+      this.sides = Number.isNaN(val) ? 5 : Math.max(3, Math.min(64, val));
+      this.sidesInput.value = String(this.sides);
+      this.emitSettings();
+    });
+    attachLabelScrub(sidesLbl, this.sidesInput, { dispatchChangeLive: true });
+    this.sidesGroup.append(sidesLbl, this.sidesInput);
+
+    // 2b. Pen actions (visible for Pen tool)
+    this.penActionsGroup = document.createElement("div");
+    this.penActionsGroup.className = "pryma-option-group";
+
+    this.penCloseBtn = document.createElement("button");
+    this.penCloseBtn.type = "button";
+    this.penCloseBtn.className = "pryma-btn-compact";
+    this.penCloseBtn.textContent = "Close";
+    this.penCloseBtn.title = "Close active or draft path";
+    this.penCloseBtn.addEventListener("click", () => {
+      this.handleCloseAction();
+    });
+
+    this.penConvertBtn = document.createElement("button");
+    this.penConvertBtn.type = "button";
+    this.penConvertBtn.className = "pryma-btn-compact";
+    this.penConvertBtn.textContent = "To Bezier";
+    this.penConvertBtn.title = "Convert primitives on active shape layer into editable Bezier paths";
+    this.penConvertBtn.addEventListener("click", () => {
+      this.convertActivePrimitivesToBezier();
+    });
+
+    this.penDeletePtBtn = document.createElement("button");
+    this.penDeletePtBtn.type = "button";
+    this.penDeletePtBtn.className = "pryma-btn-compact";
+    this.penDeletePtBtn.textContent = "Del Pt";
+    this.penDeletePtBtn.title = "Delete selected anchor point (Backspace/Delete)";
+    this.penDeletePtBtn.addEventListener("click", () => {
+      this.deleteSelectedAnchor();
+    });
+
+    this.penActionsGroup.append(
+      this.penCloseBtn,
+      this.penConvertBtn,
+      this.penDeletePtBtn
+    );
+
+    // 3. Target mode / boolean operation buttons
+    this.boolGroup = document.createElement("div");
+    this.boolGroup.className = "pryma-option-group";
+    for (const def of BOOL_OP_DEFS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact pryma-shape-icon-btn";
+      btn.title = def.title;
+      btn.setAttribute("aria-label", def.title);
+      setIcon(btn, def.icon, { size: 14, strokeWidth: 1.85 });
+      btn.addEventListener("click", () => {
+        this.targetMode = def.mode;
+        this.syncUi();
+        this.emitSettings();
+      });
+      this.boolButtons.set(def.mode, btn);
+      this.boolGroup.appendChild(btn);
+    }
+
+    // 4. Fill style controls
+    const fillGroup = document.createElement("div");
+    fillGroup.className = "pryma-option-group";
+    this.fillEnableBtn = document.createElement("button");
+    this.fillEnableBtn.type = "button";
+    this.fillEnableBtn.className = "pryma-btn-compact";
+    this.fillEnableBtn.textContent = "Fill";
+    this.fillEnableBtn.title = "Toggle shape fill";
+    this.fillEnableBtn.addEventListener("click", () => {
+      this.fill.enabled = !this.fill.enabled;
+      this.applyStyleToActiveShape("Toggle Shape Fill");
+      this.syncUi();
+      this.emitSettings();
+    });
+    this.fillColorBtn = document.createElement("button");
+    this.fillColorBtn.type = "button";
+    this.fillColorBtn.className = "pryma-shape-color-swatch";
+    this.fillColorBtn.title = "Fill color";
+    this.fillColorBtn.addEventListener("click", () => {
+      const prevColor = this.fill.color;
+      const prevEnabled = this.fill.enabled;
+      const activeLayer = this.getActiveEditableShapeLayer();
+      const beforeShape = activeLayer ? cloneShapeLayerData(activeLayer.shape) : undefined;
+      this.hub.events.emit("color:pick-custom", {
+        initialColor: this.fill.color,
+        title: "Fill Color",
+        onPreview: (color) => {
+          this.fill.color = color >>> 0;
+          this.fill.enabled = true;
+          this.previewStyleOnActiveShape();
+          this.syncUi();
+          this.emitSettings();
+        },
+        onCommit: (color) => {
+          this.fill.color = color >>> 0;
+          this.fill.enabled = true;
+          if (activeLayer && beforeShape) {
+            const after = cloneShapeLayerData(activeLayer.shape)!;
+            after.fill.color = this.fill.color;
+            after.fill.enabled = true;
+            this.commitShapeLayerEdit(activeLayer.id, beforeShape, after, "Change Shape Fill Color");
+          }
+          this.syncUi();
+          this.emitSettings();
+        },
+        onCancel: () => {
+          this.fill.color = prevColor;
+          this.fill.enabled = prevEnabled;
+          if (activeLayer && beforeShape) {
+            this.hub.doc.setLayerShape(activeLayer.id, beforeShape, false);
+          }
+          this.syncUi();
+          this.emitSettings();
+        },
+      });
+    });
+    const fillOpLbl = document.createElement("span");
+    fillOpLbl.textContent = "%:";
+    fillOpLbl.title = "Fill opacity (%)";
+    this.fillOpacityInput = document.createElement("input");
+    this.fillOpacityInput.type = "number";
+    this.fillOpacityInput.min = "0";
+    this.fillOpacityInput.max = "100";
+    this.fillOpacityInput.value = String(this.fill.opacity);
+    this.fillOpacityInput.className = "pryma-option-input pryma-shape-num-sm";
+    this.fillOpacityInput.title = "Fill opacity (%)";
+    this.fillOpacityInput.addEventListener("change", () => {
+      const val = Number.parseInt(this.fillOpacityInput.value, 10);
+      this.fill.opacity = Number.isNaN(val) ? 100 : Math.max(0, Math.min(100, val));
+      this.fillOpacityInput.value = String(this.fill.opacity);
+      this.applyStyleToActiveShape("Change Shape Fill Opacity");
+      this.emitSettings();
+    });
+    attachLabelScrub(fillOpLbl, this.fillOpacityInput, { dispatchChangeLive: true });
+    fillGroup.append(this.fillEnableBtn, this.fillColorBtn, fillOpLbl, this.fillOpacityInput);
+
+    // 5. Stroke style controls
+    const strokeGroup = document.createElement("div");
+    strokeGroup.className = "pryma-option-group";
+    this.strokeEnableBtn = document.createElement("button");
+    this.strokeEnableBtn.type = "button";
+    this.strokeEnableBtn.className = "pryma-btn-compact";
+    this.strokeEnableBtn.textContent = "Stroke";
+    this.strokeEnableBtn.title = "Toggle shape stroke";
+    this.strokeEnableBtn.addEventListener("click", () => {
+      this.stroke.enabled = !this.stroke.enabled;
+      this.applyStyleToActiveShape("Toggle Shape Stroke");
+      this.syncUi();
+      this.emitSettings();
+    });
+    this.strokeColorBtn = document.createElement("button");
+    this.strokeColorBtn.type = "button";
+    this.strokeColorBtn.className = "pryma-shape-color-swatch";
+    this.strokeColorBtn.title = "Stroke color";
+    this.strokeColorBtn.addEventListener("click", () => {
+      const prevColor = this.stroke.color;
+      const prevEnabled = this.stroke.enabled;
+      const activeLayer = this.getActiveEditableShapeLayer();
+      const beforeShape = activeLayer ? cloneShapeLayerData(activeLayer.shape) : undefined;
+      this.hub.events.emit("color:pick-custom", {
+        initialColor: this.stroke.color,
+        title: "Stroke Color",
+        onPreview: (color) => {
+          this.stroke.color = color >>> 0;
+          this.stroke.enabled = true;
+          this.previewStyleOnActiveShape();
+          this.syncUi();
+          this.emitSettings();
+        },
+        onCommit: (color) => {
+          this.stroke.color = color >>> 0;
+          this.stroke.enabled = true;
+          if (activeLayer && beforeShape) {
+            const after = cloneShapeLayerData(activeLayer.shape)!;
+            after.stroke.color = this.stroke.color;
+            after.stroke.enabled = true;
+            this.commitShapeLayerEdit(activeLayer.id, beforeShape, after, "Change Shape Stroke Color");
+          }
+          this.syncUi();
+          this.emitSettings();
+        },
+        onCancel: () => {
+          this.stroke.color = prevColor;
+          this.stroke.enabled = prevEnabled;
+          if (activeLayer && beforeShape) {
+            this.hub.doc.setLayerShape(activeLayer.id, beforeShape, false);
+          }
+          this.syncUi();
+          this.emitSettings();
+        },
+      });
+    });
+    const strokeWLbl = document.createElement("span");
+    strokeWLbl.textContent = "W:";
+    strokeWLbl.title = "Stroke width (px)";
+    this.strokeWidthInput = document.createElement("input");
+    this.strokeWidthInput.type = "number";
+    this.strokeWidthInput.min = "1";
+    this.strokeWidthInput.max = "128";
+    this.strokeWidthInput.value = String(this.stroke.width);
+    this.strokeWidthInput.className = "pryma-option-input pryma-shape-num-xs";
+    this.strokeWidthInput.title = "Stroke width (px)";
+    this.strokeWidthInput.addEventListener("change", () => {
+      const val = Number.parseInt(this.strokeWidthInput.value, 10);
+      this.stroke.width = Number.isNaN(val) ? 1 : Math.max(1, Math.min(128, val));
+      this.strokeWidthInput.value = String(this.stroke.width);
+      this.applyStyleToActiveShape("Change Shape Stroke Width");
+      this.emitSettings();
+    });
+    attachLabelScrub(strokeWLbl, this.strokeWidthInput, { dispatchChangeLive: true });
+    const strokeOpLbl = document.createElement("span");
+    strokeOpLbl.textContent = "%:";
+    strokeOpLbl.title = "Stroke opacity (%)";
+    this.strokeOpacityInput = document.createElement("input");
+    this.strokeOpacityInput.type = "number";
+    this.strokeOpacityInput.min = "0";
+    this.strokeOpacityInput.max = "100";
+    this.strokeOpacityInput.value = String(this.stroke.opacity);
+    this.strokeOpacityInput.className = "pryma-option-input pryma-shape-num-sm";
+    this.strokeOpacityInput.title = "Stroke opacity (%)";
+    this.strokeOpacityInput.addEventListener("change", () => {
+      const val = Number.parseInt(this.strokeOpacityInput.value, 10);
+      this.stroke.opacity = Number.isNaN(val) ? 100 : Math.max(0, Math.min(100, val));
+      this.strokeOpacityInput.value = String(this.stroke.opacity);
+      this.applyStyleToActiveShape("Change Shape Stroke Opacity");
+      this.emitSettings();
+    });
+    attachLabelScrub(strokeOpLbl, this.strokeOpacityInput, { dispatchChangeLive: true });
+    strokeGroup.append(
+      this.strokeEnableBtn,
+      this.strokeColorBtn,
+      strokeWLbl,
+      this.strokeWidthInput,
+      strokeOpLbl,
+      this.strokeOpacityInput
+    );
+
+    // 6. Aliased / Anti-Aliased segmented toggle
+    this.aaToggle = createSegmentedToggle<"px" | "aa">({
+      options: [
+        { value: "px", label: "PX", title: "Aliased (hard pixel edge)" },
+        { value: "aa", label: "AA", title: "Anti-Aliased (smooth edge)" },
+      ],
+      value: this.antiAliased ? "aa" : "px",
+      title: "Toggle Aliased / Anti-Aliased rasterization",
+      onChange: (val) => {
+        this.antiAliased = val === "aa";
+        this.applyStyleToActiveShape(
+          this.antiAliased
+            ? "Enable Shape Anti-Aliasing"
+            : "Disable Shape Anti-Aliasing"
+        );
+        this.emitSettings();
+      },
+    });
+
+    // 7. Pixel snap toggle
+    this.snapSwitch = createToggleSwitch({
+      label: "Snap",
+      checked: this.pixelSnap,
+      title: "Snap shape coordinates to whole pixels",
+      onChange: (checked) => {
+        this.pixelSnap = checked;
+        this.emitSettings();
+      },
+    });
+
+    this.root.append(
+      this.primitiveGroup,
+      this.sidesGroup,
+      this.penActionsGroup,
+      this.boolGroup,
+      fillGroup,
+      strokeGroup,
+      this.aaToggle.element,
+      this.snapSwitch.row
+    );
+
+    this.bindEvents();
+    this.syncUi();
+  }
+
+  private bindEvents(): void {
+    this.unsubscribers.push(
+      this.hub.events.on("viewport:zoom", ({ zoom }) => {
+        if (zoom > 0) this.zoom = zoom;
+      }),
+      this.hub.events.on("viewport:transform", ({ zoom }) => {
+        if (zoom > 0) this.zoom = zoom;
+      }),
+      this.hub.events.on("layer:selected", () => {
+        if (this.activeTool === "shapes" || this.activeTool === "pen") {
+          this.activeItemId = null;
+          this.selectedAnchorIndex = null;
+          this.hoveredAnchorIndex = null;
+          this.syncFromActiveLayer();
+          this.emitPreview();
+        }
+      }),
+      this.hub.events.on("shapes:changed", () => {
+        if (!this.isSyncingUi && (this.activeTool === "shapes" || this.activeTool === "pen")) {
+          this.syncFromActiveLayer();
+          this.pruneStaleSelection();
+          this.emitPreview();
+        }
+      }),
+      this.hub.events.on("tabs:changed", () => {
+        const currentTabId = this.hub.doc.getActiveTabId();
+        if (currentTabId === this.lastTabId) return;
+        this.lastTabId = currentTabId;
+        if (this.activeTool === "shapes" || this.activeTool === "pen") {
+          this.activeItemId = null;
+          this.selectedAnchorIndex = null;
+          this.hoveredAnchorIndex = null;
+          this.draftPath = null;
+          this.draftCursor = null;
+          this.penDrag = null;
+          this.syncFromActiveLayer();
+          this.emitPreview();
+        }
+      })
+    );
+  }
+
+  dispose(): void {
+    this.cancelDrag();
+    for (const unsub of this.unsubscribers) unsub();
+    this.unsubscribers.length = 0;
+    this.root.remove();
+  }
+
+  setActiveTool(toolId: ToolId, showOptions = true): void {
+    if (toolId !== this.activeTool) {
+      if (this.isDraggingPrimitive) this.cancelDrag();
+      if (this.penDrag && toolId !== "pen") {
+        this.finalizeActivePenDrag();
+      }
+      if (this.draftPath && toolId !== "pen") {
+        this.draftPath = null;
+        this.draftCursor = null;
+      }
+      this.hoveredAnchorIndex = null;
+    }
+    this.activeTool = toolId;
+    this.lastTabId = this.hub.doc.getActiveTabId();
+    const isShapeTool = toolId === "shapes" || toolId === "pen";
+    if (showOptions) {
+      this.root.style.display = isShapeTool ? "flex" : "none";
+      this.primitiveGroup.style.display = toolId === "shapes" ? "flex" : "none";
+      this.penActionsGroup.style.display = toolId === "pen" ? "flex" : "none";
+    }
+    this.syncUi();
+    if (isShapeTool) {
+      this.syncFromActiveLayer();
+      this.emitSettings();
+      this.emitPreview();
+    } else {
+      this.hub.events.emit("shapes:preview", null);
+    }
+  }
+
+  onKeyDown(e: KeyboardEvent): boolean {
+    if (this.activeTool !== "pen" && this.activeTool !== "shapes") return false;
+    if (isInputFocused(e.target)) return false;
+
+    if (this.draftPath) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.draftPath = null;
+        this.draftCursor = null;
+        this.penDrag = null;
+        this.syncUi();
+        this.emitPreview();
+        return true;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.commitDraftPath(false);
+        return true;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        if (this.draftPath.anchors.length > 1) {
+          this.draftPath.anchors.pop();
+        } else {
+          this.draftPath = null;
+          this.draftCursor = null;
+        }
+        this.syncUi();
+        this.emitPreview();
+        return true;
+      }
+    }
+
+    if (
+      this.activeTool === "pen" &&
+      this.selectedAnchorIndex !== null &&
+      this.activeItemId !== null &&
+      (e.key === "Backspace" || e.key === "Delete")
+    ) {
+      e.preventDefault();
+      this.deleteSelectedAnchor();
+      return true;
+    }
+
+    return false;
+  }
+
+  onPointerDown(e: ViewportPointerPayload): boolean {
+    if (this.activeTool === "shapes") {
+      return this.onShapesPointerDown(e);
+    }
+    if (this.activeTool === "pen") {
+      return this.onPenPointerDown(e);
+    }
+    return false;
+  }
+
+  onPointerMove(e: ViewportPointerPayload): boolean {
+    if (this.activeTool === "shapes") {
+      return this.onShapesPointerMove(e);
+    }
+    if (this.activeTool === "pen") {
+      return this.onPenPointerMove(e);
+    }
+    return false;
+  }
+
+  onPointerUp(e: ViewportPointerPayload): boolean {
+    if (this.activeTool === "shapes") {
+      return this.onShapesPointerUp(e);
+    }
+    if (this.activeTool === "pen") {
+      return this.onPenPointerUp(e);
+    }
+    return false;
+  }
+
+  cancelDrag(): void {
+    const drag = this.penDrag;
+    this.penDrag = null;
+    if (
+      drag &&
+      (drag.kind === "edit-anchor" || drag.kind === "edit-handle") &&
+      drag.moved &&
+      this.hub.doc.hasActiveDocument()
+    ) {
+      this.hub.doc.setLayerShape(drag.layerId, drag.beforeShape, false);
+    }
+    this.isDraggingPrimitive = false;
+    this.dragItem = null;
+    this.dragItemId = null;
+    this.draftPath = null;
+    this.draftCursor = null;
+    this.hoveredAnchorIndex = null;
+    this.hub.events.emit("shapes:preview", null);
+  }
+
+  private finalizeActivePenDrag(): void {
+    const drag = this.penDrag;
+    this.penDrag = null;
+    if (
+      !drag ||
+      (drag.kind !== "edit-anchor" && drag.kind !== "edit-handle") ||
+      !drag.moved
+    ) {
+      return;
+    }
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer || layer.id !== drag.layerId) return;
+    const after = cloneShapeLayerData(layer.shape)!;
+    if (shapeLayerDataEqual(drag.beforeShape, after)) return;
+    const label =
+      drag.kind === "edit-anchor" ? "Move Anchor Point" : "Edit Bezier Handle";
+    this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, label);
+  }
+
+  private getExactPos(e: ViewportPointerPayload): ShapeVec2 {
+    return { x: e.exactX ?? e.x, y: e.exactY ?? e.y };
+  }
+
+  // ── Shapes (U) pointer handlers ────────────────────────────────────────────
+
+  private onShapesPointerDown(e: ViewportPointerPayload): boolean {
+    if (e.button !== 0 || !this.hub.doc.hasActiveDocument()) return false;
+    const raw = this.getExactPos(e);
+    const p = this.snapCoord(raw.x, raw.y);
+    this.isDraggingPrimitive = true;
+    this.dragStart = p;
+    this.dragItemId = nextShapeItemId(this.primitive);
+    this.dragItem = this.buildPrimitiveItem(p, p, e.shiftKey, e.altKey);
+    this.emitPreview();
+    return true;
+  }
+
+  private onShapesPointerMove(e: ViewportPointerPayload): boolean {
+    if (!this.isDraggingPrimitive) return false;
+    const raw = this.getExactPos(e);
+    const p = this.snapCoord(raw.x, raw.y);
+    this.dragItem = this.buildPrimitiveItem(this.dragStart, p, e.shiftKey, e.altKey);
+    this.emitPreview();
+    return true;
+  }
+
+  private onShapesPointerUp(e: ViewportPointerPayload): boolean {
+    if (!this.isDraggingPrimitive) return false;
+    const raw = this.getExactPos(e);
+    const p = this.snapCoord(raw.x, raw.y);
+    const item = this.buildPrimitiveItem(this.dragStart, p, e.shiftKey, e.altKey);
+    this.isDraggingPrimitive = false;
+    this.dragItem = null;
+    this.dragItemId = null;
+
+    if (item && this.isItemNonDegenerate(item)) {
+      this.commitShapeItem(item);
+    }
+    this.emitPreview();
+    return true;
+  }
+
+  // ── Pen (P) pointer handlers ───────────────────────────────────────────────
+
+  private getHitRadiusDoc(): number {
+    return 10 / Math.max(0.25, this.zoom);
+  }
+
+  private onPenPointerDown(e: ViewportPointerPayload): boolean {
+    if (!this.hub.doc.hasActiveDocument()) return false;
+
+    // Right-click while drafting commits an open stroke path;
+    // right-click on a handle removes it; right-click on an anchor toggles Bezier handles.
+    if (e.button === 2) {
+      if (this.draftPath) {
+        this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+        this.commitDraftPath(false);
+        return true;
+      }
+      const activeLayer = this.getActiveEditableShapeLayer();
+      if (!activeLayer) return false;
+      const raw = this.getExactPos(e);
+      const hitR = this.getHitRadiusDoc();
+
+      const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
+      if (handleHit) {
+        this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+        const before = cloneShapeLayerData(activeLayer.shape)!;
+        const after = cloneShapeLayerData(activeLayer.shape)!;
+        const itemIdx = after.items.findIndex((it) => it.id === handleHit.itemId);
+        if (itemIdx !== -1) {
+          const item =
+            after.items[itemIdx].kind === "path"
+              ? (after.items[itemIdx] as ShapePathItem)
+              : primitiveToPathItem(after.items[itemIdx]);
+          after.items[itemIdx] = item;
+          const a = item.anchors[handleHit.anchorIndex];
+          if (a) {
+            if (handleHit.side === "out") a.outHandle = null;
+            else a.inHandle = null;
+            this.activeItemId = item.id;
+            this.selectedAnchorIndex = handleHit.anchorIndex;
+            this.commitShapeLayerEdit(activeLayer.id, before, after, "Remove Bezier Handle");
+          }
+        }
+        return true;
+      }
+
+      const anchorHit = this.hitTestAnchors(activeLayer.shape.items, raw, hitR);
+      if (anchorHit) {
+        this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+        const before = cloneShapeLayerData(activeLayer.shape)!;
+        const after = cloneShapeLayerData(activeLayer.shape)!;
+        const itemIdx = after.items.findIndex((it) => it.id === anchorHit.itemId);
+        if (itemIdx !== -1) {
+          const item =
+            after.items[itemIdx].kind === "path"
+              ? (after.items[itemIdx] as ShapePathItem)
+              : primitiveToPathItem(after.items[itemIdx]);
+          after.items[itemIdx] = item;
+          const a = item.anchors[anchorHit.anchorIndex];
+          if (a) {
+            this.activeItemId = item.id;
+            this.selectedAnchorIndex = anchorHit.anchorIndex;
+            if (a.inHandle || a.outHandle) {
+              a.inHandle = null;
+              a.outHandle = null;
+              this.commitShapeLayerEdit(activeLayer.id, before, after, "Convert Anchor to Corner");
+            } else {
+              const { inHandle, outHandle } = this.computeSmoothHandles(item, anchorHit.anchorIndex);
+              a.inHandle = inHandle;
+              a.outHandle = outHandle;
+              this.commitShapeLayerEdit(activeLayer.id, before, after, "Convert Anchor to Smooth");
+            }
+          }
+        }
+        return true;
+      }
+
+      return false;
+    }
+    if (e.button !== 0) return false;
+
+    const raw = this.getExactPos(e);
+    const snapped = this.snapCoord(raw.x, raw.y);
+    const hitR = this.getHitRadiusDoc();
+
+    // 1. If actively drafting a path, check closing on anchor #0 or append new anchor.
+    if (this.draftPath) {
+      if (this.draftPath.anchors.length >= 2) {
+        const first = this.draftPath.anchors[0];
+        if (Math.hypot(raw.x - first.x, raw.y - first.y) <= hitR) {
+          this.commitDraftPath(true);
+          return true;
+        }
+      }
+      const newIdx = this.draftPath.anchors.length;
+      this.draftPath.anchors.push({
+        x: snapped.x,
+        y: snapped.y,
+        inHandle: null,
+        outHandle: null,
+      });
+      this.penDrag = {
+        kind: "draft-handle",
+        anchorIndex: newIdx,
+        startPos: snapped,
+        moved: false,
+      };
+      this.draftCursor = snapped;
+      this.syncUi();
+      this.emitPreview();
+      return true;
+    }
+
+    // 2. Hit-test existing active Shape Layer handles / anchors / segments / primitives.
+    const activeLayer = this.getActiveEditableShapeLayer();
+    if (activeLayer) {
+      // 2a. Bezier handles on editable paths and primitive ellipse nodes
+      const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
+      if (handleHit) {
+        const before = cloneShapeLayerData(activeLayer.shape)!;
+        const rawItem = activeLayer.shape.items.find((it) => it.id === handleHit.itemId);
+        if (rawItem) {
+          const item = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
+          const orig = item.anchors[handleHit.anchorIndex];
+          this.activeItemId = rawItem.id;
+          this.selectedAnchorIndex = handleHit.anchorIndex;
+          this.penDrag = {
+            kind: "edit-handle",
+            layerId: activeLayer.id,
+            itemId: rawItem.id,
+            anchorIndex: handleHit.anchorIndex,
+            side: handleHit.side,
+            origAnchor: cloneShapeAnchor(orig),
+            beforeShape: before,
+            breakSymmetry: e.altKey,
+            moved: false,
+          };
+          this.syncUi();
+          this.emitPreview();
+          return true;
+        }
+      }
+
+      // 2b. Existing path or primitive anchors (primitives convert to Bezier on edit)
+      const anchorHit = this.hitTestAnchors(activeLayer.shape.items, raw, hitR);
+      if (anchorHit) {
+        const before = cloneShapeLayerData(activeLayer.shape)!;
+        const rawItem = activeLayer.shape.items.find((it) => it.id === anchorHit.itemId);
+        if (rawItem) {
+          const item = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
+          const orig = item.anchors[anchorHit.anchorIndex];
+          this.activeItemId = rawItem.id;
+          this.selectedAnchorIndex = anchorHit.anchorIndex;
+          this.penDrag = {
+            kind: "edit-anchor",
+            layerId: activeLayer.id,
+            itemId: rawItem.id,
+            anchorIndex: anchorHit.anchorIndex,
+            startPos: raw,
+            origAnchor: cloneShapeAnchor(orig),
+            beforeShape: before,
+            moved: false,
+            altMode: e.altKey,
+          };
+          this.syncUi();
+          this.emitPreview();
+          return true;
+        }
+      }
+
+      // 2c. Segment click: insert anchor on path (or convert primitive -> path on outline hit).
+      const segHit = this.hitTestSegments(activeLayer.shape.items, raw, hitR);
+      if (segHit) {
+        const before = cloneShapeLayerData(activeLayer.shape)!;
+        const after = cloneShapeLayerData(activeLayer.shape)!;
+        const itemIdx = after.items.findIndex((it) => it.id === segHit.itemId);
+        if (itemIdx !== -1) {
+          const target = after.items[itemIdx];
+          if (target.kind !== "path") {
+            // Synergy: clicking a primitive's outline with Pen converts it into an editable Bezier path!
+            const converted = primitiveToPathItem(target);
+            after.items[itemIdx] = converted;
+            this.activeItemId = converted.id;
+            this.selectedAnchorIndex = null;
+            this.commitShapeLayerEdit(activeLayer.id, before, after, "Convert Shape to Bezier");
+            this.emitPreview();
+            return true;
+          }
+
+          if (target.anchors.length >= 2) {
+            const aIdx = segHit.segmentIndex;
+            const bIdx = (aIdx + 1) % target.anchors.length;
+            const split = splitCubicBezier(target.anchors[aIdx], target.anchors[bIdx], segHit.t);
+            target.anchors[aIdx].outHandle = split.aOut;
+            target.anchors[bIdx].inHandle = split.bIn;
+            const insertIdx = aIdx + 1;
+            target.anchors.splice(insertIdx, 0, split.mid);
+            this.activeItemId = target.id;
+            this.selectedAnchorIndex = insertIdx;
+            this.commitShapeLayerEdit(activeLayer.id, before, after, "Add Anchor Point");
+            this.emitPreview();
+            return true;
+          }
+        }
+      }
+    }
+
+    // 3. Otherwise start a fresh draft path.
+    const boolOp: ShapeBoolOp =
+      this.targetMode === "new" ? "union" : this.targetMode;
+    this.activeItemId = null;
+    this.selectedAnchorIndex = null;
+    this.draftPath = {
+      id: nextShapeItemId("path"),
+      name: "Path",
+      kind: "path",
+      visible: true,
+      boolOp,
+      closed: false,
+      anchors: [
+        {
+          x: snapped.x,
+          y: snapped.y,
+          inHandle: null,
+          outHandle: null,
+        },
+      ],
+    };
+    this.draftCursor = snapped;
+    this.penDrag = {
+      kind: "draft-handle",
+      anchorIndex: 0,
+      startPos: snapped,
+      moved: false,
+    };
+    this.syncUi();
+    this.emitPreview();
+    return true;
+  }
+
+  private onPenPointerMove(e: ViewportPointerPayload): boolean {
+    const raw = this.getExactPos(e);
+    const snapped = this.snapCoord(raw.x, raw.y);
+
+    if (this.penDrag?.kind === "draft-handle" && this.draftPath) {
+      const anchor = this.draftPath.anchors[this.penDrag.anchorIndex];
+      if (!anchor) return true;
+      const dx = snapped.x - anchor.x;
+      const dy = snapped.y - anchor.y;
+      if (Math.hypot(raw.x - this.penDrag.startPos.x, raw.y - this.penDrag.startPos.y) >= 2.0 / Math.max(0.25, this.zoom)) {
+        this.penDrag.moved = true;
+      }
+      if (this.penDrag.moved) {
+        anchor.outHandle = { x: anchor.x + dx, y: anchor.y + dy };
+        anchor.inHandle = { x: anchor.x - dx, y: anchor.y - dy };
+      }
+      this.draftCursor = snapped;
+      this.emitPreview();
+      return true;
+    }
+
+    if (this.penDrag?.kind === "edit-anchor") {
+      const drag = this.penDrag;
+      const dx = raw.x - drag.startPos.x;
+      const dy = raw.y - drag.startPos.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 2.5 / Math.max(0.25, this.zoom)) {
+        return true;
+      }
+      drag.moved = true;
+
+      const layer = this.getActiveEditableShapeLayer();
+      if (!layer || layer.id !== drag.layerId) return true;
+      const next = cloneShapeLayerData(layer.shape)!;
+      const itemIdx = next.items.findIndex((it) => it.id === drag.itemId);
+      if (itemIdx === -1) return true;
+      const item =
+        next.items[itemIdx].kind === "path"
+          ? (next.items[itemIdx] as ShapePathItem)
+          : primitiveToPathItem(next.items[itemIdx]);
+      next.items[itemIdx] = item;
+      const anchor = item.anchors[drag.anchorIndex];
+      if (!anchor) return true;
+
+      if (drag.altMode) {
+        // Alt+drag pulls out fresh symmetric Bezier handles from this anchor.
+        const hx = snapped.x - drag.origAnchor.x;
+        const hy = snapped.y - drag.origAnchor.y;
+        anchor.outHandle = { x: anchor.x + hx, y: anchor.y + hy };
+        anchor.inHandle = { x: anchor.x - hx, y: anchor.y - hy };
+      } else {
+        const mx = this.pixelSnap
+          ? Math.round(drag.origAnchor.x + dx) - drag.origAnchor.x
+          : dx;
+        const my = this.pixelSnap
+          ? Math.round(drag.origAnchor.y + dy) - drag.origAnchor.y
+          : dy;
+        anchor.x = drag.origAnchor.x + mx;
+        anchor.y = drag.origAnchor.y + my;
+        anchor.inHandle = drag.origAnchor.inHandle
+          ? {
+              x: drag.origAnchor.inHandle.x + mx,
+              y: drag.origAnchor.inHandle.y + my,
+            }
+          : null;
+        anchor.outHandle = drag.origAnchor.outHandle
+          ? {
+              x: drag.origAnchor.outHandle.x + mx,
+              y: drag.origAnchor.outHandle.y + my,
+            }
+          : null;
+      }
+      this.isSyncingUi = true;
+      this.hub.doc.setLayerShape(layer.id, next, false);
+      this.isSyncingUi = false;
+      this.emitPreview();
+      return true;
+    }
+
+    if (this.penDrag?.kind === "edit-handle") {
+      const drag = this.penDrag;
+      const layer = this.getActiveEditableShapeLayer();
+      if (!layer || layer.id !== drag.layerId) return true;
+      const next = cloneShapeLayerData(layer.shape)!;
+      const itemIdx = next.items.findIndex((it) => it.id === drag.itemId);
+      if (itemIdx === -1) return true;
+      const item =
+        next.items[itemIdx].kind === "path"
+          ? (next.items[itemIdx] as ShapePathItem)
+          : primitiveToPathItem(next.items[itemIdx]);
+      next.items[itemIdx] = item;
+      const anchor = item.anchors[drag.anchorIndex];
+      if (!anchor) return true;
+
+      const pt = snapped;
+      const syncOppositeHandle = (
+        origDragged: ShapeVec2 | null,
+        origOpp: ShapeVec2 | null
+      ): ShapeVec2 | null => {
+        if (!origOpp) return null;
+        const dxNew = pt.x - anchor.x;
+        const dyNew = pt.y - anchor.y;
+        const lenNew = Math.hypot(dxNew, dyNew);
+        if (lenNew <= 1e-4) return { x: origOpp.x, y: origOpp.y };
+
+        // Rotate the opposite handle by the same angular delta around the anchor
+        // so both its length and any Alt-broken angle offset are preserved.
+        if (origDragged) {
+          const dxOrig = origDragged.x - drag.origAnchor.x;
+          const dyOrig = origDragged.y - drag.origAnchor.y;
+          if (Math.hypot(dxOrig, dyOrig) > 1e-4) {
+            const deltaAngle = Math.atan2(dyNew, dxNew) - Math.atan2(dyOrig, dxOrig);
+            const cos = Math.cos(deltaAngle);
+            const sin = Math.sin(deltaAngle);
+            const ox = origOpp.x - drag.origAnchor.x;
+            const oy = origOpp.y - drag.origAnchor.y;
+            return {
+              x: anchor.x + ox * cos - oy * sin,
+              y: anchor.y + ox * sin + oy * cos,
+            };
+          }
+        }
+
+        const origLen = Math.hypot(origOpp.x - anchor.x, origOpp.y - anchor.y);
+        return {
+          x: anchor.x - (dxNew / lenNew) * origLen,
+          y: anchor.y - (dyNew / lenNew) * origLen,
+        };
+      };
+
+      if (drag.side === "out") {
+        anchor.outHandle = pt;
+        if (!drag.breakSymmetry && !e.altKey && drag.origAnchor.inHandle) {
+          anchor.inHandle = syncOppositeHandle(
+            drag.origAnchor.outHandle,
+            drag.origAnchor.inHandle
+          );
+        }
+      } else {
+        anchor.inHandle = pt;
+        if (!drag.breakSymmetry && !e.altKey && drag.origAnchor.outHandle) {
+          anchor.outHandle = syncOppositeHandle(
+            drag.origAnchor.inHandle,
+            drag.origAnchor.outHandle
+          );
+        }
+      }
+      this.penDrag.moved = true;
+      this.isSyncingUi = true;
+      this.hub.doc.setLayerShape(layer.id, next, false);
+      this.isSyncingUi = false;
+      this.emitPreview();
+      return true;
+    }
+
+    // Hover tracking for rubber-band line and anchor highlight.
+    if (this.draftPath) {
+      this.draftCursor = snapped;
+      const first = this.draftPath.anchors[0];
+      const hitFirst =
+        this.draftPath.anchors.length >= 2 &&
+        Math.hypot(raw.x - first.x, raw.y - first.y) <= this.getHitRadiusDoc();
+      this.hoveredAnchorIndex = hitFirst ? 0 : null;
+      this.emitPreview();
+      return false;
+    }
+
+    const activeLayer = this.getActiveEditableShapeLayer();
+    if (activeLayer) {
+      const hit = this.hitTestAnchors(activeLayer.shape.items, raw, this.getHitRadiusDoc());
+      const nextHover = hit ? hit.anchorIndex : null;
+      if (nextHover !== this.hoveredAnchorIndex) {
+        this.hoveredAnchorIndex = nextHover;
+        this.emitPreview();
+      }
+    }
+    return false;
+  }
+
+  private onPenPointerUp(_e: ViewportPointerPayload): boolean {
+    if (!this.penDrag) return false;
+    const drag = this.penDrag;
+    this.penDrag = null;
+
+    if (drag.kind === "draft-handle") {
+      this.emitPreview();
+      return true;
+    }
+
+    if (drag.kind === "edit-anchor") {
+      const layer = this.getActiveEditableShapeLayer();
+      if (!layer || layer.id !== drag.layerId) return true;
+      if (drag.altMode && !drag.moved) {
+        // Alt+Click without drag converts smooth anchor -> sharp corner.
+        const after = cloneShapeLayerData(layer.shape)!;
+        const itemIdx = after.items.findIndex((it) => it.id === drag.itemId);
+        if (itemIdx !== -1) {
+          const item =
+            after.items[itemIdx].kind === "path"
+              ? (after.items[itemIdx] as ShapePathItem)
+              : primitiveToPathItem(after.items[itemIdx]);
+          after.items[itemIdx] = item;
+          const a = item.anchors[drag.anchorIndex];
+          if (a) {
+            a.inHandle = null;
+            a.outHandle = null;
+            this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Convert Anchor to Corner");
+          }
+        }
+      } else if (drag.moved) {
+        const after = cloneShapeLayerData(layer.shape)!;
+        if (!shapeLayerDataEqual(drag.beforeShape, after)) {
+          this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Move Anchor Point");
+        }
+      }
+      this.emitPreview();
+      return true;
+    }
+
+    if (drag.kind === "edit-handle" && drag.moved) {
+      const layer = this.getActiveEditableShapeLayer();
+      if (layer && layer.id === drag.layerId) {
+        const after = cloneShapeLayerData(layer.shape)!;
+        if (!shapeLayerDataEqual(drag.beforeShape, after)) {
+          this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Edit Bezier Handle");
+        }
+      }
+      this.emitPreview();
+      return true;
+    }
+
+    return true;
+  }
+
+  private commitDraftPath(closed: boolean): void {
+    const draft = this.draftPath;
+    this.draftPath = null;
+    this.draftCursor = null;
+    this.penDrag = null;
+    this.hoveredAnchorIndex = null;
+
+    if (!draft || draft.anchors.length < 2) {
+      this.syncUi();
+      this.emitPreview();
+      return;
+    }
+
+    const finalPath: ShapePathItem = {
+      ...cloneShapeItem(draft) as ShapePathItem,
+      closed,
+    };
+    this.commitShapeItem(finalPath);
+    this.activeItemId = finalPath.id;
+    this.selectedAnchorIndex = null;
+    this.syncUi();
+    this.emitPreview();
+  }
+
+  private handleCloseAction(): void {
+    if (this.draftPath) {
+      this.commitDraftPath(true);
+      return;
+    }
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer || !this.activeItemId) return;
+    const before = cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    const item = after.items.find((it) => it.id === this.activeItemId);
+    if (!item || item.kind !== "path" || item.closed || item.anchors.length < 2) return;
+    item.closed = true;
+    this.commitShapeLayerEdit(layer.id, before, after, "Close Path");
+    this.emitPreview();
+  }
+
+  private convertActivePrimitivesToBezier(): void {
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer) return;
+    const hasPrimitive = layer.shape.items.some((it) => it.kind !== "path");
+    if (!hasPrimitive) return;
+    const before = cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    after.items = after.items.map((it) =>
+      it.kind === "path" ? it : primitiveToPathItem(it)
+    );
+    this.activeItemId = after.items[after.items.length - 1]?.id ?? null;
+    this.selectedAnchorIndex = null;
+    this.commitShapeLayerEdit(layer.id, before, after, "Convert Shapes to Bezier");
+    this.emitPreview();
+  }
+
+  private deleteSelectedAnchor(): void {
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer || !this.activeItemId || this.selectedAnchorIndex === null) return;
+    const before = cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    const itemIdx = after.items.findIndex((it) => it.id === this.activeItemId);
+    if (itemIdx === -1) return;
+    const item =
+      after.items[itemIdx].kind === "path"
+        ? (after.items[itemIdx] as ShapePathItem)
+        : primitiveToPathItem(after.items[itemIdx]);
+    after.items[itemIdx] = item;
+    if (item.anchors.length <= 2) return;
+    item.anchors.splice(this.selectedAnchorIndex, 1);
+    this.selectedAnchorIndex = null;
+    this.commitShapeLayerEdit(layer.id, before, after, "Delete Anchor Point");
+    this.emitPreview();
+  }
+
+  // ── Hit-testing helpers ────────────────────────────────────────────────────
+
+  private hitTestHandles(
+    items: ShapeItem[],
+    pt: ShapeVec2,
+    radius: number
+  ): { itemId: string; anchorIndex: number; side: "in" | "out" } | null {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!item.visible) continue;
+      const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
+      for (let aIdx = 0; aIdx < pathItem.anchors.length; aIdx++) {
+        const a = pathItem.anchors[aIdx];
+        if (a.outHandle && Math.hypot(pt.x - a.outHandle.x, pt.y - a.outHandle.y) <= radius) {
+          return { itemId: item.id, anchorIndex: aIdx, side: "out" };
+        }
+        if (a.inHandle && Math.hypot(pt.x - a.inHandle.x, pt.y - a.inHandle.y) <= radius) {
+          return { itemId: item.id, anchorIndex: aIdx, side: "in" };
+        }
+      }
+    }
+    return null;
+  }
+
+  private hitTestAnchors(
+    items: ShapeItem[],
+    pt: ShapeVec2,
+    radius: number
+  ): { itemId: string; anchorIndex: number } | null {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!item.visible) continue;
+      const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
+      for (let aIdx = 0; aIdx < pathItem.anchors.length; aIdx++) {
+        const a = pathItem.anchors[aIdx];
+        if (Math.hypot(pt.x - a.x, pt.y - a.y) <= radius) {
+          return { itemId: item.id, anchorIndex: aIdx };
+        }
+      }
+    }
+    return null;
+  }
+
+  private hitTestSegments(
+    items: ShapeItem[],
+    pt: ShapeVec2,
+    radius: number
+  ): { itemId: string; segmentIndex: number; t: number } | null {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!item.visible) continue;
+      if (item.kind !== "path") {
+        const flat = flattenShapeItem(item, 0.35);
+        const pts = flat.points;
+        for (let k = 0; k < pts.length; k++) {
+          const a = pts[k];
+          const b = pts[(k + 1) % pts.length];
+          const res = distanceToSegment(pt.x, pt.y, a.x, a.y, b.x, b.y);
+          if (res.dist <= radius) {
+            return { itemId: item.id, segmentIndex: k, t: res.t };
+          }
+        }
+        continue;
+      }
+
+      const segCount = item.closed ? item.anchors.length : item.anchors.length - 1;
+      for (let s = 0; s < segCount; s++) {
+        const a = item.anchors[s];
+        const b = item.anchors[(s + 1) % item.anchors.length];
+        const samples = a.outHandle || b.inHandle ? 16 : 1;
+        let prev = { x: a.x, y: a.y };
+        let bestDist = Infinity;
+        let bestT = 0.5;
+        for (let k = 1; k <= samples; k++) {
+          const tEnd = k / samples;
+          const next =
+            samples === 1
+              ? { x: b.x, y: b.y }
+              : evalCubicBezier(
+                  { x: a.x, y: a.y },
+                  a.outHandle ?? { x: a.x, y: a.y },
+                  b.inHandle ?? { x: b.x, y: b.y },
+                  { x: b.x, y: b.y },
+                  tEnd
+                );
+          const res = distanceToSegment(pt.x, pt.y, prev.x, prev.y, next.x, next.y);
+          if (res.dist < bestDist) {
+            bestDist = res.dist;
+            bestT = (k - 1 + res.t) / samples;
+          }
+          prev = next;
+        }
+        if (bestDist <= radius) {
+          return { itemId: item.id, segmentIndex: s, t: bestT };
+        }
+      }
+    }
+    return null;
+  }
+
+  // ── Shared geometry & document command helpers ─────────────────────────────
+
+  private snapCoord(x: number, y: number): ShapeVec2 {
+    if (!this.pixelSnap) return { x, y };
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  private buildPrimitiveItem(
+    start: ShapeVec2,
+    end: ShapeVec2,
+    shiftKey: boolean,
+    altKey: boolean
+  ): ShapeItem {
+    let x0: number;
+    let y0: number;
+    let x1: number;
+    let y1: number;
+
+    if (altKey) {
+      let rx = Math.abs(end.x - start.x);
+      let ry = Math.abs(end.y - start.y);
+      if (shiftKey) {
+        const s = Math.max(rx, ry);
+        rx = s;
+        ry = s;
+      }
+      x0 = start.x - rx;
+      y0 = start.y - ry;
+      x1 = start.x + rx;
+      y1 = start.y + ry;
+    } else {
+      let dx = end.x - start.x;
+      let dy = end.y - start.y;
+      if (shiftKey) {
+        const s = Math.max(Math.abs(dx), Math.abs(dy));
+        dx = dx >= 0 ? s : -s;
+        dy = dy >= 0 ? s : -s;
+      }
+      x0 = Math.min(start.x, start.x + dx);
+      y0 = Math.min(start.y, start.y + dy);
+      x1 = Math.max(start.x, start.x + dx);
+      y1 = Math.max(start.y, start.y + dy);
+    }
+
+    const w = Math.max(0, x1 - x0);
+    const h = Math.max(0, y1 - y0);
+    const cx = x0 + w / 2;
+    const cy = y0 + h / 2;
+    const id = this.dragItemId ?? nextShapeItemId(this.primitive);
+    const boolOp: ShapeBoolOp =
+      this.targetMode === "new" ? "union" : this.targetMode;
+    const name = PRIMITIVE_LABELS[this.primitive];
+
+    if (this.primitive === "rect") {
+      return { id, name, kind: "rect", visible: true, boolOp, x: x0, y: y0, w, h };
+    }
+    if (this.primitive === "ellipse") {
+      return { id, name, kind: "ellipse", visible: true, boolOp, cx, cy, rx: w / 2, ry: h / 2 };
+    }
+    if (this.primitive === "triangle") {
+      return { id, name, kind: "triangle", visible: true, boolOp, cx, cy, rx: w / 2, ry: h / 2 };
+    }
+    return {
+      id,
+      name: `${this.sides}-gon`,
+      kind: "polygon",
+      visible: true,
+      boolOp,
+      cx,
+      cy,
+      rx: w / 2,
+      ry: h / 2,
+      sides: this.sides,
+    };
+  }
+
+  private isItemNonDegenerate(item: ShapeItem): boolean {
+    if (item.kind === "rect") return item.w >= 1 && item.h >= 1;
+    if (item.kind === "path") return item.anchors.length >= 2;
+    return item.rx >= 0.5 && item.ry >= 0.5;
+  }
+
+  private computeSmoothHandles(
+    item: ShapePathItem,
+    anchorIndex: number
+  ): { inHandle: ShapeVec2 | null; outHandle: ShapeVec2 | null } {
+    const anchors = item.anchors;
+    const n = anchors.length;
+    const a = anchors[anchorIndex];
+    if (!a || n < 2) return { inHandle: null, outHandle: null };
+
+    const prev = item.closed
+      ? anchors[(anchorIndex - 1 + n) % n]
+      : anchorIndex > 0
+        ? anchors[anchorIndex - 1]
+        : null;
+    const next = item.closed
+      ? anchors[(anchorIndex + 1) % n]
+      : anchorIndex < n - 1
+        ? anchors[anchorIndex + 1]
+        : null;
+
+    let tx = 0;
+    let ty = 0;
+    if (prev && next) {
+      tx = next.x - prev.x;
+      ty = next.y - prev.y;
+    } else if (next) {
+      tx = next.x - a.x;
+      ty = next.y - a.y;
+    } else if (prev) {
+      tx = a.x - prev.x;
+      ty = a.y - prev.y;
+    }
+
+    const tLen = Math.hypot(tx, ty);
+    const ux = tLen > 1e-4 ? tx / tLen : 1;
+    const uy = tLen > 1e-4 ? ty / tLen : 0;
+
+    const inLen = prev
+      ? Math.max(4, Math.hypot(a.x - prev.x, a.y - prev.y) * 0.3)
+      : 0;
+    const outLen = next
+      ? Math.max(4, Math.hypot(next.x - a.x, next.y - a.y) * 0.3)
+      : 0;
+
+    return {
+      inHandle: prev ? { x: a.x - ux * inLen, y: a.y - uy * inLen } : null,
+      outHandle: next ? { x: a.x + ux * outLen, y: a.y + uy * outLen } : null,
+    };
+  }
+
+  private commitShapeLayerEdit(
+    layerId: string,
+    before: ShapeLayerData,
+    after: ShapeLayerData,
+    label: string
+  ): void {
+    this.hub.history.execute({
+      id: crypto.randomUUID(),
+      label,
+      execute: () => {
+        this.hub.doc.setLayerShape(layerId, after, false);
+      },
+      undo: () => {
+        this.hub.doc.setLayerShape(layerId, before, false);
+      },
+    });
+  }
+
+  private commitShapeItem(item: ShapeItem): void {
+    const doc = this.hub.doc;
+    const state = doc.getState();
+    const symSource = state.symmetry?.enabled
+      ? state.symmetry.sources.find((s) => s.id === state.symmetry.activeSourceId) ?? null
+      : null;
+    const itemsToAdd = mirrorShapeItemWithSymmetry(item, symSource);
+
+    const activeNode = doc.getActiveNode();
+    const canCombine =
+      this.targetMode !== "new" &&
+      activeNode &&
+      isShapeLayer(activeNode) &&
+      !doc.isNodeLocked(activeNode);
+
+    if (canCombine && activeNode.kind === "layer" && activeNode.shape) {
+      const layerId = activeNode.id;
+      const before = cloneShapeLayerData(activeNode.shape)!;
+      const after = cloneShapeLayerData(activeNode.shape)!;
+      for (const it of itemsToAdd) {
+        after.items.push(cloneShapeItem(it));
+      }
+      this.commitShapeLayerEdit(
+        layerId,
+        before,
+        after,
+        `Add ${item.name} (${item.boolOp})`
+      );
+      return;
+    }
+
+    const shapeData = createDefaultShapeLayerData(this.fill.color, this.stroke.color);
+    shapeData.antiAliased = this.antiAliased;
+    shapeData.fill = { ...this.fill };
+    shapeData.stroke = { ...this.stroke };
+    // Ensure open paths always show a visible stroke even if user had stroke turned off.
+    if (item.kind === "path" && !item.closed && !shapeData.stroke.enabled) {
+      shapeData.stroke.enabled = true;
+    }
+    for (const it of itemsToAdd) {
+      shapeData.items.push(cloneShapeItem({ ...it, boolOp: "union" }));
+    }
+
+    const parentId =
+      activeNode && activeNode.kind === "folder"
+        ? activeNode.id
+        : activeNode?.parentId ?? null;
+    const prevActiveId = activeNode?.id ?? null;
+    const layer = doc.createShapeLayerNode(shapeData, item.name, parentId);
+    const insertIndex = this.computeInsertIndex(parentId, prevActiveId);
+
+    this.hub.history.execute({
+      id: crypto.randomUUID(),
+      label: `New Shape: ${item.name}`,
+      execute: () => {
+        doc.insertNode(layer, parentId, insertIndex);
+        doc.setActiveNode(layer.id);
+      },
+      undo: () => {
+        doc.removeNode(layer.id);
+        if (prevActiveId) doc.setActiveNode(prevActiveId);
+      },
+    });
+  }
+
+  private computeInsertIndex(
+    parentId: string | null,
+    activeId: string | null
+  ): number | undefined {
+    const state = this.hub.doc.getState();
+    const list =
+      parentId === null
+        ? state.nodes
+        : (() => {
+            const parent = this.hub.doc.findNode(parentId);
+            return parent && parent.kind === "folder" ? parent.children : state.nodes;
+          })();
+    if (!activeId) return list.length;
+    const idx = list.findIndex((n) => n.id === activeId);
+    return idx === -1 ? list.length : idx + 1;
+  }
+
+  private getActiveEditableShapeLayer(): (LayerNode & { shape: ShapeLayerData }) | null {
+    const node = this.hub.doc.getActiveNode();
+    if (!node || !isShapeLayer(node) || this.hub.doc.isNodeLocked(node)) return null;
+    return node;
+  }
+
+  private previewStyleOnActiveShape(): void {
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer) return;
+    const next = cloneShapeLayerData(layer.shape)!;
+    next.antiAliased = this.antiAliased;
+    next.fill = { ...this.fill };
+    next.stroke = { ...this.stroke };
+    this.isSyncingUi = true;
+    this.hub.doc.setLayerShape(layer.id, next, false);
+    this.isSyncingUi = false;
+  }
+
+  private applyStyleToActiveShape(label: string): void {
+    const layer = this.getActiveEditableShapeLayer();
+    if (!layer) return;
+    const before = cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    after.antiAliased = this.antiAliased;
+    after.fill = { ...this.fill };
+    after.stroke = { ...this.stroke };
+    if (
+      before.antiAliased === after.antiAliased &&
+      before.fill.enabled === after.fill.enabled &&
+      before.fill.color === after.fill.color &&
+      before.fill.opacity === after.fill.opacity &&
+      before.stroke.enabled === after.stroke.enabled &&
+      before.stroke.color === after.stroke.color &&
+      before.stroke.width === after.stroke.width &&
+      before.stroke.opacity === after.stroke.opacity
+    ) {
+      return;
+    }
+    this.commitShapeLayerEdit(layer.id, before, after, label);
+  }
+
+  private pruneStaleSelection(): void {
+    if (!this.hub.doc.hasActiveDocument()) {
+      this.activeItemId = null;
+      this.selectedAnchorIndex = null;
+      this.hoveredAnchorIndex = null;
+      return;
+    }
+    const node = this.hub.doc.getActiveNode();
+    if (!node || !isShapeLayer(node)) {
+      this.activeItemId = null;
+      this.selectedAnchorIndex = null;
+      this.hoveredAnchorIndex = null;
+      return;
+    }
+    if (!this.activeItemId) return;
+    const item = node.shape.items.find((it) => it.id === this.activeItemId);
+    if (!item) {
+      this.activeItemId = null;
+      this.selectedAnchorIndex = null;
+      this.hoveredAnchorIndex = null;
+      return;
+    }
+    const anchorCount =
+      item.kind === "path"
+        ? item.anchors.length
+        : item.kind === "polygon"
+          ? item.sides
+          : item.kind === "triangle"
+            ? 3
+            : 4;
+    if (
+      this.selectedAnchorIndex !== null &&
+      this.selectedAnchorIndex >= anchorCount
+    ) {
+      this.selectedAnchorIndex = null;
+    }
+    if (
+      this.hoveredAnchorIndex !== null &&
+      this.hoveredAnchorIndex >= anchorCount
+    ) {
+      this.hoveredAnchorIndex = null;
+    }
+  }
+
+  private syncFromActiveLayer(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const node = this.hub.doc.getActiveNode();
+    if (!node || !isShapeLayer(node)) return;
+    this.antiAliased = node.shape.antiAliased;
+    this.fill = { ...node.shape.fill };
+    this.stroke = { ...node.shape.stroke };
+    this.syncUi();
+  }
+
+  private syncUi(): void {
+    for (const [kind, btn] of this.primitiveButtons) {
+      btn.classList.toggle("is-active", kind === this.primitive);
+    }
+    this.sidesGroup.style.display =
+      this.activeTool === "shapes" && this.primitive === "polygon" ? "flex" : "none";
+    this.sidesInput.value = String(this.sides);
+
+    const activeLayer = this.getActiveEditableShapeLayer();
+    const hasPrimitive = activeLayer
+      ? activeLayer.shape.items.some((it) => it.kind !== "path")
+      : false;
+    this.penCloseBtn.disabled =
+      !this.draftPath &&
+      !(
+        activeLayer &&
+        this.activeItemId &&
+        activeLayer.shape.items.some(
+          (it) => it.id === this.activeItemId && it.kind === "path" && !it.closed
+        )
+      );
+    this.penConvertBtn.disabled = !hasPrimitive;
+    this.penDeletePtBtn.disabled = this.selectedAnchorIndex === null;
+
+    for (const [mode, btn] of this.boolButtons) {
+      btn.classList.toggle("is-active", mode === this.targetMode);
+    }
+
+    this.fillEnableBtn.classList.toggle("is-active", this.fill.enabled);
+    this.fillColorBtn.style.backgroundColor = packedToHex(this.fill.color);
+    this.fillOpacityInput.value = String(this.fill.opacity);
+
+    this.strokeEnableBtn.classList.toggle("is-active", this.stroke.enabled);
+    this.strokeColorBtn.style.backgroundColor = packedToHex(this.stroke.color);
+    this.strokeWidthInput.value = String(this.stroke.width);
+    this.strokeOpacityInput.value = String(this.stroke.opacity);
+
+    this.aaToggle.setValue(this.antiAliased ? "aa" : "px");
+    this.snapSwitch.setChecked(this.pixelSnap);
+  }
+
+  private emitSettings(): void {
+    this.hub.events.emit("shapes:tool-settings", {
+      primitive: this.primitive,
+      sides: this.sides,
+      boolOp: this.targetMode === "new" ? "union" : this.targetMode,
+      antiAliased: this.antiAliased,
+      pixelSnap: this.pixelSnap,
+      fill: { ...this.fill },
+      stroke: { ...this.stroke },
+    });
+  }
+
+  private emitPreview(): void {
+    if (!this.hub.doc.hasActiveDocument()) {
+      this.hub.events.emit("shapes:preview", null);
+      return;
+    }
+    const node = this.hub.doc.getActiveNode();
+    const activeShape = node && isShapeLayer(node) ? node : null;
+    this.hub.events.emit("shapes:preview", {
+      layerId: activeShape?.id ?? null,
+      items: activeShape ? activeShape.shape.items : [],
+      activeItemId: this.activeItemId,
+      selectedAnchorIndex: this.selectedAnchorIndex,
+      hoveredAnchorIndex: this.hoveredAnchorIndex,
+      draftPath: this.draftPath,
+      draftCursor: this.draftCursor,
+      draftPrimitive: this.dragItem,
+    });
+  }
+}

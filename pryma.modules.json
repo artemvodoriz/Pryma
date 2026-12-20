@@ -12,6 +12,7 @@
     "mod-transform": true,
     "mod-color": true,
     "mod-history": true,
-    "mod-file": true
+    "mod-file": true,
+    "mod-debug": true
   }
 }

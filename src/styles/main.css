@@ -5207,3 +5207,344 @@ body.pryma-cursor-grabbing * {
   text-align: center;
   justify-content: center;
 }
+
+/* Shapes & Pen tool options */
+.pryma-shape-options {
+  gap: 8px;
+}
+
+.pryma-shape-icon-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pryma-shape-color-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: transparent;
+  cursor: var(--cursor-pointer);
+  flex-shrink: 0;
+}
+
+.pryma-shape-color-swatch:disabled {
+  opacity: 0.4;
+}
+
+.pryma-shape-num-sm {
+  width: 36px;
+}
+
+.pryma-shape-num-xs {
+  width: 30px;
+}
+
+/* Shapes Right-Dock Panel */
+.pryma-shapes-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+  box-sizing: border-box;
+  color: var(--text-primary);
+}
+
+.pryma-shapes-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 8px;
+  text-align: center;
+}
+
+.pryma-shapes-empty-text {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.pryma-shapes-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1;
+}
+
+.pryma-shapes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-shapes-layer-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-shapes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+.pryma-shapes-style-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pryma-shapes-style-toggle {
+  min-width: 44px;
+  justify-content: center;
+}
+
+.pryma-shapes-mini-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: var(--cursor-ew-resize);
+  user-select: none;
+}
+
+.pryma-shapes-items-header {
+  margin-top: 2px;
+}
+
+.pryma-shapes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.pryma-shapes-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.pryma-shapes-item.is-hidden {
+  opacity: 0.45;
+}
+
+.pryma-shapes-item-top,
+.pryma-shapes-item-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.pryma-shapes-item-title {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.pryma-shapes-item-actions,
+.pryma-shapes-bool-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pryma-shapes-mini-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-shapes-mini-btn:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.pryma-shapes-mini-btn:disabled {
+  opacity: 0.35;
+}
+
+.pryma-shapes-mini-btn.is-active {
+  background-color: var(--accent);
+  color: #fff;
+}
+
+.pryma-shapes-mini-btn.is-danger:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.pryma-shapes-inline-param {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.pryma-shapes-mini-conv {
+  height: 20px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.pryma-shapes-footer {
+  display: flex;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pryma-shapes-footer .pryma-btn-compact {
+  flex: 1;
+  justify-content: center;
+}
+
+.pryma-layer-shape-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  opacity: 0.9;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+/* Debug Event Logger Panel */
+.pryma-debug-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px;
+  gap: 6px;
+  box-sizing: border-box;
+  color: var(--text-primary);
+}
+
+.pryma-debug-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-debug-toolbar .pryma-btn-compact {
+  flex: 1;
+  justify-content: center;
+}
+
+.pryma-debug-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pryma-debug-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: var(--cursor-pointer);
+  user-select: none;
+}
+
+.pryma-debug-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.pryma-debug-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.pryma-debug-row {
+  padding: 4px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 2px solid rgba(148, 163, 184, 0.45);
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.02);
+  word-break: break-word;
+}
+
+.pryma-debug-row.is-shape {
+  border-left-color: #60a5fa;
+}
+
+.pryma-debug-row.is-history {
+  border-left-color: #fbbf24;
+}
+
+.pryma-debug-row.is-key {
+  border-left-color: #c084fc;
+}
+
+.pryma-debug-row.is-pointer {
+  border-left-color: #34d399;
+}
+
+.pryma-debug-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-debug-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.pryma-debug-event {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.pryma-debug-detail {
+  color: var(--text-muted);
+  margin-top: 2px;
+}

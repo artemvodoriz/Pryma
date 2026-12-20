@@ -111,6 +111,8 @@ const CURSOR_PATHS = {
   marquee: '<g transform="translate(0, 0) scale(0.75)"><path d="M12 6H8V2H6v4H2v2h4v4h2V8h4zm4 0h4v2h-4zm8 0v2h4v4h2V8a2 2 0 0 0-2-2ZM6 16h2v4H6zm2 12v-4H6v4a2 2 0 0 0 2 2h4v-2Zm20-12h2v4h-2zM16 28h4v2h-4zm12-4v4h-4v2h4a2 2 0 0 0 2-2v-4Z"/></g>',
   lasso: '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>',
   lassoPoly: '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>',
+  pen: '<path d="m3 21 12-1.5 3.07-7.291-6.279-6.28L4.5 9zm0 0 5.586-5.586M12 14a2 2 0 1 1-4 0 2 2 0 0 1 4 0m.104-7.757 5.657 5.656a2 2 0 0 0 2.829-2.828l-5.657-5.657a2 2 0 0 0-2.829 2.829"/>',
+  penHandle: '<path stroke-linecap="round" stroke-linejoin="round" d="M8.3184 20.5112L3.0341 3.9139C2.8602 3.3677 3.3816 2.8558 3.9268 3.0373L20.5197 8.5617C21.1361 8.7669 21.1671 9.6243 20.5672 9.8732L13.4774 12.8146C13.3157 12.8817 13.1848 13.0065 13.1107 13.1647L9.6254 20.596C9.3541 21.174 8.5121 21.1195 8.3184 20.5112Z"/>',
   zoom: '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>',
   grab: '<path d="M8 13v-7.5a1.5 1.5 0 0 1 3 0v6.5"/><path d="M11 5.5v-2a1.5 1.5 0 1 1 3 0v8.5"/><path d="M14 5.5a1.5 1.5 0 0 1 3 0v6.5"/><path d="M17 7.5a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7a69.74 69.74 0 0 1 -.196 -.3c-.312 -.479 -1.407 -2.388 -3.286 -5.728a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.47 1.47"/>',
   grabbing: '<path d="M8 11v-3a1.5 1.5 0 0 1 3 0v2"/><path d="M11 8v-1.5a1.5 1.5 0 0 1 3 0v3.5"/><path d="M14 8.5a1.5 1.5 0 0 1 3 0v3.5"/><path d="M17 10a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7l-2.6 -3.9a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.588 1.342"/>',
@@ -120,7 +122,7 @@ const CURSOR_PATHS = {
   nwseResize: '<path d="M7 7l10 10"/><path d="M11 7h-4v4"/><path d="M13 17h4v-4"/>',
   neswResize: '<path d="M17 7l-10 10"/><path d="M13 7h4v4"/><path d="M11 17h-4v-4"/>',
   crosshair: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.52 12.15h5.85m-18.74 0h5.86M12 8.62V2.78m0 18.44v-5.48"/>',
-  rotate: '<path d="M19 8l-4 4h3c0 3.31-2.69 6-6 6c-1.01 0-1.97-.25-2.8-.7l-1.46 1.46C8.97 19.54 10.43 20 12 20c4.42 0 8-3.58 8-8h3l-4-4zM6 12c0-3.31 2.69-6 6-6c1.01 0 1.97.25 2.8.7l1.46-1.46C15.03 4.46 13.57 4 12 4c-4.42 0-8 3.58-8 8H1l4 4l4-4H6z"><animateTransform attributeName="transform" attributeType="XML" dur="5s" from="360 12 12" repeatCount="indefinite" to="0 12 12" type="rotate"/></path>',
+  rotate: '<path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5"/>',
   layerPick: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.5 7V4.5a2 2 0 0 1 2-2H7m6 0h2.5a2 2 0 0 1 2 2V7m-15 6v2.5a2 2 0 0 0 2 2H7m4-6.5l10 3.75l-4.25 2l-2 4.25Z"/>',
   notAllowed: '<path d="M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="M6.5 6.5l11 11"/>',
   tlReorder: '<path d="M12 4v16"/><path d="M8 9l-3 3l3 3"/><path d="M16 9l3 3l-3 3"/>',
@@ -143,6 +145,11 @@ export const CURSOR_LASSO_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 
 export const CURSOR_LASSO_POLY = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair" });
 export const CURSOR_LASSO_POLY_ADD = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add" });
 export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract" });
+export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
+export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add" });
+export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract" });
+export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", fill: "#fff", strokeWidth: 1.5 });
+export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 4, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9 });
 export const CURSOR_ZOOM = buildSvgCursor(CURSOR_PATHS.zoom, { hotX: 10, hotY: 10, fallback: "zoom-in", compact: true });
 
 export const CURSOR_GRAB = buildSvgCursor(CURSOR_PATHS.grab, { hotX: 12, hotY: 3, fallback: "grab", compact: true, outlineWidth: 4.4, fill: "#000" });
@@ -154,7 +161,7 @@ export const CURSOR_NS_RESIZE = buildSvgCursor(CURSOR_PATHS.nsResize, { hotX: 12
 export const CURSOR_NWSE_RESIZE = buildSvgCursor(CURSOR_PATHS.nwseResize, { hotX: 12, hotY: 12, fallback: "nwse-resize" });
 export const CURSOR_NESW_RESIZE = buildSvgCursor(CURSOR_PATHS.neswResize, { hotX: 12, hotY: 12, fallback: "nesw-resize" });
 export const CURSOR_CROSSHAIR = buildSvgCursor(CURSOR_PATHS.crosshair, { hotX: 12, hotY: 12, fallback: "crosshair" });
-export const CURSOR_ROTATE = buildSvgCursor(CURSOR_PATHS.rotate, { hotX: 12, hotY: 12, fallback: "crosshair", strokeWidth: 1, outlineWidth: 4, fill: "#fff" });
+export const CURSOR_ROTATE = buildSvgCursor(CURSOR_PATHS.rotate, { hotX: 12, hotY: 12, fallback: "crosshair", strokeWidth: 2, outlineWidth: 4 });
 export const CURSOR_LAYER_PICK = buildSvgCursor(CURSOR_PATHS.layerPick, { hotX: 10, hotY: 10, fallback: "crosshair" });
 export const CURSOR_NOT_ALLOWED = buildSvgCursor(CURSOR_PATHS.notAllowed, { hotX: 12, hotY: 12, fallback: "not-allowed" });
 

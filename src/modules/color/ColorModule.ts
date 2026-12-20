@@ -23,7 +23,10 @@ import {
   type OklchColor,
   type RgbColor,
 } from "./colorMath";
-import { openColorPickerModal } from "./ColorPickerModal";
+import {
+  openColorPickerModal,
+  openCustomColorPickerModal,
+} from "./ColorPickerModal";
 
 type ColorTab = "rgb" | "hsl" | "oklch";
 
@@ -492,6 +495,9 @@ export class ColorModule implements PrymaModule {
       this.hub.events.on("color:changed", () => this.syncFromStore()),
       this.hub.events.on("color:used", ({ color }) => {
         this.recordHistoryColor(color);
+      }),
+      this.hub.events.on("color:pick-custom", (opts) => {
+        openCustomColorPickerModal(this.hub, opts, this.activeTab);
       })
     );
 

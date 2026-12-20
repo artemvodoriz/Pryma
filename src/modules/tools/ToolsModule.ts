@@ -3,6 +3,7 @@ import {
   blendPackedPixel,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
+  cloneShapeLayerData,
   compositeNodeTree,
   createDefaultEaseSide,
   createToggleSwitch,
@@ -14,13 +15,16 @@ import {
   getBrushMask,
   getSymmetrySectorIndex,
   isPointInSymmetrySector,
+  isShapeLayer,
   mapSymmetryPoints,
   packRgba,
+  rasterizeShapeLayerData,
   sampleRawLayerPixel,
   sampleReferenceColorAt,
   setIcon,
   shiftLayerNonDestructive,
   syncUnifiedToLayer,
+  translateShapeLayerData,
   unpackRgba,
   type AirbrushShape,
   type BrushShape,
@@ -35,6 +39,7 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type ShapeLayerData,
   type SymmetrySource,
   type TimelineData,
   type TimelineTransformKey,
@@ -44,6 +49,8 @@ import {
   type ViewportPointerPayload,
 } from "../../core";
 import { HotkeyController } from "./HotkeyController";
+import { ShapeToolsController } from "./ShapeToolsController";
+import { ShapesPanelController } from "./ShapesPanelController";
 import { getToolIconSvg } from "./toolIcons";
 import {
   bresenhamLine,
@@ -80,6 +87,8 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "move", badge: "V", title: "Move (V)" },
   { id: "marquee", badge: "M", title: "Rectangular Marquee (M)" },
   { id: "lasso", badge: "L", title: "Lasso (L)" },
+  { id: "shapes", badge: "U", title: "Shapes (U)" },
+  { id: "pen", badge: "P", title: "Pen (P)" },
   { id: "crop", badge: "C", title: "Crop (C)" },
   { id: "zoom", badge: "Z", title: "Zoom (Z)" },
 ];
@@ -95,6 +104,8 @@ export class ToolsModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private hotkeys!: HotkeyController;
+  private shapeTools!: ShapeToolsController;
+  private shapesPanel!: ShapesPanelController;
 
   private activeTool: ToolId = "pencil";
   private primaryTool: ToolId = "pencil";
@@ -236,6 +247,7 @@ export class ToolsModule implements PrymaModule {
     layer: LayerNode;
     before: Uint32Array;
     beforeOverscan?: LayerOverscan;
+    beforeShape?: ShapeLayerData;
   }> = [];
   private moveFolderTracks: Array<{
     trackId: string;
@@ -278,6 +290,7 @@ export class ToolsModule implements PrymaModule {
     });
 
     this.mountSelectionHud();
+    this.shapesPanel = new ShapesPanelController(this.hub);
     this.bindEvents();
     this.setTool("pencil", false);
     this.hub.events.emit("tool:brush-size", { size: this.brushSize });
@@ -288,6 +301,8 @@ export class ToolsModule implements PrymaModule {
   dispose(): void {
     this.stopAirbrushTimer();
     this.closeBrushContextMenu();
+    this.shapesPanel.dispose();
+    this.shapeTools.dispose();
     this.hotkeys.dispose();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -581,6 +596,8 @@ export class ToolsModule implements PrymaModule {
       this.moveStepGroup,
       this.eyedropperModeGroup
     );
+    this.shapeTools = new ShapeToolsController(this.hub);
+    this.optionsWrap.appendChild(this.shapeTools.root);
     this.hub.ui.toolOptions.prepend(this.optionsWrap);
   }
 
@@ -780,6 +797,10 @@ export class ToolsModule implements PrymaModule {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && this.brushContextMenu) {
         this.closeBrushContextMenu();
+        return;
+      }
+
+      if (this.shapeTools?.onKeyDown(e)) {
         return;
       }
 
@@ -1125,6 +1146,8 @@ export class ToolsModule implements PrymaModule {
     this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
     this.eyedropperModeGroup.style.display =
       optionsTool === "eyedropper" ? "flex" : "none";
+    const showShapeOptions = !temporary || toolId === this.primaryTool;
+    this.shapeTools.setActiveTool(toolId, showShapeOptions);
 
     if (showAnyBrush) {
       this.sizeInput.value = String(this.getBrushSizeForTool(optionsTool));
@@ -1280,6 +1303,11 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
+    if (this.activeTool === "shapes" || this.activeTool === "pen") {
+      this.shapeTools.onPointerDown(e);
+      return;
+    }
+
     if (this.activeTool === "move") {
       if (e.button !== 0) return;
       this.beginMove(e);
@@ -1327,6 +1355,11 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
+    if (this.activeTool === "shapes" || this.activeTool === "pen") {
+      this.shapeTools.onPointerMove(e);
+      return;
+    }
+
     if (this.isMoving) {
       this.continueMove(e);
       return;
@@ -1370,6 +1403,11 @@ export class ToolsModule implements PrymaModule {
       }
       return;
     }
+    if (this.activeTool === "shapes" || this.activeTool === "pen") {
+      this.shapeTools.onPointerUp(e);
+      return;
+    }
+
     if (this.isMoving) {
       this.finishMove();
       return;
@@ -1476,7 +1514,7 @@ export class ToolsModule implements PrymaModule {
       if (!node) continue;
       if (node.kind === "folder") {
         hasSelectedFolder = true;
-      } else {
+      } else if (!isShapeLayer(node)) {
         selectedLayers.push(node);
       }
     }
@@ -1501,6 +1539,7 @@ export class ToolsModule implements PrymaModule {
       if (
         active &&
         active.kind === "layer" &&
+        !isShapeLayer(active) &&
         this.hub.doc.isLayerDrawableAtFrame(active, overrides)
       ) {
         return [active];
@@ -1512,6 +1551,7 @@ export class ToolsModule implements PrymaModule {
     if (
       active &&
       active.kind === "layer" &&
+      !isShapeLayer(active) &&
       this.hub.doc.isLayerDrawableAtFrame(active, overrides)
     ) {
       return [active];
@@ -3138,6 +3178,7 @@ export class ToolsModule implements PrymaModule {
       beforeOverscan: layer.overscan
         ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
         : undefined,
+      beforeShape: layer.shape ? cloneShapeLayerData(layer.shape) : undefined,
     }));
     const bounds = this.computeLayersBounds(
       layers,
@@ -3263,6 +3304,13 @@ export class ToolsModule implements PrymaModule {
     }
 
     for (const item of this.moveLayers) {
+      if (item.beforeShape) {
+        const nextShape = cloneShapeLayerData(item.beforeShape)!;
+        translateShapeLayerData(nextShape, dx, dy);
+        item.layer.shape = nextShape;
+        item.layer.pixels = rasterizeShapeLayerData(nextShape, width, height);
+        continue;
+      }
       const shifted = shiftLayerNonDestructive(
         { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
         width,
@@ -3318,8 +3366,10 @@ export class ToolsModule implements PrymaModule {
           layer: item.layer,
           beforePixels: item.before,
           beforeOverscan: item.beforeOverscan,
+          beforeShape: item.beforeShape ? cloneShapeLayerData(item.beforeShape) : undefined,
           afterPixels: new Uint32Array(item.layer.pixels),
           afterOverscan: cloneLayerOverscan(item.layer.overscan),
+          afterShape: item.layer.shape ? cloneShapeLayerData(item.layer.shape) : undefined,
         }));
         const cmd: Command = {
           id: crypto.randomUUID(),
@@ -3328,6 +3378,10 @@ export class ToolsModule implements PrymaModule {
             for (const s of snaps) {
               s.layer.pixels = new Uint32Array(s.afterPixels);
               s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+              if (s.afterShape) {
+                s.layer.shape = cloneShapeLayerData(s.afterShape);
+                this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
+              }
             }
             this.hub.doc.markDirty();
           },
@@ -3335,6 +3389,10 @@ export class ToolsModule implements PrymaModule {
             for (const s of snaps) {
               s.layer.pixels = new Uint32Array(s.beforePixels);
               s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+              if (s.beforeShape) {
+                s.layer.shape = cloneShapeLayerData(s.beforeShape);
+                this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
+              }
             }
             this.hub.doc.markDirty();
           },

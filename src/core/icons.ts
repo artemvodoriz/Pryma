@@ -48,6 +48,50 @@ const ICON_DEFS = {
     tabler:
       '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255" /><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M5 17c0 1.42 .316 2.805 1 4" />',
   },
+  shapes: {
+    tabler:
+      '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M12 12h9v9h-9z" />',
+  },
+  pen: {
+    tabler:
+      '<path d="m3 21 12-1.5 3.07-7.291-6.279-6.28L4.5 9zm0 0 5.586-5.586M12 14a2 2 0 1 1-4 0 2 2 0 0 1 4 0m.104-7.757 5.657 5.656a2 2 0 0 0 2.829-2.828l-5.657-5.657a2 2 0 0 0-2.829 2.829" />',
+  },
+  shapeRect: {
+    tabler: '<path d="M4 5a1 1 0 0 1 1 -1h14a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1z" />',
+  },
+  shapeEllipse: {
+    tabler: '<path d="M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0 -16 0" />',
+  },
+  shapeTriangle: {
+    tabler: '<path d="M12 4l9 16h-18z" />',
+  },
+  shapePolygon: {
+    tabler: '<path d="M12 3l8 4.5v9l-8 4.5l-8 -4.5v-9z" />',
+  },
+  boolUnion: {
+    tabler:
+      '<path d="M4 5a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v4h4a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1h-9a1 1 0 0 1 -1 -1v-4h-4a1 1 0 0 1 -1 -1z" />',
+  },
+  boolSubtract: {
+    tabler:
+      '<path d="M4 4h10v6h-4v4h-6z" /><path d="M10 10h10v10h-10z" stroke-dasharray="2.5 2.5" />',
+  },
+  boolIntersect: {
+    tabler:
+      '<path d="M4 4h10v6h-4v4h-6z" stroke-dasharray="2.5 2.5" /><path d="M10 10h10v10h-10z" stroke-dasharray="2.5 2.5" /><path d="M10 10h4v4h-4z" fill="currentColor" stroke="none" />',
+  },
+  boolExclude: {
+    tabler:
+      '<path d="M4 4h10v6h-4v4h-6z" /><path d="M10 10h10v10h-10z" /><path d="M10 10h4v4h-4z" fill="none" stroke="none" />',
+  },
+  shapePanel: {
+    tabler:
+      '<path d="M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M15 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 15c0 -4 2 -8 8 -8" /><path d="M12 7h3" />',
+  },
+  rasterize: {
+    tabler:
+      '<path d="M4 4h4v4h-4z" /><path d="M10 4h4v4h-4z" /><path d="M16 4h4v4h-4z" /><path d="M4 10h4v4h-4z" /><path d="M10 10h4v4h-4z" /><path d="M4 16h4v4h-4z" />',
+  },
   crop: {
     tabler:
       '<path d="M8 5v10a1 1 0 0 0 1 1h10" /><path d="M5 8h10a1 1 0 0 1 1 1v10" />',

@@ -3,6 +3,8 @@ import {
   attachLabelScrub,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
+  cloneShapeItem,
+  cloneShapeLayerData,
   CURSOR_CROSSHAIR,
   CURSOR_EW_RESIZE,
   CURSOR_MOVE,
@@ -12,19 +14,25 @@ import {
   CURSOR_ROTATE,
   ensureUnifiedBounds,
   extractWindowFromUnified,
+  getShapeItemBounds,
   getSymmetrySectorIndex,
   getSymmetryTransforms,
   isInputFocused,
   isPointInSymmetrySector,
   packRgba,
+  rasterizeShapeLayerData,
   setIcon,
   syncUnifiedToLayer,
+  transformShapeItem,
   type Command,
   type GuideLine,
   type LayerOverscan,
   type PackedColor,
   type PrymaHub,
   type PrymaModule,
+  type ShapeItem,
+  type ShapeLayerData,
+  type ShapeVec2,
   type SymmetrySource,
   type ToolId,
   type TransformOverlayState,
@@ -68,6 +76,8 @@ interface TransformLayerTarget {
   layerId: string;
   beforePixels: Uint32Array;
   beforeOverscan: LayerOverscan | undefined;
+  /** Present when transforming a non-destructive vector shape layer directly */
+  beforeShape?: ShapeLayerData;
   baseUnified: UnifiedLayerBuffer;
   /** Branch 0 is always the primary sector; additional branches hold each mirrored sector's own pixels */
   branches: TransformBranch[];
@@ -79,6 +89,8 @@ interface ActiveTransform {
   primarySector: number;
   docW: number;
   docH: number;
+  origMinX: number;
+  origMinY: number;
   srcW: number;
   srcH: number;
   x: number;
@@ -640,8 +652,20 @@ export class TransformModule implements PrymaModule {
         maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
       }
     } else {
-      // Scan unified buffers so off-canvas overscan pixels are included in transform bounds
+      // Scan unified buffers so off-canvas overscan pixels and vector shapes are included in bounds
       for (const layer of layers) {
+        if (layer.shape && layer.shape.items.length > 0) {
+          for (const item of layer.shape.items) {
+            if (!item.visible) continue;
+            const b = getShapeItemBounds(item);
+            if (!b) continue;
+            if (b.minX < minX) minX = Math.floor(b.minX);
+            if (b.minY < minY) minY = Math.floor(b.minY);
+            if (b.maxX > maxX) maxX = Math.ceil(b.maxX) - 1;
+            if (b.maxY > maxY) maxY = Math.ceil(b.maxY) - 1;
+          }
+          continue;
+        }
         const u = unifiedByLayer.get(layer.id)!;
         for (let uy = 0; uy < u.height; uy++) {
           const rowOff = uy * u.width;
@@ -727,6 +751,10 @@ export class TransformModule implements PrymaModule {
         layerId: layer.id,
         beforePixels,
         beforeOverscan,
+        beforeShape:
+          !state.hasSelection && layer.shape
+            ? cloneShapeLayerData(layer.shape)
+            : undefined,
         baseUnified,
         branches,
       });
@@ -742,6 +770,8 @@ export class TransformModule implements PrymaModule {
       primarySector,
       docW,
       docH,
+      origMinX: minX,
+      origMinY: minY,
       srcW,
       srcH,
       x: minX,
@@ -774,13 +804,33 @@ export class TransformModule implements PrymaModule {
       layerId: string;
       beforePixels: Uint32Array;
       beforeOverscan: LayerOverscan | undefined;
+      beforeShape?: ShapeLayerData;
       afterPixels: Uint32Array;
       afterOverscan: LayerOverscan | undefined;
+      afterShape?: ShapeLayerData;
     }> = [];
 
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
+      if (target.beforeShape && node.shape) {
+        const afterShape = cloneShapeLayerData(node.shape)!;
+        const afterPixels = rasterizeShapeLayerData(afterShape, tr.docW, tr.docH);
+        node.shape = afterShape;
+        node.pixels = afterPixels;
+        node.overscan = undefined;
+        this.hub.events.emit("shapes:changed", { layerId: target.layerId });
+        snaps.push({
+          layerId: target.layerId,
+          beforePixels: target.beforePixels,
+          beforeOverscan: target.beforeOverscan,
+          beforeShape: cloneShapeLayerData(target.beforeShape),
+          afterPixels: new Uint32Array(afterPixels),
+          afterOverscan: undefined,
+          afterShape: cloneShapeLayerData(afterShape),
+        });
+        continue;
+      }
       // Trim overscan tightly around non-zero off-canvas pixels on commit
       const unified = buildUnifiedLayerBuffer(
         node.pixels,
@@ -802,6 +852,7 @@ export class TransformModule implements PrymaModule {
 
     if (snaps.length > 0) {
       const doc = this.hub.doc;
+      const events = this.hub.events;
       const cmd: Command = {
         id: crypto.randomUUID(),
         label: snaps.length > 1 ? "Free Transform Group" : "Free Transform",
@@ -811,6 +862,10 @@ export class TransformModule implements PrymaModule {
             if (!node || node.kind !== "layer") continue;
             node.pixels = new Uint32Array(s.afterPixels);
             node.overscan = cloneLayerOverscan(s.afterOverscan);
+            if (s.afterShape) {
+              node.shape = cloneShapeLayerData(s.afterShape);
+              events.emit("shapes:changed", { layerId: s.layerId });
+            }
           }
           doc.markDirty();
         },
@@ -820,6 +875,10 @@ export class TransformModule implements PrymaModule {
             if (!node || node.kind !== "layer") continue;
             node.pixels = new Uint32Array(s.beforePixels);
             node.overscan = cloneLayerOverscan(s.beforeOverscan);
+            if (s.beforeShape) {
+              node.shape = cloneShapeLayerData(s.beforeShape);
+              events.emit("shapes:changed", { layerId: s.layerId });
+            }
           }
           doc.markDirty();
         },
@@ -839,6 +898,10 @@ export class TransformModule implements PrymaModule {
       if (node && node.kind === "layer") {
         node.pixels = new Uint32Array(target.beforePixels);
         node.overscan = cloneLayerOverscan(target.beforeOverscan);
+        if (target.beforeShape) {
+          node.shape = cloneShapeLayerData(target.beforeShape);
+          this.hub.events.emit("shapes:changed", { layerId: target.layerId });
+        }
       }
     }
     this.hub.events.emit("document:dirty", {});
@@ -1275,6 +1338,66 @@ export class TransformModule implements PrymaModule {
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
+
+      // Lossless vector transform for non-destructive shape layers.
+      if (target.beforeShape) {
+        const safeSrcW = Math.max(1e-6, tr.srcW);
+        const safeSrcH = Math.max(1e-6, tr.srcH);
+        const mapPoint = (p: ShapeVec2): ShapeVec2 => {
+          const u = (p.x - tr.origMinX) / safeSrcW;
+          const v = (p.y - tr.origMinY) / safeSrcH;
+          const lx = (tr.flipX ? 1 - u : u) * tr.width;
+          const ly = (tr.flipY ? 1 - v : v) * tr.height;
+          return this.localToWorld(tr, lx, ly);
+        };
+        const isPureScaleTranslate =
+          Math.abs(tr.angleDeg % 360) < 1e-4 &&
+          Math.abs(tr.skewXDeg) < 1e-4 &&
+          Math.abs(tr.skewYDeg) < 1e-4;
+
+        const nextShape = cloneShapeLayerData(target.beforeShape)!;
+        nextShape.items = nextShape.items.map((item): ShapeItem => {
+          const canKeepPrimitive =
+            isPureScaleTranslate &&
+            item.kind !== "path" &&
+            !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4) &&
+            (item.kind === "rect" ||
+              item.kind === "ellipse" ||
+              (!tr.flipX && !tr.flipY));
+          if (canKeepPrimitive) {
+            if (item.kind === "rect") {
+              const p0 = mapPoint({ x: item.x, y: item.y });
+              const p1 = mapPoint({ x: item.x + item.w, y: item.y + item.h });
+              return {
+                ...cloneShapeItem(item),
+                kind: "rect",
+                x: Math.min(p0.x, p1.x),
+                y: Math.min(p0.y, p1.y),
+                w: Math.abs(p1.x - p0.x),
+                h: Math.abs(p1.y - p0.y),
+              };
+            }
+            const pc = mapPoint({ x: item.cx, y: item.cy });
+            const pxEdge = mapPoint({ x: item.cx + item.rx, y: item.cy });
+            const pyEdge = mapPoint({ x: item.cx, y: item.cy + item.ry });
+            const nextRx = Math.abs(pxEdge.x - pc.x);
+            const nextRy = Math.abs(pyEdge.y - pc.y);
+            if (item.kind === "ellipse") {
+              return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
+            }
+            if (item.kind === "triangle") {
+              return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
+            }
+            return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
+          }
+          return transformShapeItem(item, mapPoint);
+        });
+
+        node.shape = nextShape;
+        node.pixels = rasterizeShapeLayerData(nextShape, tr.docW, tr.docH);
+        node.overscan = undefined;
+        continue;
+      }
 
       // Always write into a unified buffer so off-canvas pixels are preserved in overscan
       const dst: UnifiedLayerBuffer = {

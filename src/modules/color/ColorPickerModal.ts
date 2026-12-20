@@ -80,15 +80,35 @@ function parseColorText(raw: string): RgbColor | null {
   return null;
 }
 
+export interface CustomColorPickerOptions {
+  initialColor: PackedColor;
+  title?: string;
+  onPreview?: (color: PackedColor) => void;
+  onCommit: (color: PackedColor) => void;
+  onCancel?: () => void;
+}
+
 /**
- * Opens the expanded floating color picker modal for Primary or Secondary color,
+ * Opens Pryma's floating color picker modal for any custom target (e.g. shape Fill/Stroke).
+ */
+export function openCustomColorPickerModal(
+  hub: PrymaHub,
+  options: CustomColorPickerOptions,
+  initialTab: ColorTab = "oklch"
+): void {
+  openColorPickerModal(hub, "primary", initialTab, options);
+}
+
+/**
+ * Opens the expanded floating color picker modal for Primary, Secondary, or a custom target,
  * with a large 2D picker, OKLCH/HSL/RGB sliders, Current vs New comparison,
  * local Cmd/Ctrl+Z history while open, and a single global history Command on OK.
  */
 export function openColorPickerModal(
   hub: PrymaHub,
   target: "primary" | "secondary",
-  initialTab: ColorTab = "oklch"
+  initialTab: ColorTab = "oklch",
+  custom?: CustomColorPickerOptions
 ): void {
   if (!hub.doc.hasActiveDocument()) return;
   if (activeColorModal) {
@@ -98,8 +118,11 @@ export function openColorPickerModal(
 
   const openedTabId = hub.doc.getActiveTabId();
   const state = hub.doc.getState();
-  const initialColor: PackedColor =
-    target === "primary" ? state.primaryColor : state.secondaryColor;
+  const initialColor: PackedColor = custom
+    ? custom.initialColor
+    : target === "primary"
+      ? state.primaryColor
+      : state.secondaryColor;
   const [ir, ig, ib] = unpackRgba(initialColor);
 
   let workingColor: PackedColor = (initialColor | 0xff000000) >>> 0;
@@ -123,7 +146,8 @@ export function openColorPickerModal(
   const titleEl = document.createElement("div");
   titleEl.className = "pryma-modal-title";
   titleEl.textContent =
-    target === "primary" ? "Primary Color" : "Secondary Color";
+    custom?.title ??
+    (target === "primary" ? "Primary Color" : "Secondary Color");
 
   // Top comparison (New vs Current) + HEX + Mode Tabs
   const topRow = document.createElement("div");
@@ -311,6 +335,7 @@ export function openColorPickerModal(
     if (source !== "oklch") oklch = rgbToOklch(rgb.r, rgb.g, rgb.b, oklch.h);
     workingColor = packRgba(rgb.r, rgb.g, rgb.b, 255);
     syncAllUI();
+    custom?.onPreview?.(workingColor);
     if (pushHistory) pushLocalSnapshot();
   };
 
@@ -659,12 +684,21 @@ export function openColorPickerModal(
 
   const cancel = () => {
     cleanup();
+    custom?.onCancel?.();
   };
 
   const commit = () => {
     const before = (initialColor | 0xff000000) >>> 0;
     const after = workingColor;
     cleanup();
+    if (custom) {
+      if (before !== after) {
+        custom.onCommit(after);
+      } else {
+        custom.onCancel?.();
+      }
+      return;
+    }
     if (before === after) return;
 
     const cmd: Command = {

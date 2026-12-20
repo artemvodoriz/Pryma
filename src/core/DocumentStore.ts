@@ -9,6 +9,11 @@ import {
   type HistoryStateCache,
 } from "./historySerializer";
 import {
+  cloneShapeLayerData,
+  createDefaultShapeLayerData,
+} from "./shapeMath";
+import { rasterizeShapeLayerData } from "./shapeRasterizer";
+import {
   DEFAULT_GUIDE_COLOR,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
@@ -497,6 +502,81 @@ export class DocumentStore {
       parentId,
       pixels: new Uint32Array(this.state.width * this.state.height),
     };
+  }
+
+  /**
+   * Creates a new non-destructive vector shape layer and rasterizes its initial pixel cache.
+   */
+  createShapeLayerNode(
+    shape?: import("./types").ShapeLayerData,
+    name?: string,
+    parentId: string | null = null
+  ): LayerNode {
+    const label = name ?? `Shape ${this.layerCounter++}`;
+    const data = shape
+      ? cloneShapeLayerData(shape)!
+      : createDefaultShapeLayerData(
+          this.state.primaryColor,
+          this.state.secondaryColor
+        );
+    const pixels = rasterizeShapeLayerData(
+      data,
+      this.state.width,
+      this.state.height
+    );
+    return {
+      kind: "layer",
+      id: crypto.randomUUID(),
+      name: label,
+      visible: true,
+      opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
+      parentId,
+      pixels,
+      shape: data,
+    };
+  }
+
+  /**
+   * Replaces a layer's vector shape definition and updates its rasterized pixel cache.
+   */
+  setLayerShape(
+    layerId: string,
+    shape: import("./types").ShapeLayerData | undefined,
+    emitLayerUpdated = false
+  ): void {
+    const node = this.findNode(layerId);
+    if (!node || node.kind !== "layer") return;
+    if (shape) {
+      node.shape = cloneShapeLayerData(shape);
+      node.pixels = rasterizeShapeLayerData(
+        node.shape!,
+        this.state.width,
+        this.state.height
+      );
+    } else {
+      node.shape = undefined;
+    }
+    this.events.emit("shapes:changed", { layerId });
+    if (emitLayerUpdated) {
+      this.events.emit("layer:updated", { nodeId: layerId });
+    }
+    this.events.emit("document:dirty", {});
+  }
+
+  /**
+   * Re-rasterizes a shape layer's pixel buffer from its vector data (e.g. after resize/crop).
+   */
+  rerasterizeShapeLayer(layerId: string): void {
+    const node = this.findNode(layerId);
+    if (!node || node.kind !== "layer" || !node.shape) return;
+    node.pixels = rasterizeShapeLayerData(
+      node.shape,
+      this.state.width,
+      this.state.height
+    );
+    this.events.emit("document:dirty", {});
   }
 
   createFolderNode(name?: string, parentId: string | null = null): FolderNode {

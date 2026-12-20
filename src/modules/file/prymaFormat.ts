@@ -10,6 +10,8 @@ import {
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
+  normalizeShapeLayerData,
+  rasterizeShapeLayerData,
   uint32ArraysEqual,
   type CompressedPixelBlob,
 } from "../../core";
@@ -25,6 +27,7 @@ import type {
   ReferenceItem,
   RulerSettings,
   SerializedHistoryData,
+  ShapeLayerData,
   SymmetryPreset,
   SymmetrySource,
   SymmetryState,
@@ -46,6 +49,7 @@ interface SerializedLayer {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  shape?: ShapeLayerData;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -74,6 +78,7 @@ interface SerializedFolder {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  shape?: ShapeLayerData;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -597,7 +602,9 @@ export async function deserializePrymaDocument(
     name: parsed.name || "Untitled",
     width: parsed.width,
     height: parsed.height,
-    nodes: parsed.nodes.map((n) => deserializeNode(n, expectedLen)),
+    nodes: parsed.nodes.map((n) =>
+      deserializeNode(n, expectedLen, undefined, parsed.width, parsed.height)
+    ),
     activeNodeId: parsed.activeNodeId ?? null,
     selectionMask: new Uint8Array(expectedLen),
     hasSelection: false,
@@ -677,7 +684,9 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     name: parsed.name || "Untitled",
     width: parsed.width,
     height: parsed.height,
-    nodes: parsed.nodes.map((n) => deserializeNode(n, expectedLen, decodedBlobs)),
+    nodes: parsed.nodes.map((n) =>
+      deserializeNode(n, expectedLen, decodedBlobs, parsed.width, parsed.height)
+    ),
     activeNodeId: parsed.activeNodeId ?? null,
     selectionMask: new Uint8Array(expectedLen),
     hasSelection: false,
@@ -915,11 +924,14 @@ function serializeNodeV2(
       maskMode: node.maskMode,
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(node.shape ? { shape: node.shape } : {}),
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
       timelineRole: node.timelineRole,
       parentId: node.parentId,
-      pixelsBlobId: pool.register(node.pixels, docWidth, docHeight),
+      ...(node.shape
+        ? {}
+        : { pixelsBlobId: pool.register(node.pixels, docWidth, docHeight) }),
       ...(node.overscan
         ? {
             overscan: {
@@ -960,7 +972,9 @@ function serializeNodeV2(
 function deserializeNode(
   node: SerializedNode,
   expectedPixelLen: number,
-  blobs?: Uint32Array[]
+  blobs?: Uint32Array[],
+  docWidth = 0,
+  docHeight = 0
 ): DocumentNode {
   const color = typeof node.color === "string" ? node.color : null;
   const isAnimated = Boolean(node.isAnimated);
@@ -971,8 +985,14 @@ function deserializeNode(
       ? node.timelineRole
       : undefined;
   if (node.kind === "layer") {
+    const normalizedShape = node.shape
+      ? normalizeShapeLayerData(node.shape)
+      : undefined;
+
     let pixels: Uint32Array;
-    if (typeof node.pixelsBlobId === "number" && blobs && blobs[node.pixelsBlobId]) {
+    if (normalizedShape && docWidth > 0 && docHeight > 0) {
+      pixels = rasterizeShapeLayerData(normalizedShape, docWidth, docHeight);
+    } else if (typeof node.pixelsBlobId === "number" && blobs && blobs[node.pixelsBlobId]) {
       const src = blobs[node.pixelsBlobId];
       if (src.length === expectedPixelLen) {
         pixels = new Uint32Array(src);
@@ -1032,6 +1052,7 @@ function deserializeNode(
       maskMode: node.maskMode ?? "normal",
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(normalizedShape ? { shape: normalizedShape } : {}),
       color,
       isAnimated,
       timelineRole,
@@ -1058,7 +1079,9 @@ function deserializeNode(
     isAnimated,
     parentId: node.parentId,
     expanded: node.expanded,
-    children: node.children.map((c) => deserializeNode(c, expectedPixelLen, blobs)),
+    children: node.children.map((c) =>
+      deserializeNode(c, expectedPixelLen, blobs, docWidth, docHeight)
+    ),
   };
   return folder;
 }

@@ -1,6 +1,7 @@
 import type { CoreEventMap } from "./types";
 
 type EventListener<T> = (payload: T) => void;
+type AnyEventListener = (event: keyof CoreEventMap, payload: unknown) => void;
 
 /**
  * Typed publish/subscribe event bus connecting core and modules.
@@ -10,6 +11,17 @@ export class EventBus {
     keyof CoreEventMap,
     Set<EventListener<unknown>>
   >();
+  private readonly anyListeners = new Set<AnyEventListener>();
+
+  /**
+   * Subscribes to all emitted events (intended for diagnostics/debugging).
+   */
+  onAny(listener: AnyEventListener): () => void {
+    this.anyListeners.add(listener);
+    return () => {
+      this.anyListeners.delete(listener);
+    };
+  }
 
   /**
    * Subscribes to an event and returns an unsubscribe callback.
@@ -60,6 +72,11 @@ export class EventBus {
    * Emits an event synchronously to all registered listeners.
    */
   emit<K extends keyof CoreEventMap>(event: K, payload: CoreEventMap[K]): void {
+    if (this.anyListeners.size > 0) {
+      for (const listener of [...this.anyListeners]) {
+        listener(event, payload);
+      }
+    }
     const set = this.listeners.get(event);
     if (!set || set.size === 0) return;
     for (const listener of [...set]) {
@@ -72,5 +89,6 @@ export class EventBus {
    */
   clear(): void {
     this.listeners.clear();
+    this.anyListeners.clear();
   }
 }
