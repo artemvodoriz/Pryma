@@ -26,6 +26,7 @@ import {
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
   CURSOR_PEN,
+  CURSOR_PEN_ADD,
   CURSOR_PEN_HANDLE,
   CURSOR_PENCIL,
   CURSOR_ZOOM,
@@ -1400,8 +1401,18 @@ export class ViewportModule implements PrymaModule {
       nextCursor = contiguous
         ? TOOL_CURSORS.bucket!
         : BUCKET_ROLLER_CURSOR;
-    } else if (this.activeTool === "pen" && (this.penDragCursorLock || this.penHoverCursor)) {
-      nextCursor = this.penDragCursorLock ?? this.penHoverCursor!;
+    } else if (this.activeTool === "pen") {
+      if (this.penDragCursorLock) {
+        nextCursor = this.penDragCursorLock;
+      } else if (this.isCmdDown) {
+        nextCursor = CURSOR_MARQUEE;
+      } else if (this.isShiftDown) {
+        nextCursor = CURSOR_PEN_ADD;
+      } else if (this.penHoverCursor) {
+        nextCursor = this.penHoverCursor;
+      } else {
+        nextCursor = TOOL_CURSORS.pen!;
+      }
     } else {
       nextCursor = TOOL_CURSORS[this.activeTool] ?? CURSOR_CROSSHAIR;
     }
@@ -2484,7 +2495,8 @@ export class ViewportModule implements PrymaModule {
     const drawPathControls = (
       item: ShapeItem,
       isDraft: boolean,
-      isActiveItem: boolean
+      isActiveItem: boolean,
+      isHoveredItem: boolean
     ) => {
       // Derive display nodes for primitives (rect/ellipse/triangle/polygon) via the same conversion used by Pen editing.
       const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
@@ -2494,8 +2506,10 @@ export class ViewportModule implements PrymaModule {
         const ax = toScreenX(a.x);
         const ay = toScreenY(a.y);
         const isSmooth = Boolean(a.inHandle || a.outHandle);
-        const isSelected = isActiveItem && preview.selectedAnchorIndex === i;
-        const isHovered = (isDraft || isActiveItem) && preview.hoveredAnchorIndex === i;
+        const isSelected =
+          preview.selectedAnchors.some((s) => s.itemId === item.id && s.index === i) ||
+          (isActiveItem && preview.selectedAnchorIndex === i);
+        const isHovered = (isDraft || isHoveredItem) && preview.hoveredAnchorIndex === i;
 
         // Draw Bezier handles and lines
         for (const h of [a.inHandle, a.outHandle]) {
@@ -2556,7 +2570,7 @@ export class ViewportModule implements PrymaModule {
       const isAct = item.id === preview.activeItemId;
       strokeItemOutline(item, isAct);
       if (this.activeTool === "pen") {
-        drawPathControls(item, false, isAct || preview.activeItemId === null);
+        drawPathControls(item, false, isAct, item.id === preview.hoveredItemId);
       }
     }
     if (preview.draftPrimitive) {
@@ -2583,7 +2597,21 @@ export class ViewportModule implements PrymaModule {
         ctx.stroke();
         ctx.restore();
       }
-      drawPathControls(preview.draftPath, true, false);
+      drawPathControls(preview.draftPath, true, false, false);
+    }
+    if (preview.selectBox) {
+      const bx0 = toScreenX(Math.min(preview.selectBox.x0, preview.selectBox.x1));
+      const by0 = toScreenY(Math.min(preview.selectBox.y0, preview.selectBox.y1));
+      const bx1 = toScreenX(Math.max(preview.selectBox.x0, preview.selectBox.x1));
+      const by1 = toScreenY(Math.max(preview.selectBox.y0, preview.selectBox.y1));
+      ctx.save();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
+      ctx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0);
+      ctx.restore();
     }
   }
 

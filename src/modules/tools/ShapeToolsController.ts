@@ -69,12 +69,20 @@ const PRIMITIVE_LABELS: Record<ShapePrimitiveKind, string> = {
   polygon: "Polygon",
 };
 
+type SelectedAnchorRef = { itemId: string; index: number };
+
 type PenDragState =
   | {
       kind: "draft-handle";
       anchorIndex: number;
       startPos: ShapeVec2;
       moved: boolean;
+    }
+  | {
+      kind: "box-select";
+      startPos: ShapeVec2;
+      additive: boolean;
+      baseSelection: SelectedAnchorRef[];
     }
   | {
       kind: "edit-anchor";
@@ -86,6 +94,7 @@ type PenDragState =
       beforeShape: ShapeLayerData;
       moved: boolean;
       altMode: boolean;
+      group?: Array<{ itemId: string; index: number; origAnchor: ShapeAnchor }>;
     }
   | {
       kind: "edit-handle";
@@ -137,6 +146,9 @@ export class ShapeToolsController {
   private draftCursor: ShapeVec2 | null = null;
   private activeItemId: string | null = null;
   private selectedAnchorIndex: number | null = null;
+  private selectedAnchors: SelectedAnchorRef[] = [];
+  private selectBox: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  private hoveredItemId: string | null = null;
   private hoveredAnchorIndex: number | null = null;
   private penDrag: PenDragState | null = null;
 
@@ -506,8 +518,8 @@ export class ShapeToolsController {
       }),
       this.hub.events.on("layer:selected", () => {
         if (this.activeTool === "shapes" || this.activeTool === "pen") {
-          this.activeItemId = null;
-          this.selectedAnchorIndex = null;
+          this.clearAnchorSelection();
+          this.hoveredItemId = null;
           this.hoveredAnchorIndex = null;
           this.syncFromActiveLayer();
           this.emitPreview();
@@ -525,11 +537,12 @@ export class ShapeToolsController {
         if (currentTabId === this.lastTabId) return;
         this.lastTabId = currentTabId;
         if (this.activeTool === "shapes" || this.activeTool === "pen") {
-          this.activeItemId = null;
-          this.selectedAnchorIndex = null;
+          this.clearAnchorSelection();
+          this.hoveredItemId = null;
           this.hoveredAnchorIndex = null;
           this.draftPath = null;
           this.draftCursor = null;
+          this.selectBox = null;
           this.penDrag = null;
           this.syncFromActiveLayer();
           this.emitPreview();
@@ -555,6 +568,7 @@ export class ShapeToolsController {
         this.draftPath = null;
         this.draftCursor = null;
       }
+      this.hoveredItemId = null;
       this.hoveredAnchorIndex = null;
     }
     this.activeTool = toolId;
@@ -610,8 +624,19 @@ export class ShapeToolsController {
 
     if (
       this.activeTool === "pen" &&
-      this.selectedAnchorIndex !== null &&
-      this.activeItemId !== null &&
+      this.selectedAnchors.length > 0 &&
+      e.key === "Escape"
+    ) {
+      e.preventDefault();
+      this.clearAnchorSelection();
+      this.syncUi();
+      this.emitPreview();
+      return true;
+    }
+
+    if (
+      this.activeTool === "pen" &&
+      (this.selectedAnchors.length > 0 || (this.selectedAnchorIndex !== null && this.activeItemId !== null)) &&
       (e.key === "Backspace" || e.key === "Delete")
     ) {
       e.preventDefault();
@@ -668,6 +693,8 @@ export class ShapeToolsController {
     this.dragItemId = null;
     this.draftPath = null;
     this.draftCursor = null;
+    this.selectBox = null;
+    this.hoveredItemId = null;
     this.hoveredAnchorIndex = null;
     this.hub.events.emit("shapes:preview", null);
   }
@@ -759,55 +786,19 @@ export class ShapeToolsController {
       const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
       if (handleHit) {
         this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
-        const before = cloneShapeLayerData(activeLayer.shape)!;
-        const after = cloneShapeLayerData(activeLayer.shape)!;
-        const itemIdx = after.items.findIndex((it) => it.id === handleHit.itemId);
-        if (itemIdx !== -1) {
-          const item =
-            after.items[itemIdx].kind === "path"
-              ? (after.items[itemIdx] as ShapePathItem)
-              : primitiveToPathItem(after.items[itemIdx]);
-          after.items[itemIdx] = item;
-          const a = item.anchors[handleHit.anchorIndex];
-          if (a) {
-            if (handleHit.side === "out") a.outHandle = null;
-            else a.inHandle = null;
-            this.activeItemId = item.id;
-            this.selectedAnchorIndex = handleHit.anchorIndex;
-            this.commitShapeLayerEdit(activeLayer.id, before, after, "Remove Bezier Handle");
-          }
-        }
+        this.removeBezierHandleAt(
+          activeLayer,
+          handleHit.itemId,
+          handleHit.anchorIndex,
+          handleHit.side
+        );
         return true;
       }
 
       const anchorHit = this.hitTestAnchors(activeLayer.shape.items, raw, hitR);
       if (anchorHit) {
         this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
-        const before = cloneShapeLayerData(activeLayer.shape)!;
-        const after = cloneShapeLayerData(activeLayer.shape)!;
-        const itemIdx = after.items.findIndex((it) => it.id === anchorHit.itemId);
-        if (itemIdx !== -1) {
-          const item =
-            after.items[itemIdx].kind === "path"
-              ? (after.items[itemIdx] as ShapePathItem)
-              : primitiveToPathItem(after.items[itemIdx]);
-          after.items[itemIdx] = item;
-          const a = item.anchors[anchorHit.anchorIndex];
-          if (a) {
-            this.activeItemId = item.id;
-            this.selectedAnchorIndex = anchorHit.anchorIndex;
-            if (a.inHandle || a.outHandle) {
-              a.inHandle = null;
-              a.outHandle = null;
-              this.commitShapeLayerEdit(activeLayer.id, before, after, "Convert Anchor to Corner");
-            } else {
-              const { inHandle, outHandle } = this.computeSmoothHandles(item, anchorHit.anchorIndex);
-              a.inHandle = inHandle;
-              a.outHandle = outHandle;
-              this.commitShapeLayerEdit(activeLayer.id, before, after, "Convert Anchor to Smooth");
-            }
-          }
-        }
+        this.toggleAnchorSmoothAt(activeLayer, anchorHit.itemId, anchorHit.anchorIndex);
         return true;
       }
 
@@ -847,8 +838,26 @@ export class ShapeToolsController {
       return true;
     }
 
-    // 2. Hit-test existing active Shape Layer handles / anchors / segments / primitives.
+    // 1b. Cmd/Ctrl + Drag box-selects anchors across visible sub-shapes on the active shape layer.
     const activeLayer = this.getActiveEditableShapeLayer();
+    if (activeLayer && (e.metaKey || e.ctrlKey)) {
+      const baseSelection = e.shiftKey ? this.selectedAnchors.map((s) => ({ ...s })) : [];
+      if (!e.shiftKey) {
+        this.clearAnchorSelection();
+      }
+      this.selectBox = { x0: raw.x, y0: raw.y, x1: raw.x, y1: raw.y };
+      this.penDrag = {
+        kind: "box-select",
+        startPos: raw,
+        additive: e.shiftKey,
+        baseSelection,
+      };
+      this.syncUi();
+      this.emitPreview();
+      return true;
+    }
+
+    // 2. Hit-test existing active Shape Layer handles / anchors / segments / primitives.
     if (activeLayer) {
       // 2a. Bezier handles on editable paths and primitive ellipse nodes
       const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
@@ -880,11 +889,33 @@ export class ShapeToolsController {
       // 2b. Existing path or primitive anchors (primitives convert to Bezier on edit)
       const anchorHit = this.hitTestAnchors(activeLayer.shape.items, raw, hitR);
       if (anchorHit) {
+        if (e.shiftKey) {
+          this.toggleAnchorSelection(anchorHit.itemId, anchorHit.anchorIndex);
+          this.syncUi();
+          this.emitPreview();
+          return true;
+        }
         const before = cloneShapeLayerData(activeLayer.shape)!;
         const rawItem = activeLayer.shape.items.find((it) => it.id === anchorHit.itemId);
         if (rawItem) {
           const item = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
           const orig = item.anchors[anchorHit.anchorIndex];
+          const wasSelected = this.isAnchorSelected(anchorHit.itemId, anchorHit.anchorIndex);
+          let group: Array<{ itemId: string; index: number; origAnchor: ShapeAnchor }> | undefined;
+          if (!wasSelected || this.selectedAnchors.length <= 1 || e.altKey) {
+            this.selectedAnchors = [{ itemId: rawItem.id, index: anchorHit.anchorIndex }];
+          } else {
+            group = [];
+            for (const ref of this.selectedAnchors) {
+              const gRaw = activeLayer.shape.items.find((it) => it.id === ref.itemId);
+              if (!gRaw) continue;
+              const gPath = gRaw.kind === "path" ? gRaw : primitiveToPathItem(gRaw);
+              const gAnchor = gPath.anchors[ref.index];
+              if (gAnchor) {
+                group.push({ itemId: ref.itemId, index: ref.index, origAnchor: cloneShapeAnchor(gAnchor) });
+              }
+            }
+          }
           this.activeItemId = rawItem.id;
           this.selectedAnchorIndex = anchorHit.anchorIndex;
           this.penDrag = {
@@ -897,6 +928,7 @@ export class ShapeToolsController {
             beforeShape: before,
             moved: false,
             altMode: e.altKey,
+            group,
           };
           this.syncUi();
           this.emitPreview();
@@ -981,16 +1013,57 @@ export class ShapeToolsController {
     if (this.penDrag?.kind === "draft-handle" && this.draftPath) {
       const anchor = this.draftPath.anchors[this.penDrag.anchorIndex];
       if (!anchor) return true;
-      const dx = snapped.x - anchor.x;
-      const dy = snapped.y - anchor.y;
       if (Math.hypot(raw.x - this.penDrag.startPos.x, raw.y - this.penDrag.startPos.y) >= 2.0 / Math.max(0.25, this.zoom)) {
         this.penDrag.moved = true;
       }
       if (this.penDrag.moved) {
-        anchor.outHandle = { x: anchor.x + dx, y: anchor.y + dy };
-        anchor.inHandle = { x: anchor.x - dx, y: anchor.y - dy };
+        const handlePt = e.shiftKey ? this.snapHandleAngle45(anchor, snapped) : snapped;
+        const hx = handlePt.x - anchor.x;
+        const hy = handlePt.y - anchor.y;
+        anchor.outHandle = { x: anchor.x + hx, y: anchor.y + hy };
+        anchor.inHandle = { x: anchor.x - hx, y: anchor.y - hy };
       }
       this.draftCursor = snapped;
+      this.emitPreview();
+      return true;
+    }
+
+    if (this.penDrag?.kind === "box-select") {
+      const drag = this.penDrag;
+      this.selectBox = {
+        x0: drag.startPos.x,
+        y0: drag.startPos.y,
+        x1: raw.x,
+        y1: raw.y,
+      };
+      const minX = Math.min(drag.startPos.x, raw.x);
+      const maxX = Math.max(drag.startPos.x, raw.x);
+      const minY = Math.min(drag.startPos.y, raw.y);
+      const maxY = Math.max(drag.startPos.y, raw.y);
+
+      const nextSel: SelectedAnchorRef[] = drag.additive
+        ? drag.baseSelection.map((s) => ({ ...s }))
+        : [];
+      const activeLayer = this.getActiveEditableShapeLayer();
+      if (activeLayer) {
+        for (const item of activeLayer.shape.items) {
+          if (!item.visible) continue;
+          const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
+          for (let i = 0; i < pathItem.anchors.length; i++) {
+            const a = pathItem.anchors[i];
+            if (a.x >= minX && a.x <= maxX && a.y >= minY && a.y <= maxY) {
+              if (!nextSel.some((s) => s.itemId === item.id && s.index === i)) {
+                nextSel.push({ itemId: item.id, index: i });
+              }
+            }
+          }
+        }
+      }
+      this.selectedAnchors = nextSel;
+      const last = nextSel[nextSel.length - 1] ?? null;
+      this.activeItemId = last ? last.itemId : null;
+      this.selectedAnchorIndex = last ? last.index : null;
+      this.syncUi();
       this.emitPreview();
       return true;
     }
@@ -1007,6 +1080,40 @@ export class ShapeToolsController {
       const layer = this.getActiveEditableShapeLayer();
       if (!layer || layer.id !== drag.layerId) return true;
       const next = cloneShapeLayerData(layer.shape)!;
+
+      if (!drag.altMode && drag.group && drag.group.length > 1) {
+        const mx = this.pixelSnap
+          ? Math.round(drag.origAnchor.x + dx) - drag.origAnchor.x
+          : dx;
+        const my = this.pixelSnap
+          ? Math.round(drag.origAnchor.y + dy) - drag.origAnchor.y
+          : dy;
+        for (const entry of drag.group) {
+          const itemIdx = next.items.findIndex((it) => it.id === entry.itemId);
+          if (itemIdx === -1) continue;
+          const item =
+            next.items[itemIdx].kind === "path"
+              ? (next.items[itemIdx] as ShapePathItem)
+              : primitiveToPathItem(next.items[itemIdx]);
+          next.items[itemIdx] = item;
+          const a = item.anchors[entry.index];
+          if (!a) continue;
+          a.x = entry.origAnchor.x + mx;
+          a.y = entry.origAnchor.y + my;
+          a.inHandle = entry.origAnchor.inHandle
+            ? { x: entry.origAnchor.inHandle.x + mx, y: entry.origAnchor.inHandle.y + my }
+            : null;
+          a.outHandle = entry.origAnchor.outHandle
+            ? { x: entry.origAnchor.outHandle.x + mx, y: entry.origAnchor.outHandle.y + my }
+            : null;
+        }
+        this.isSyncingUi = true;
+        this.hub.doc.setLayerShape(layer.id, next, false);
+        this.isSyncingUi = false;
+        this.emitPreview();
+        return true;
+      }
+
       const itemIdx = next.items.findIndex((it) => it.id === drag.itemId);
       if (itemIdx === -1) return true;
       const item =
@@ -1019,8 +1126,9 @@ export class ShapeToolsController {
 
       if (drag.altMode) {
         // Alt+drag pulls out fresh symmetric Bezier handles from this anchor.
-        const hx = snapped.x - drag.origAnchor.x;
-        const hy = snapped.y - drag.origAnchor.y;
+        const handlePt = e.shiftKey ? this.snapHandleAngle45(anchor, snapped) : snapped;
+        const hx = handlePt.x - drag.origAnchor.x;
+        const hy = handlePt.y - drag.origAnchor.y;
         anchor.outHandle = { x: anchor.x + hx, y: anchor.y + hy };
         anchor.inHandle = { x: anchor.x - hx, y: anchor.y - hy };
       } else {
@@ -1067,7 +1175,7 @@ export class ShapeToolsController {
       const anchor = item.anchors[drag.anchorIndex];
       if (!anchor) return true;
 
-      const pt = snapped;
+      const pt = e.shiftKey ? this.snapHandleAngle45(anchor, snapped) : snapped;
       const syncOppositeHandle = (
         origDragged: ShapeVec2 | null,
         origOpp: ShapeVec2 | null
@@ -1143,8 +1251,10 @@ export class ShapeToolsController {
     const activeLayer = this.getActiveEditableShapeLayer();
     if (activeLayer) {
       const hit = this.hitTestAnchors(activeLayer.shape.items, raw, this.getHitRadiusDoc());
+      const nextItemId = hit ? hit.itemId : null;
       const nextHover = hit ? hit.anchorIndex : null;
-      if (nextHover !== this.hoveredAnchorIndex) {
+      if (nextItemId !== this.hoveredItemId || nextHover !== this.hoveredAnchorIndex) {
+        this.hoveredItemId = nextItemId;
         this.hoveredAnchorIndex = nextHover;
         this.emitPreview();
       }
@@ -1162,26 +1272,19 @@ export class ShapeToolsController {
       return true;
     }
 
+    if (drag.kind === "box-select") {
+      this.selectBox = null;
+      this.syncUi();
+      this.emitPreview();
+      return true;
+    }
+
     if (drag.kind === "edit-anchor") {
       const layer = this.getActiveEditableShapeLayer();
       if (!layer || layer.id !== drag.layerId) return true;
       if (drag.altMode && !drag.moved) {
-        // Alt+Click without drag converts smooth anchor -> sharp corner.
-        const after = cloneShapeLayerData(layer.shape)!;
-        const itemIdx = after.items.findIndex((it) => it.id === drag.itemId);
-        if (itemIdx !== -1) {
-          const item =
-            after.items[itemIdx].kind === "path"
-              ? (after.items[itemIdx] as ShapePathItem)
-              : primitiveToPathItem(after.items[itemIdx]);
-          after.items[itemIdx] = item;
-          const a = item.anchors[drag.anchorIndex];
-          if (a) {
-            a.inHandle = null;
-            a.outHandle = null;
-            this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Convert Anchor to Corner");
-          }
-        }
+        // Alt+Click without drag toggles smooth/corner, matching right-click on an anchor.
+        this.toggleAnchorSmoothAt(layer, drag.itemId, drag.anchorIndex, drag.beforeShape);
       } else if (drag.moved) {
         const after = cloneShapeLayerData(layer.shape)!;
         if (!shapeLayerDataEqual(drag.beforeShape, after)) {
@@ -1192,12 +1295,23 @@ export class ShapeToolsController {
       return true;
     }
 
-    if (drag.kind === "edit-handle" && drag.moved) {
+    if (drag.kind === "edit-handle") {
       const layer = this.getActiveEditableShapeLayer();
       if (layer && layer.id === drag.layerId) {
-        const after = cloneShapeLayerData(layer.shape)!;
-        if (!shapeLayerDataEqual(drag.beforeShape, after)) {
-          this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Edit Bezier Handle");
+        if (drag.breakSymmetry && !drag.moved) {
+          // Alt+Click without drag removes the clicked Bezier handle, matching right-click.
+          this.removeBezierHandleAt(
+            layer,
+            drag.itemId,
+            drag.anchorIndex,
+            drag.side,
+            drag.beforeShape
+          );
+        } else if (drag.moved) {
+          const after = cloneShapeLayerData(layer.shape)!;
+          if (!shapeLayerDataEqual(drag.beforeShape, after)) {
+            this.commitShapeLayerEdit(layer.id, drag.beforeShape, after, "Edit Bezier Handle");
+          }
         }
       }
       this.emitPreview();
@@ -1212,6 +1326,7 @@ export class ShapeToolsController {
     this.draftPath = null;
     this.draftCursor = null;
     this.penDrag = null;
+    this.hoveredItemId = null;
     this.hoveredAnchorIndex = null;
 
     if (!draft || draft.anchors.length < 2) {
@@ -1265,21 +1380,84 @@ export class ShapeToolsController {
 
   private deleteSelectedAnchor(): void {
     const layer = this.getActiveEditableShapeLayer();
-    if (!layer || !this.activeItemId || this.selectedAnchorIndex === null) return;
+    if (!layer) return;
+    const targets: SelectedAnchorRef[] =
+      this.selectedAnchors.length > 0
+        ? this.selectedAnchors
+        : this.activeItemId && this.selectedAnchorIndex !== null
+          ? [{ itemId: this.activeItemId, index: this.selectedAnchorIndex }]
+          : [];
+    if (targets.length === 0) return;
+
     const before = cloneShapeLayerData(layer.shape)!;
     const after = cloneShapeLayerData(layer.shape)!;
-    const itemIdx = after.items.findIndex((it) => it.id === this.activeItemId);
-    if (itemIdx === -1) return;
-    const item =
-      after.items[itemIdx].kind === "path"
-        ? (after.items[itemIdx] as ShapePathItem)
-        : primitiveToPathItem(after.items[itemIdx]);
-    after.items[itemIdx] = item;
-    if (item.anchors.length <= 2) return;
-    item.anchors.splice(this.selectedAnchorIndex, 1);
-    this.selectedAnchorIndex = null;
-    this.commitShapeLayerEdit(layer.id, before, after, "Delete Anchor Point");
+
+    const byItem = new Map<string, number[]>();
+    for (const ref of targets) {
+      let arr = byItem.get(ref.itemId);
+      if (!arr) {
+        arr = [];
+        byItem.set(ref.itemId, arr);
+      }
+      if (!arr.includes(ref.index)) arr.push(ref.index);
+    }
+
+    let deletedCount = 0;
+    for (let i = after.items.length - 1; i >= 0; i--) {
+      const id = after.items[i].id;
+      const indices = byItem.get(id);
+      if (!indices || indices.length === 0) continue;
+      const item =
+        after.items[i].kind === "path"
+          ? (after.items[i] as ShapePathItem)
+          : primitiveToPathItem(after.items[i]);
+      after.items[i] = item;
+      indices.sort((a, b) => b - a);
+      for (const idx of indices) {
+        if (idx >= 0 && idx < item.anchors.length) {
+          item.anchors.splice(idx, 1);
+          deletedCount++;
+        }
+      }
+      if (item.anchors.length < 2) {
+        after.items.splice(i, 1);
+      }
+    }
+
+    if (deletedCount === 0) return;
+    this.clearAnchorSelection();
+    this.commitShapeLayerEdit(
+      layer.id,
+      before,
+      after,
+      deletedCount > 1 ? `Delete ${deletedCount} Anchor Points` : "Delete Anchor Point"
+    );
+    this.syncUi();
     this.emitPreview();
+  }
+
+  private isAnchorSelected(itemId: string, index: number): boolean {
+    return this.selectedAnchors.some((s) => s.itemId === itemId && s.index === index);
+  }
+
+  private toggleAnchorSelection(itemId: string, index: number): void {
+    const existing = this.selectedAnchors.findIndex(
+      (s) => s.itemId === itemId && s.index === index
+    );
+    if (existing !== -1) {
+      this.selectedAnchors.splice(existing, 1);
+    } else {
+      this.selectedAnchors.push({ itemId, index });
+    }
+    const last = this.selectedAnchors[this.selectedAnchors.length - 1] ?? null;
+    this.activeItemId = last ? last.itemId : null;
+    this.selectedAnchorIndex = last ? last.index : null;
+  }
+
+  private clearAnchorSelection(): void {
+    this.selectedAnchors = [];
+    this.selectedAnchorIndex = null;
+    this.activeItemId = null;
   }
 
   // ── Hit-testing helpers ────────────────────────────────────────────────────
@@ -1462,6 +1640,75 @@ export class ShapeToolsController {
     if (item.kind === "rect") return item.w >= 1 && item.h >= 1;
     if (item.kind === "path") return item.anchors.length >= 2;
     return item.rx >= 0.5 && item.ry >= 0.5;
+  }
+
+  private removeBezierHandleAt(
+    layer: LayerNode & { shape: ShapeLayerData },
+    itemId: string,
+    anchorIndex: number,
+    side: "in" | "out",
+    beforeShape?: ShapeLayerData
+  ): void {
+    const before = beforeShape ?? cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    const itemIdx = after.items.findIndex((it) => it.id === itemId);
+    if (itemIdx === -1) return;
+    const item =
+      after.items[itemIdx].kind === "path"
+        ? (after.items[itemIdx] as ShapePathItem)
+        : primitiveToPathItem(after.items[itemIdx]);
+    after.items[itemIdx] = item;
+    const a = item.anchors[anchorIndex];
+    if (!a) return;
+    if (side === "out") a.outHandle = null;
+    else a.inHandle = null;
+    this.activeItemId = item.id;
+    this.selectedAnchorIndex = anchorIndex;
+    this.commitShapeLayerEdit(layer.id, before, after, "Remove Bezier Handle");
+  }
+
+  private toggleAnchorSmoothAt(
+    layer: LayerNode & { shape: ShapeLayerData },
+    itemId: string,
+    anchorIndex: number,
+    beforeShape?: ShapeLayerData
+  ): void {
+    const before = beforeShape ?? cloneShapeLayerData(layer.shape)!;
+    const after = cloneShapeLayerData(layer.shape)!;
+    const itemIdx = after.items.findIndex((it) => it.id === itemId);
+    if (itemIdx === -1) return;
+    const item =
+      after.items[itemIdx].kind === "path"
+        ? (after.items[itemIdx] as ShapePathItem)
+        : primitiveToPathItem(after.items[itemIdx]);
+    after.items[itemIdx] = item;
+    const a = item.anchors[anchorIndex];
+    if (!a) return;
+    this.activeItemId = item.id;
+    this.selectedAnchorIndex = anchorIndex;
+    if (a.inHandle || a.outHandle) {
+      a.inHandle = null;
+      a.outHandle = null;
+      this.commitShapeLayerEdit(layer.id, before, after, "Convert Anchor to Corner");
+    } else {
+      const { inHandle, outHandle } = this.computeSmoothHandles(item, anchorIndex);
+      a.inHandle = inHandle;
+      a.outHandle = outHandle;
+      this.commitShapeLayerEdit(layer.id, before, after, "Convert Anchor to Smooth");
+    }
+  }
+
+  private snapHandleAngle45(anchor: ShapeVec2, target: ShapeVec2): ShapeVec2 {
+    const dx = target.x - anchor.x;
+    const dy = target.y - anchor.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-4) return target;
+    const step = Math.PI / 4;
+    const snappedAngle = Math.round(Math.atan2(dy, dx) / step) * step;
+    return {
+      x: anchor.x + Math.cos(snappedAngle) * len,
+      y: anchor.y + Math.sin(snappedAngle) * len,
+    };
   }
 
   private computeSmoothHandles(
@@ -1657,34 +1904,40 @@ export class ShapeToolsController {
 
   private pruneStaleSelection(): void {
     if (!this.hub.doc.hasActiveDocument()) {
-      this.activeItemId = null;
-      this.selectedAnchorIndex = null;
+      this.clearAnchorSelection();
+      this.hoveredItemId = null;
       this.hoveredAnchorIndex = null;
       return;
     }
     const node = this.hub.doc.getActiveNode();
     if (!node || !isShapeLayer(node)) {
-      this.activeItemId = null;
-      this.selectedAnchorIndex = null;
+      this.clearAnchorSelection();
+      this.hoveredItemId = null;
       this.hoveredAnchorIndex = null;
       return;
     }
+    const getAnchorCount = (it: ShapeItem): number =>
+      it.kind === "path"
+        ? it.anchors.length
+        : it.kind === "polygon"
+          ? it.sides
+          : it.kind === "triangle"
+            ? 3
+            : 4;
+    this.selectedAnchors = this.selectedAnchors.filter((ref) => {
+      const it = node.shape.items.find((item) => item.id === ref.itemId);
+      return Boolean(it && ref.index >= 0 && ref.index < getAnchorCount(it));
+    });
     if (!this.activeItemId) return;
     const item = node.shape.items.find((it) => it.id === this.activeItemId);
     if (!item) {
       this.activeItemId = null;
       this.selectedAnchorIndex = null;
+      this.hoveredItemId = null;
       this.hoveredAnchorIndex = null;
       return;
     }
-    const anchorCount =
-      item.kind === "path"
-        ? item.anchors.length
-        : item.kind === "polygon"
-          ? item.sides
-          : item.kind === "triangle"
-            ? 3
-            : 4;
+    const anchorCount = getAnchorCount(item);
     if (
       this.selectedAnchorIndex !== null &&
       this.selectedAnchorIndex >= anchorCount
@@ -1731,7 +1984,8 @@ export class ShapeToolsController {
         )
       );
     this.penConvertBtn.disabled = !hasPrimitive;
-    this.penDeletePtBtn.disabled = this.selectedAnchorIndex === null;
+    this.penDeletePtBtn.disabled =
+      this.selectedAnchors.length === 0 && this.selectedAnchorIndex === null;
 
     for (const [mode, btn] of this.boolButtons) {
       btn.classList.toggle("is-active", mode === this.targetMode);
@@ -1774,7 +2028,10 @@ export class ShapeToolsController {
       items: activeShape ? activeShape.shape.items : [],
       activeItemId: this.activeItemId,
       selectedAnchorIndex: this.selectedAnchorIndex,
+      selectedAnchors: this.selectedAnchors,
+      hoveredItemId: this.hoveredItemId,
       hoveredAnchorIndex: this.hoveredAnchorIndex,
+      selectBox: this.selectBox,
       draftPath: this.draftPath,
       draftCursor: this.draftCursor,
       draftPrimitive: this.dragItem,
