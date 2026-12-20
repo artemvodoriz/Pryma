@@ -56,14 +56,14 @@ export class HistoryModule implements PrymaModule {
     this.undoBtn = document.createElement("button");
     this.undoBtn.type = "button";
     this.undoBtn.className = "pryma-icon-btn";
-    this.undoBtn.textContent = "↶";
+    setIcon(this.undoBtn, "undo", { size: 13, strokeWidth: 2 });
     this.undoBtn.title = "Undo (Ctrl/Cmd+Z)";
     this.undoBtn.addEventListener("click", () => this.hub.history.undo());
 
     this.redoBtn = document.createElement("button");
     this.redoBtn.type = "button";
     this.redoBtn.className = "pryma-icon-btn";
-    this.redoBtn.textContent = "↷";
+    setIcon(this.redoBtn, "redo", { size: 13, strokeWidth: 2 });
     this.redoBtn.title = "Redo (Ctrl/Cmd+Shift+Z)";
     this.redoBtn.addEventListener("click", () => this.hub.history.redo());
 

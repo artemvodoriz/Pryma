@@ -1,11 +1,19 @@
 import {
   blendPackedPixel,
+  isPointInSymmetrySector,
   packRgba,
   unpackRgba,
   type DocumentNode,
   type PackedColor,
   type Rect,
+  type SymmetrySource,
+  type UnifiedLayerBuffer,
 } from "../../core";
+
+export interface FloodFillSectorClip {
+  source: SymmetrySource;
+  sectorIndex: number;
+}
 
 export interface Point {
   x: number;
@@ -240,9 +248,18 @@ export function floodFill(
   selectionMask: Uint8Array,
   opacity = 100,
   alphaLocked = false,
-  contiguous = true
+  contiguous = true,
+  sectorClip?: FloodFillSectorClip
 ): Rect | null {
   if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
+    return null;
+  }
+
+  const inSector = (x: number, y: number): boolean =>
+    !sectorClip ||
+    isPointInSymmetrySector(x, y, sectorClip.sectorIndex, sectorClip.source);
+
+  if (!inSector(startX, startY)) {
     return null;
   }
 
@@ -279,7 +296,8 @@ export function floodFill(
         const idx = rowOff + x;
         if (
           pixels[idx] === targetColor &&
-          (!hasSelection || selectionMask[idx] !== 0)
+          (!hasSelection || selectionMask[idx] !== 0) &&
+          inSector(x, y)
         ) {
           pixels[idx] = outColor;
           if (x < minX) minX = x;
@@ -330,7 +348,8 @@ export function floodFill(
       if (
         !visited[nIdx] &&
         pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0)
+        (!hasSelection || selectionMask[nIdx] !== 0) &&
+        inSector(x - 1, y)
       ) {
         visited[nIdx] = 1;
         stack[sp++] = nIdx;
@@ -342,7 +361,8 @@ export function floodFill(
       if (
         !visited[nIdx] &&
         pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0)
+        (!hasSelection || selectionMask[nIdx] !== 0) &&
+        inSector(x + 1, y)
       ) {
         visited[nIdx] = 1;
         stack[sp++] = nIdx;
@@ -354,7 +374,8 @@ export function floodFill(
       if (
         !visited[nIdx] &&
         pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0)
+        (!hasSelection || selectionMask[nIdx] !== 0) &&
+        inSector(x, y - 1)
       ) {
         visited[nIdx] = 1;
         stack[sp++] = nIdx;
@@ -366,7 +387,8 @@ export function floodFill(
       if (
         !visited[nIdx] &&
         pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0)
+        (!hasSelection || selectionMask[nIdx] !== 0) &&
+        inSector(x, y + 1)
       ) {
         visited[nIdx] = 1;
         stack[sp++] = nIdx;
@@ -377,4 +399,151 @@ export function floodFill(
   return changed
     ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
     : null;
+}
+
+/**
+ * Flood fill over a unified `canvas + overscan` buffer for Draw Off-Canvas mode.
+ * Transparent fills abort without mutation if they would escape the outer boundary
+ * of `unified` (unbounded region), preventing infinite off-canvas fills.
+ */
+export function floodFillUnified(
+  unified: UnifiedLayerBuffer,
+  docW: number,
+  docH: number,
+  worldX: number,
+  worldY: number,
+  fillColor: PackedColor,
+  hasSelection: boolean,
+  selectionMask: Uint8Array,
+  opacity = 100,
+  alphaLocked = false,
+  contiguous = true,
+  sectorClip?: FloodFillSectorClip
+): boolean {
+  const uW = unified.width;
+  const uH = unified.height;
+  const ux0 = worldX - unified.minX;
+  const uy0 = worldY - unified.minY;
+
+  if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) {
+    return false;
+  }
+
+  const isAllowed = (ux: number, uy: number): boolean => {
+    const wx = unified.minX + ux;
+    const wy = unified.minY + uy;
+    if (
+      sectorClip &&
+      !isPointInSymmetrySector(wx, wy, sectorClip.sectorIndex, sectorClip.source)
+    ) {
+      return false;
+    }
+    if (!hasSelection) return true;
+    if (wx < 0 || wy < 0 || wx >= docW || wy >= docH) return false;
+    return selectionMask[wy * docW + wx] !== 0;
+  };
+
+  if (!isAllowed(ux0, uy0)) {
+    return false;
+  }
+
+  const startIdx = uy0 * uW + ux0;
+  const pixels = unified.pixels;
+  const targetColor = pixels[startIdx];
+  const targetAlpha = (targetColor >>> 24) & 0xff;
+  if (alphaLocked && targetAlpha === 0) {
+    return false;
+  }
+
+  // Unbounded transparent non-contiguous fill would span infinite empty space
+  if (!contiguous && !hasSelection && targetAlpha === 0) {
+    return false;
+  }
+
+  let outColor = fillColor;
+  if (opacity < 100) {
+    const [r, g, b, a] = unpackRgba(fillColor);
+    const scaled = packRgba(r, g, b, Math.round(a * (opacity / 100)));
+    outColor = blendPackedPixel(targetColor, scaled, "normal");
+  }
+  if (alphaLocked) {
+    outColor = ((outColor & 0x00ffffff) | (targetAlpha << 24)) >>> 0;
+  }
+  if (targetColor === outColor) return false;
+
+  if (!contiguous) {
+    let changed = false;
+    for (let uy = 0; uy < uH; uy++) {
+      const rowOff = uy * uW;
+      for (let ux = 0; ux < uW; ux++) {
+        const idx = rowOff + ux;
+        if (pixels[idx] === targetColor && isAllowed(ux, uy)) {
+          pixels[idx] = outColor;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  // Collect matched indices first so leaking fills abort with zero mutation
+  const total = uW * uH;
+  const visited = new Uint8Array(total);
+  const stack = new Int32Array(total);
+  const filled: number[] = [];
+  let sp = 0;
+  const checkLeak = !hasSelection && targetAlpha === 0;
+
+  stack[sp++] = startIdx;
+  visited[startIdx] = 1;
+
+  while (sp > 0) {
+    const idx = stack[--sp];
+    const ux = idx % uW;
+    const uy = (idx - ux) / uW;
+
+    if (
+      checkLeak &&
+      (ux === 0 || ux === uW - 1 || uy === 0 || uy === uH - 1)
+    ) {
+      return false;
+    }
+
+    filled.push(idx);
+
+    if (ux > 0) {
+      const nIdx = idx - 1;
+      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux - 1, uy)) {
+        visited[nIdx] = 1;
+        stack[sp++] = nIdx;
+      }
+    }
+    if (ux + 1 < uW) {
+      const nIdx = idx + 1;
+      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux + 1, uy)) {
+        visited[nIdx] = 1;
+        stack[sp++] = nIdx;
+      }
+    }
+    if (uy > 0) {
+      const nIdx = idx - uW;
+      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux, uy - 1)) {
+        visited[nIdx] = 1;
+        stack[sp++] = nIdx;
+      }
+    }
+    if (uy + 1 < uH) {
+      const nIdx = idx + uW;
+      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux, uy + 1)) {
+        visited[nIdx] = 1;
+        stack[sp++] = nIdx;
+      }
+    }
+  }
+
+  if (filled.length === 0) return false;
+  for (let i = 0; i < filled.length; i++) {
+    pixels[filled[i]] = outColor;
+  }
+  return true;
 }

@@ -97,6 +97,23 @@ export {
   type HistorySnapshot,
 } from "./CommandManager";
 export { DocumentStore } from "./DocumentStore";
+export {
+  clipInfiniteLineToRect,
+  computeGuideFlagLayout,
+  findGuideAtViewportPoint,
+  GUIDE_FLAG_FONT,
+  GUIDE_FLAG_GAP,
+  GUIDE_FLAG_HEIGHT,
+  GUIDE_FLAG_HIT_PAD,
+  GUIDE_FLAG_PAD_X,
+  GUIDE_FLAG_RULER_MARGIN,
+  GUIDE_HIT_THRESHOLD,
+  hitTestGuideFlag,
+  isAngledGuide,
+  type GuideFlagLayout,
+  type GuideHitResult,
+  type GuideViewportBounds,
+} from "./guides";
 export { EventBus } from "./EventBus";
 export {
   formatHotkeyCombo,
@@ -116,8 +133,26 @@ export {
 } from "./ModuleRegistry";
 export { SettingsModal, type SettingsTabId } from "./SettingsModal";
 export {
+  getSymmetryAxesFlags,
+  getSymmetryInverseTransformIndex,
+  getSymmetrySectorIndex,
+  getSymmetryTransforms,
+  isPointInSymmetrySector,
+  mapSymmetryPoints,
+  normalizeSymmetryCoord,
+  SYMMETRY_PRESETS,
+  VALID_SYMMETRY_PRESETS,
+  type IntPoint,
+  type SymmetryAxesFlags,
+  type SymmetryPresetDef,
+  type SymmetryPresetGroup,
+  type SymmetryTransformFn,
+} from "./symmetry";
+export {
   ACID_UI_COLORS,
   DEFAULT_GUIDE_COLOR,
+  getDiagonalGridStepUnit,
+  GRID_GUIDELINE_MAX_STEP,
   getAirbrushMask,
   getBrushMask,
   getGuideColors,
@@ -128,6 +163,9 @@ export {
   GUIDE_COLORS,
   GUIDE_GRAY,
   hexToPacked,
+  normalizeGridGuidelineDiag,
+  normalizeGridGuidelineMode,
+  normalizeGridGuidelineSteps,
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   packRgba,
@@ -154,8 +192,11 @@ export {
   type DocumentTabInfo,
   type EyedropperSampleMode,
   type FolderNode,
+  type GridGuidelineMode,
+  type GridGuidelineSteps,
   type GuideLine,
   type GuideLineStyle,
+  type RulerUnit,
   type Handedness,
   type HistoryEntry,
   type HsbEffect,
@@ -182,6 +223,10 @@ export {
   type SelectionPreview,
   type SerializedHistoryData,
   type SerializedHistoryStep,
+  type SymmetryClipMode,
+  type SymmetryPreset,
+  type SymmetrySource,
+  type SymmetryState,
   type TimelineCel,
   type TimelineData,
   type TimelineEaseSide,

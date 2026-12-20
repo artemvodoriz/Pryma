@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   attachLabelScrub,
   BLEND_MODE_LABELS,
+  buildUnifiedLayerBuffer,
+  cloneLayerOverscan,
   compositeNodeTree,
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
@@ -3295,14 +3297,20 @@ export class LayersModule implements PrymaModule {
 
       if (this.clipboard.kind === "pixels") {
         const layer = this.hub.doc.createLayerNode(this.clipboard.name, parentId);
-        this.copyPixelRect(
-          this.clipboard.pixels,
-          this.clipboard.width,
-          this.clipboard.height,
-          layer.pixels,
-          state.width,
-          state.height
+        const dstX = Math.floor((state.width - this.clipboard.width) / 2);
+        const dstY = Math.floor((state.height - this.clipboard.height) / 2);
+        const { pixels, overscan } = extractWindowFromUnified(
+          {
+            minX: dstX,
+            minY: dstY,
+            width: this.clipboard.width,
+            height: this.clipboard.height,
+            pixels: new Uint32Array(this.clipboard.pixels),
+          },
+          { x: 0, y: 0, w: state.width, h: state.height }
         );
+        layer.pixels.set(pixels);
+        layer.overscan = overscan;
         this.hub.history.execute(
           createAddNodeCommand(this.hub.doc, layer, parentId, insertIndex, prevActiveId)
         );
@@ -3541,9 +3549,23 @@ export class LayersModule implements PrymaModule {
         dstH !== undefined &&
         (srcW !== dstW || srcH !== dstH);
       let pixels: Uint32Array;
+      let overscan = cloneLayerOverscan(node.overscan);
       if (resized) {
-        pixels = new Uint32Array(dstW * dstH);
-        this.copyPixelRect(node.pixels, srcW, srcH, pixels, dstW, dstH);
+        // Preserve off-canvas pixels when pasting a layer into a differently sized document
+        const unified = buildUnifiedLayerBuffer(
+          node.pixels,
+          node.overscan,
+          srcW,
+          srcH
+        );
+        const extracted = extractWindowFromUnified(unified, {
+          x: 0,
+          y: 0,
+          w: dstW,
+          h: dstH,
+        });
+        pixels = extracted.pixels;
+        overscan = extracted.overscan;
       } else {
         pixels = new Uint32Array(node.pixels);
       }
@@ -3564,16 +3586,7 @@ export class LayersModule implements PrymaModule {
         timelineRole: node.timelineRole,
         parentId,
         pixels,
-        overscan:
-          !resized && node.overscan
-            ? {
-                offsetX: node.overscan.offsetX,
-                offsetY: node.overscan.offsetY,
-                width: node.overscan.width,
-                height: node.overscan.height,
-                pixels: new Uint32Array(node.overscan.pixels),
-              }
-            : undefined,
+        overscan,
       };
     }
 
@@ -3644,24 +3657,5 @@ export class LayersModule implements PrymaModule {
 
     if (updates.length === 0) return;
     this.hub.history.execute(createSetNodeColorCommand(this.hub.doc, updates));
-  }
-
-  private copyPixelRect(
-    src: Uint32Array,
-    srcW: number,
-    srcH: number,
-    dst: Uint32Array,
-    dstW: number,
-    dstH: number
-  ): void {
-    const copyW = Math.min(srcW, dstW);
-    const copyH = Math.min(srcH, dstH);
-    for (let y = 0; y < copyH; y++) {
-      const srcRow = y * srcW;
-      const dstRow = y * dstW;
-      for (let x = 0; x < copyW; x++) {
-        dst[dstRow + x] = src[srcRow + x];
-      }
-    }
   }
 }

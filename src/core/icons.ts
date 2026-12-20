@@ -208,6 +208,16 @@ const ICON_DEFS = {
   historyPanel: {
     tabler: '<path d="M12 8l0 4l2 2"/><path d="M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"/>',
   },
+  undo: {
+    tabler:
+      '<path d="M9 14l-4 -4l4 -4" /><path d="M5 10h11a4 4 0 1 1 0 8h-1" />',
+    tablerStroke: 2,
+  },
+  redo: {
+    tabler:
+      '<path d="M15 14l4 -4l-4 -4" /><path d="M19 10h-11a4 4 0 1 0 0 8h1" />',
+    tablerStroke: 2,
+  },
   refboardPanel: {
     tabler:
       '<path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />',
@@ -256,6 +266,10 @@ const ICON_DEFS = {
   paste: {
     tabler:
       '<path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2" /><path d="M9 3m0 2a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z" />',
+  },
+  symmetryPanel: {
+    tabler:
+      '<path d="M12 3v18" stroke-dasharray="2.5 2.5" /><path d="M9 6l-5 6l5 6z" /><path d="M15 6l5 6l-5 6z" />',
   },
 } satisfies Record<string, IconEntry>;
 

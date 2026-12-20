@@ -1,4 +1,9 @@
-import { resolveUiColor, type PrymaHub, type PrymaModule } from "../../core";
+import {
+  attachFloatingWindowDrag,
+  resolveUiColor,
+  type PrymaHub,
+  type PrymaModule,
+} from "../../core";
 import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
 import { countLayers, renderDocumentPreview } from "./preview";
 
@@ -26,6 +31,11 @@ export class GalleryModule implements PrymaModule {
   private hub!: PrymaHub;
   private container!: HTMLElement;
   private gridEl!: HTMLElement;
+  private errorBarEl!: HTMLElement;
+  private errorTextEl!: HTMLElement;
+  private errorSource: "save" | "load" | "delete" | null = null;
+  private confirmCleanup: (() => void) | null = null;
+  private lastConfirmPos: { left: number; top: number } | null = null;
   private items: GalleryItem[] = [];
   private previewTimerId: number | null = null;
   private readonly unsubscribers: Array<() => void> = [];
@@ -39,6 +49,7 @@ export class GalleryModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.closeConfirmModal();
     if (this.previewTimerId !== null) {
       clearTimeout(this.previewTimerId);
       this.previewTimerId = null;
@@ -92,10 +103,27 @@ export class GalleryModule implements PrymaModule {
     actions.append(newBtn, openBtn);
     header.append(titleWrap, actions);
 
+    this.errorBarEl = document.createElement("div");
+    this.errorBarEl.className = "pryma-gallery-error";
+    this.errorBarEl.style.display = "none";
+
+    this.errorTextEl = document.createElement("span");
+    this.errorTextEl.className = "pryma-gallery-error-text";
+
+    const dismissErrBtn = document.createElement("button");
+    dismissErrBtn.type = "button";
+    dismissErrBtn.className = "pryma-btn-compact";
+    dismissErrBtn.textContent = "Dismiss";
+    dismissErrBtn.addEventListener("click", () => {
+      this.clearError();
+    });
+
+    this.errorBarEl.append(this.errorTextEl, dismissErrBtn);
+
     this.gridEl = document.createElement("div");
     this.gridEl.className = "pryma-gallery-grid";
 
-    this.container.append(header, this.gridEl);
+    this.container.append(header, this.errorBarEl, this.gridEl);
     this.hub.ui.gallery.appendChild(this.container);
   }
 
@@ -136,6 +164,7 @@ export class GalleryModule implements PrymaModule {
         if (activeTabId === null) {
           this.render();
         } else {
+          this.closeConfirmModal();
           this.upsertActiveDocument();
         }
       })
@@ -193,7 +222,16 @@ export class GalleryModule implements PrymaModule {
     if (filePath) {
       void deleteDraft(state.id);
     } else {
-      void saveDraft(state.id, state);
+      void saveDraft(state.id, state).then((res) => {
+        if (!res.ok) {
+          this.showError(
+            `Could not save draft for "${state.name}": ${res.error}`,
+            "save"
+          );
+        } else {
+          this.clearError("save");
+        }
+      });
     }
     if (!this.hub.doc.hasActiveDocument()) {
       this.render();
@@ -232,6 +270,10 @@ export class GalleryModule implements PrymaModule {
       removeBtn.title = "Remove from Gallery";
       removeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (!item.filePath) {
+          this.openRemoveConfirmModal(item, isOpen);
+          return;
+        }
         this.items = this.items.filter((i) => i.id !== item.id);
         this.saveToStorage();
         void deleteDraft(item.id);
@@ -286,10 +328,23 @@ export class GalleryModule implements PrymaModule {
           });
           return;
         }
-        void loadDraft(item.id).then((draft) => {
-          if (draft) {
-            this.hub.doc.loadDocument(draft, null);
+        void loadDraft(item.id).then((res) => {
+          if (!res.ok) {
+            this.showError(
+              `Failed to open draft "${item.name}": ${res.error}`,
+              "load"
+            );
+            return;
           }
+          if (!res.value) {
+            this.showError(
+              `Draft data for "${item.name}" was not found in local storage.`,
+              "load"
+            );
+            return;
+          }
+          this.clearError("load");
+          this.hub.doc.loadDocument(res.value, null);
         });
       });
 
@@ -337,6 +392,125 @@ export class GalleryModule implements PrymaModule {
       this.hub.events.emit("file:new-request", {});
     });
     this.gridEl.appendChild(newCard);
+  }
+
+  private openRemoveConfirmModal(item: GalleryItem, isOpen: boolean): void {
+    this.closeConfirmModal();
+
+    const overlay = document.createElement("div");
+    overlay.className = "pryma-modal-overlay";
+
+    const modal = document.createElement("div");
+    modal.className = "pryma-modal pryma-confirm-modal";
+    modal.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "pryma-modal-title";
+    titleEl.textContent = "Remove Unsaved Canvas";
+
+    const msgEl = document.createElement("p");
+    msgEl.className = "pryma-confirm-text";
+    msgEl.textContent = isOpen
+      ? `"${item.name}" has not been saved to disk. Removing it deletes its stored draft from the Gallery. The open tab will remain in memory until closed or edited again.`
+      : `"${item.name}" has not been saved to disk. Removing it from the Gallery will permanently delete this canvas. This action cannot be undone.`;
+
+    const footerEl = document.createElement("div");
+    footerEl.className = "pryma-modal-footer";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "pryma-btn-compact";
+    cancelBtn.textContent = "Cancel";
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "pryma-btn-compact is-danger";
+    deleteBtn.textContent = "Delete Permanently";
+
+    let busy = false;
+    cancelBtn.addEventListener("click", () => {
+      if (busy) return;
+      this.closeConfirmModal();
+    });
+
+    deleteBtn.addEventListener("click", () => {
+      if (busy) return;
+      busy = true;
+      deleteBtn.disabled = true;
+      cancelBtn.disabled = true;
+
+      void deleteDraft(item.id).then((res) => {
+        if (!res.ok) {
+          this.showError(
+            `Failed to delete draft "${item.name}": ${res.error}`,
+            "delete"
+          );
+          this.closeConfirmModal();
+          return;
+        }
+        this.items = this.items.filter((i) => i.id !== item.id);
+        this.saveToStorage();
+        this.clearError("delete");
+        this.closeConfirmModal();
+        this.render();
+      });
+    });
+
+    footerEl.append(cancelBtn, deleteBtn);
+    modal.append(titleEl, msgEl, footerEl);
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+
+    const detachDrag = attachFloatingWindowDrag(
+      modal,
+      titleEl,
+      this.lastConfirmPos,
+      (pos) => {
+        this.lastConfirmPos = pos;
+      }
+    );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!busy) {
+          this.closeConfirmModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+
+    this.confirmCleanup = () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      detachDrag();
+      overlay.remove();
+    };
+
+    cancelBtn.focus();
+  }
+
+  private closeConfirmModal(): void {
+    if (!this.confirmCleanup) return;
+    const cleanup = this.confirmCleanup;
+    this.confirmCleanup = null;
+    cleanup();
+  }
+
+  private showError(
+    message: string,
+    source: "save" | "load" | "delete"
+  ): void {
+    this.errorSource = source;
+    this.errorTextEl.textContent = message;
+    this.errorBarEl.style.display = "flex";
+  }
+
+  private clearError(source?: "save" | "load" | "delete"): void {
+    if (source && this.errorSource !== source) return;
+    this.errorSource = null;
+    this.errorTextEl.textContent = "";
+    this.errorBarEl.style.display = "none";
   }
 
   private editDescription(descEl: HTMLElement, item: GalleryItem): void {

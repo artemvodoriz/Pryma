@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   attachLabelScrub,
+  buildUnifiedLayerBuffer,
+  cloneLayerOverscan,
   CURSOR_CROSSHAIR,
   CURSOR_EW_RESIZE,
   CURSOR_MOVE,
@@ -8,17 +10,25 @@ import {
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
   CURSOR_ROTATE,
+  ensureUnifiedBounds,
+  extractWindowFromUnified,
+  getSymmetrySectorIndex,
+  getSymmetryTransforms,
   isInputFocused,
+  isPointInSymmetrySector,
   packRgba,
   setIcon,
+  syncUnifiedToLayer,
   type Command,
   type GuideLine,
+  type LayerOverscan,
   type PackedColor,
-  type PixelPatch,
   type PrymaHub,
   type PrymaModule,
+  type SymmetrySource,
   type ToolId,
   type TransformOverlayState,
+  type UnifiedLayerBuffer,
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "../../core";
@@ -49,16 +59,24 @@ type DragMode =
   | { kind: "skewY"; startLocalY: number; origSkewYDeg: number; leverX: number }
   | { kind: "anchor"; startClientX: number; startClientY: number; moved: boolean };
 
-interface TransformLayerTarget {
-  layerId: string;
-  beforePixels: Uint32Array;
-  basePixels: Uint32Array;
+interface TransformBranch {
   srcPixels: Uint32Array;
   rotCache: RotSpriteBuffer | null;
 }
 
+interface TransformLayerTarget {
+  layerId: string;
+  beforePixels: Uint32Array;
+  beforeOverscan: LayerOverscan | undefined;
+  baseUnified: UnifiedLayerBuffer;
+  /** Branch 0 is always the primary sector; additional branches hold each mirrored sector's own pixels */
+  branches: TransformBranch[];
+}
+
 interface ActiveTransform {
   targets: TransformLayerTarget[];
+  symmetry: SymmetrySource | null;
+  primarySector: number;
   docW: number;
   docH: number;
   srcW: number;
@@ -527,18 +545,86 @@ export class TransformModule implements PrymaModule {
 
     const docW = state.width;
     const docH = state.height;
+    const activeSymRaw = this.hub.doc.getActiveSymmetrySource();
+    const sym: SymmetrySource | null = activeSymRaw ? { ...activeSymRaw } : null;
+    const symTransforms = sym ? getSymmetryTransforms(sym.preset) : null;
 
-    let minX = docW;
-    let minY = docH;
-    let maxX = -1;
-    let maxY = -1;
+    const unifiedByLayer = new Map<string, UnifiedLayerBuffer>();
+    for (const layer of layers) {
+      unifiedByLayer.set(
+        layer.id,
+        buildUnifiedLayerBuffer(layer.pixels, layer.overscan, docW, docH)
+      );
+    }
+
+    // Choose a deterministic primary sector when symmetry is active
+    let primarySector = 0;
+    if (sym) {
+      let foundAnchor = false;
+      if (state.hasSelection) {
+        outerSel: for (let y = 0; y < docH; y++) {
+          const rowOff = y * docW;
+          for (let x = 0; x < docW; x++) {
+            if (state.selectionMask[rowOff + x] !== 0) {
+              primarySector = getSymmetrySectorIndex(x, y, sym);
+              foundAnchor = true;
+              break outerSel;
+            }
+          }
+        }
+      }
+      if (!foundAnchor) {
+        outerPx: for (const layer of layers) {
+          const u = unifiedByLayer.get(layer.id)!;
+          for (let uy = 0; uy < u.height; uy++) {
+            const rowOff = uy * u.width;
+            for (let ux = 0; ux < u.width; ux++) {
+              if (u.pixels[rowOff + ux] !== 0) {
+                primarySector = getSymmetrySectorIndex(
+                  u.minX + ux,
+                  u.minY + uy,
+                  sym
+                );
+                foundAnchor = true;
+                break outerPx;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const inPrimary = (wx: number, wy: number): boolean =>
+      !sym || isPointInSymmetrySector(wx, wy, primarySector, sym);
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
 
     if (state.hasSelection && state.selectionBounds) {
       for (const layer of layers) {
         for (let y = 0; y < docH; y++) {
           for (let x = 0; x < docW; x++) {
             const idx = y * docW + x;
-            if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+            if (
+              state.selectionMask[idx] !== 0 &&
+              layer.pixels[idx] !== 0 &&
+              inPrimary(x, y)
+            ) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+      }
+      if (maxX < minX && sym) {
+        for (let y = 0; y < docH; y++) {
+          const rowOff = y * docW;
+          for (let x = 0; x < docW; x++) {
+            if (state.selectionMask[rowOff + x] !== 0 && inPrimary(x, y)) {
               if (x < minX) minX = x;
               if (y < minY) minY = y;
               if (x > maxX) maxX = x;
@@ -554,15 +640,20 @@ export class TransformModule implements PrymaModule {
         maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
       }
     } else {
+      // Scan unified buffers so off-canvas overscan pixels are included in transform bounds
       for (const layer of layers) {
-        for (let y = 0; y < docH; y++) {
-          for (let x = 0; x < docW; x++) {
-            if (layer.pixels[y * docW + x] !== 0) {
-              if (x < minX) minX = x;
-              if (y < minY) minY = y;
-              if (x > maxX) maxX = x;
-              if (y > maxY) maxY = y;
-            }
+        const u = unifiedByLayer.get(layer.id)!;
+        for (let uy = 0; uy < u.height; uy++) {
+          const rowOff = uy * u.width;
+          const worldY = u.minY + uy;
+          for (let ux = 0; ux < u.width; ux++) {
+            if (u.pixels[rowOff + ux] === 0) continue;
+            const worldX = u.minX + ux;
+            if (!inPrimary(worldX, worldY)) continue;
+            if (worldX < minX) minX = worldX;
+            if (worldY < minY) minY = worldY;
+            if (worldX > maxX) maxX = worldX;
+            if (worldY > maxY) maxY = worldY;
           }
         }
       }
@@ -576,33 +667,68 @@ export class TransformModule implements PrymaModule {
 
     for (const layer of layers) {
       const beforePixels = new Uint32Array(layer.pixels);
-      const basePixels = new Uint32Array(layer.pixels);
+      const beforeOverscan = cloneLayerOverscan(layer.overscan);
+      const u = unifiedByLayer.get(layer.id)!;
+
+      let baseUnified: UnifiedLayerBuffer;
       if (state.hasSelection) {
-        for (let idx = 0; idx < docW * docH; idx++) {
-          if (state.selectionMask[idx] !== 0) {
-            basePixels[idx] = 0;
+        baseUnified = {
+          minX: u.minX,
+          minY: u.minY,
+          width: u.width,
+          height: u.height,
+          pixels: new Uint32Array(u.pixels),
+        };
+        for (let y = 0; y < docH; y++) {
+          const maskRow = y * docW;
+          const dstRow = (y - baseUnified.minY) * baseUnified.width + -baseUnified.minX;
+          for (let x = 0; x < docW; x++) {
+            if (state.selectionMask[maskRow + x] !== 0) {
+              baseUnified.pixels[dstRow + x] = 0;
+            }
           }
         }
       } else {
-        basePixels.fill(0);
+        baseUnified = {
+          minX: 0,
+          minY: 0,
+          width: docW,
+          height: docH,
+          pixels: new Uint32Array(docW * docH),
+        };
       }
 
-      const srcPixels = new Uint32Array(srcW * srcH);
-      for (let sy = 0; sy < srcH; sy++) {
-        for (let sx = 0; sx < srcW; sx++) {
-          const idx = (minY + sy) * docW + (minX + sx);
-          if (!state.hasSelection || state.selectionMask[idx] !== 0) {
-            srcPixels[sy * srcW + sx] = beforePixels[idx];
+      // Capture each mirrored sector's own pixels in primary-box local coordinates
+      const branchCount = symTransforms ? symTransforms.length : 1;
+      const branches: TransformBranch[] = [];
+      for (let bi = 0; bi < branchCount; bi++) {
+        const srcPixels = new Uint32Array(srcW * srcH);
+        const tf = symTransforms ? symTransforms[bi] : null;
+        for (let sy = 0; sy < srcH; sy++) {
+          const pwy = minY + sy;
+          for (let sx = 0; sx < srcW; sx++) {
+            const pwx = minX + sx;
+            if (sym && !inPrimary(pwx, pwy)) continue;
+            if (state.hasSelection) {
+              if (pwx < 0 || pwy < 0 || pwx >= docW || pwy >= docH) continue;
+              if (state.selectionMask[pwy * docW + pwx] === 0) continue;
+            }
+            const mapped = tf ? tf(pwx, pwy, sym!.cx, sym!.cy) : { x: pwx, y: pwy };
+            const ux = mapped.x - u.minX;
+            const uy = mapped.y - u.minY;
+            if (ux < 0 || uy < 0 || ux >= u.width || uy >= u.height) continue;
+            srcPixels[sy * srcW + sx] = u.pixels[uy * u.width + ux];
           }
         }
+        branches.push({ srcPixels, rotCache: null });
       }
 
       targets.push({
         layerId: layer.id,
         beforePixels,
-        basePixels,
-        srcPixels,
-        rotCache: null,
+        beforeOverscan,
+        baseUnified,
+        branches,
       });
     }
 
@@ -612,6 +738,8 @@ export class TransformModule implements PrymaModule {
 
     this.active = {
       targets,
+      symmetry: sym,
+      primarySector,
       docW,
       docH,
       srcW,
@@ -641,39 +769,65 @@ export class TransformModule implements PrymaModule {
   private commitTransform(): void {
     if (!this.active) return;
     const tr = this.active;
-    const rect = { x: 0, y: 0, w: tr.docW, h: tr.docH };
-    const patches: PixelPatch[] = [];
+    const canvasRect = { x: 0, y: 0, w: tr.docW, h: tr.docH };
+    const snaps: Array<{
+      layerId: string;
+      beforePixels: Uint32Array;
+      beforeOverscan: LayerOverscan | undefined;
+      afterPixels: Uint32Array;
+      afterOverscan: LayerOverscan | undefined;
+    }> = [];
 
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
-      patches.push({
+      // Trim overscan tightly around non-zero off-canvas pixels on commit
+      const unified = buildUnifiedLayerBuffer(
+        node.pixels,
+        node.overscan,
+        tr.docW,
+        tr.docH
+      );
+      const trimmed = extractWindowFromUnified(unified, canvasRect);
+      node.pixels = trimmed.pixels;
+      node.overscan = trimmed.overscan;
+      snaps.push({
         layerId: target.layerId,
-        rect,
-        before: target.beforePixels,
-        after: new Uint32Array(node.pixels),
+        beforePixels: target.beforePixels,
+        beforeOverscan: target.beforeOverscan,
+        afterPixels: new Uint32Array(trimmed.pixels),
+        afterOverscan: cloneLayerOverscan(trimmed.overscan),
       });
     }
 
-    if (patches.length > 0) {
+    if (snaps.length > 0) {
       const doc = this.hub.doc;
       const cmd: Command = {
         id: crypto.randomUUID(),
-        label: patches.length > 1 ? "Free Transform Group" : "Free Transform",
+        label: snaps.length > 1 ? "Free Transform Group" : "Free Transform",
         execute(): void {
-          for (const p of patches) {
-            doc.applyPixelPatch(p.layerId, p.rect, p.after);
+          for (const s of snaps) {
+            const node = doc.findNode(s.layerId);
+            if (!node || node.kind !== "layer") continue;
+            node.pixels = new Uint32Array(s.afterPixels);
+            node.overscan = cloneLayerOverscan(s.afterOverscan);
           }
+          doc.markDirty();
         },
         undo(): void {
-          for (const p of patches) {
-            doc.applyPixelPatch(p.layerId, p.rect, p.before);
+          for (const s of snaps) {
+            const node = doc.findNode(s.layerId);
+            if (!node || node.kind !== "layer") continue;
+            node.pixels = new Uint32Array(s.beforePixels);
+            node.overscan = cloneLayerOverscan(s.beforeOverscan);
           }
+          doc.markDirty();
         },
       };
       this.hub.history.pushExecuted(cmd);
     }
 
+    this.hub.events.emit("document:dirty", {});
     this.clearTransformState();
   }
 
@@ -683,7 +837,8 @@ export class TransformModule implements PrymaModule {
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (node && node.kind === "layer") {
-        node.pixels.set(target.beforePixels);
+        node.pixels = new Uint32Array(target.beforePixels);
+        node.overscan = cloneLayerOverscan(target.beforeOverscan);
       }
     }
     this.hub.events.emit("document:dirty", {});
@@ -1067,10 +1222,37 @@ export class TransformModule implements PrymaModule {
       if (c.y > maxY) maxY = c.y;
     }
 
-    const minPX = Math.max(0, Math.floor(minX) - 1);
-    const maxPX = Math.min(tr.docW - 1, Math.ceil(maxX) + 1);
-    const minPY = Math.max(0, Math.floor(minY) - 1);
-    const maxPY = Math.min(tr.docH - 1, Math.ceil(maxY) + 1);
+    const minPX = Math.floor(minX) - 1;
+    const maxPX = Math.ceil(maxX) + 1;
+    const minPY = Math.floor(minY) - 1;
+    const maxPY = Math.ceil(maxY) + 1;
+
+    const sym = tr.symmetry;
+    const symTransforms = sym ? getSymmetryTransforms(sym.preset) : null;
+    const clipToSector = sym !== null && sym.clipMode === "clipped";
+
+    // Expand destination bounds to cover all mirrored branch bounding boxes
+    let reqMinX = minPX;
+    let reqMinY = minPY;
+    let reqMaxX = maxPX + 1;
+    let reqMaxY = maxPY + 1;
+    if (sym && symTransforms) {
+      const boxCorners = [
+        { x: minPX, y: minPY },
+        { x: maxPX, y: minPY },
+        { x: minPX, y: maxPY },
+        { x: maxPX, y: maxPY },
+      ];
+      for (const c of boxCorners) {
+        for (let bi = 1; bi < symTransforms.length; bi++) {
+          const mp = symTransforms[bi](c.x, c.y, sym.cx, sym.cy);
+          if (mp.x < reqMinX) reqMinX = mp.x;
+          if (mp.y < reqMinY) reqMinY = mp.y;
+          if (mp.x + 1 > reqMaxX) reqMaxX = mp.x + 1;
+          if (mp.y + 1 > reqMaxY) reqMaxY = mp.y + 1;
+        }
+      }
+    }
 
     const normalizedAngle = ((tr.angleDeg % 360) + 360) % 360;
     const isOrthoAngle =
@@ -1093,69 +1275,91 @@ export class TransformModule implements PrymaModule {
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
-      node.pixels.set(target.basePixels);
 
-      if (tryRotSprite && !target.rotCache) {
-        target.rotCache = buildRotSpriteBuffer(target.srcPixels, tr.srcW, tr.srcH);
-      }
+      // Always write into a unified buffer so off-canvas pixels are preserved in overscan
+      const dst: UnifiedLayerBuffer = {
+        minX: target.baseUnified.minX,
+        minY: target.baseUnified.minY,
+        width: target.baseUnified.width,
+        height: target.baseUnified.height,
+        pixels: new Uint32Array(target.baseUnified.pixels),
+      };
+      ensureUnifiedBounds(dst, reqMinX, reqMinY, reqMaxX, reqMaxY, 0);
 
-      const rot = tryRotSprite ? target.rotCache : null;
-      const useRot = Boolean(rot && rot.factor > 1 && l0 && lx1 && ly1);
-      const samplePixels = useRot ? rot!.pixels : target.srcPixels;
-      const sampleW = useRot ? rot!.width : tr.srcW;
-      const sampleH = useRot ? rot!.height : tr.srcH;
+      for (let bi = 0; bi < target.branches.length; bi++) {
+        const branch = target.branches[bi];
+        const tf = symTransforms ? symTransforms[bi] : null;
+        if (tryRotSprite && !branch.rotCache) {
+          branch.rotCache = buildRotSpriteBuffer(branch.srcPixels, tr.srcW, tr.srcH);
+        }
 
-      const rawStepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
-      const rawStepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
-      const rawStepYx = l0 && ly1 ? ((ly1.x - l0.x) / tr.width) * sampleW : 0;
-      const rawStepYy = l0 && ly1 ? ((ly1.y - l0.y) / tr.height) * sampleH : 0;
-      const stepXx = tr.flipX ? -rawStepXx : rawStepXx;
-      const stepXy = tr.flipY ? -rawStepXy : rawStepXy;
-      const stepYx = tr.flipX ? -rawStepYx : rawStepYx;
-      const stepYy = tr.flipY ? -rawStepYy : rawStepYy;
+        const rot = tryRotSprite ? branch.rotCache : null;
+        const useRot = Boolean(rot && rot.factor > 1 && l0 && lx1 && ly1);
+        const samplePixels = useRot ? rot!.pixels : branch.srcPixels;
+        const sampleW = useRot ? rot!.width : tr.srcW;
+        const sampleH = useRot ? rot!.height : tr.srcH;
 
-      for (let py = minPY; py <= maxPY; py++) {
-        for (let px = minPX; px <= maxPX; px++) {
-          const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
-          if (!local) continue;
+        const rawStepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
+        const rawStepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
+        const rawStepYx = l0 && ly1 ? ((ly1.x - l0.x) / tr.width) * sampleW : 0;
+        const rawStepYy = l0 && ly1 ? ((ly1.y - l0.y) / tr.height) * sampleH : 0;
+        const stepXx = tr.flipX ? -rawStepXx : rawStepXx;
+        const stepXy = tr.flipY ? -rawStepXy : rawStepXy;
+        const stepYx = tr.flipX ? -rawStepYx : rawStepYx;
+        const stepYy = tr.flipY ? -rawStepYy : rawStepYy;
 
-          const fx = tr.flipX
-            ? ((tr.width - local.x) / tr.width) * sampleW
-            : (local.x / tr.width) * sampleW;
-          const fy = tr.flipY
-            ? ((tr.height - local.y) / tr.height) * sampleH
-            : (local.y / tr.height) * sampleH;
+        for (let py = minPY; py <= maxPY; py++) {
+          for (let px = minPX; px <= maxPX; px++) {
+            if (
+              clipToSector &&
+              !isPointInSymmetrySector(px, py, tr.primarySector, sym!)
+            ) {
+              continue;
+            }
+            const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
+            if (!local) continue;
 
-          let src: number;
-          if (useRot) {
-            if (fx < -1 || fy < -1 || fx > sampleW + 1 || fy > sampleH + 1) continue;
-            src = sampleRotSpriteMode(
-              samplePixels,
-              sampleW,
-              sampleH,
-              fx,
-              fy,
-              stepXx,
-              stepXy,
-              stepYx,
-              stepYy
-            );
-          } else if (tryBicubic) {
-            if (fx < -1.5 || fy < -1.5 || fx > sampleW + 1.5 || fy > sampleH + 1.5) continue;
-            src = sampleBicubic(samplePixels, sampleW, sampleH, fx, fy);
-          } else {
-            const sx = Math.floor(fx);
-            const sy = Math.floor(fy);
-            if (sx < 0 || sy < 0 || sx >= sampleW || sy >= sampleH) continue;
-            src = samplePixels[sy * sampleW + sx];
+            const fx = tr.flipX
+              ? ((tr.width - local.x) / tr.width) * sampleW
+              : (local.x / tr.width) * sampleW;
+            const fy = tr.flipY
+              ? ((tr.height - local.y) / tr.height) * sampleH
+              : (local.y / tr.height) * sampleH;
+
+            let src: number;
+            if (useRot) {
+              if (fx < -1 || fy < -1 || fx > sampleW + 1 || fy > sampleH + 1) continue;
+              src = sampleRotSpriteMode(
+                samplePixels,
+                sampleW,
+                sampleH,
+                fx,
+                fy,
+                stepXx,
+                stepXy,
+                stepYx,
+                stepYy
+              );
+            } else if (tryBicubic) {
+              if (fx < -1.5 || fy < -1.5 || fx > sampleW + 1.5 || fy > sampleH + 1.5) continue;
+              src = sampleBicubic(samplePixels, sampleW, sampleH, fx, fy);
+            } else {
+              const sx = Math.floor(fx);
+              const sy = Math.floor(fy);
+              if (sx < 0 || sy < 0 || sx >= sampleW || sy >= sampleH) continue;
+              src = samplePixels[sy * sampleW + sx];
+            }
+
+            if (src === 0) continue;
+
+            const dp = tf ? tf(px, py, sym!.cx, sym!.cy) : { x: px, y: py };
+            const idx = (dp.y - dst.minY) * dst.width + (dp.x - dst.minX);
+            dst.pixels[idx] = this.blendPixel(dst.pixels[idx], src);
           }
-
-          if (src === 0) continue;
-
-          const idx = py * tr.docW + px;
-          node.pixels[idx] = this.blendPixel(target.basePixels[idx], src);
         }
       }
+
+      syncUnifiedToLayer(dst, node, tr.docW, tr.docH);
     }
 
     this.syncInputs();

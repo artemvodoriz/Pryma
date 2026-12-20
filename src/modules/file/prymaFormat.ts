@@ -1,11 +1,15 @@
 import {
   DEFAULT_GUIDE_COLOR,
+  VALID_SYMMETRY_PRESETS,
   compressBytes,
   decodePixelBlob,
   decompressBytes,
   detectCompressionMethod,
   encodePixelBlob,
   hashUint32Array,
+  normalizeGridGuidelineDiag,
+  normalizeGridGuidelineMode,
+  normalizeGridGuidelineSteps,
   uint32ArraysEqual,
   type CompressedPixelBlob,
 } from "../../core";
@@ -21,6 +25,9 @@ import type {
   ReferenceItem,
   RulerSettings,
   SerializedHistoryData,
+  SymmetryPreset,
+  SymmetrySource,
+  SymmetryState,
   TimelineData,
   TimelineLayerRole,
   TimelinePlayRange,
@@ -92,6 +99,7 @@ interface PrymaManifestV1 {
   rulers?: RulerSettings;
   timeline?: TimelineData;
   references?: ReferenceItem[];
+  symmetry?: SymmetryState;
   history?: SerializedHistoryData;
 }
 
@@ -471,15 +479,29 @@ export async function serializePrymaDocument(
     rulers: {
       rulersVisible: state.rulers.rulersVisible,
       guidesVisible: state.rulers.guidesVisible,
+      unit: state.rulers.unit === "percent" ? "percent" : "px",
       pixelGridMode: state.rulers.pixelGridMode,
       snapStep: state.rulers.snapStep,
       guideColor: state.rulers.guideColor,
       guideStyle: state.rulers.guideStyle,
       guideOpacity: state.rulers.guideOpacity,
       guides: state.rulers.guides.map((g) => ({ ...g })),
+      gridGuideVisible: state.rulers.gridGuideVisible ?? true,
+      gridGuideMode: normalizeGridGuidelineMode(state.rulers.gridGuideMode),
+      gridGuideV: normalizeGridGuidelineSteps(state.rulers.gridGuideV),
+      gridGuideH: normalizeGridGuidelineSteps(state.rulers.gridGuideH),
+      gridGuideDiag: normalizeGridGuidelineDiag(
+        state.rulers.gridGuideDiag,
+        normalizeGridGuidelineMode(state.rulers.gridGuideMode)
+      ),
     },
     timeline: state.timeline,
     references: state.references.map((r) => ({ ...r })),
+    symmetry: {
+      enabled: Boolean(state.symmetry?.enabled),
+      activeSourceId: state.symmetry?.activeSourceId ?? null,
+      sources: (state.symmetry?.sources ?? []).map((s) => ({ ...s })),
+    },
     history: externalizeHistory(savedHistory, pool),
   };
 
@@ -587,6 +609,7 @@ export async function deserializePrymaDocument(
     rulers: normalizeRulerSettings(parsed.rulers),
     timeline: normalizeTimelineData(parsed.timeline),
     references: normalizeReferences(parsed.references),
+    symmetry: normalizeSymmetryState(parsed.symmetry),
     savedHistory:
       parsed.history &&
       typeof parsed.history.index === "number" &&
@@ -666,12 +689,46 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     rulers: normalizeRulerSettings(parsed.rulers),
     timeline: normalizeTimelineData(parsed.timeline),
     references: normalizeReferences(parsed.references),
+    symmetry: normalizeSymmetryState(parsed.symmetry),
     savedHistory:
       parsed.history &&
       typeof parsed.history.index === "number" &&
       Array.isArray(parsed.history.steps)
         ? restoreHistoryFromBlobs(parsed.history, decodedBlobs)
         : undefined,
+  };
+}
+
+function normalizeSymmetryState(raw?: Partial<SymmetryState>): SymmetryState {
+  if (!raw || !Array.isArray(raw.sources)) {
+    return { enabled: false, activeSourceId: null, sources: [] };
+  }
+  const sources: SymmetrySource[] = [];
+  for (const s of raw.sources) {
+    if (!s || typeof s.id !== "string") continue;
+    sources.push({
+      id: s.id,
+      name: typeof s.name === "string" && s.name.trim() ? s.name : "Symmetry",
+      cx: Number.isFinite(s.cx) ? Math.round(s.cx) : 0,
+      cy: Number.isFinite(s.cy) ? Math.round(s.cy) : 0,
+      preset:
+        typeof s.preset === "string" && VALID_SYMMETRY_PRESETS.has(s.preset)
+          ? (s.preset as SymmetryPreset)
+          : "vertical",
+      clipMode: s.clipMode === "clipped" ? "clipped" : "cross",
+      color: typeof s.color === "string" && s.color ? s.color : "#38bdf8",
+      locked: Boolean(s.locked),
+    });
+  }
+  const activeSourceId =
+    typeof raw.activeSourceId === "string" &&
+    sources.some((s) => s.id === raw.activeSourceId)
+      ? raw.activeSourceId
+      : sources[0]?.id ?? null;
+  return {
+    enabled: Boolean(raw.enabled) && activeSourceId !== null,
+    activeSourceId,
+    sources,
   };
 }
 
@@ -782,6 +839,7 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
   return {
     rulersVisible: raw?.rulersVisible ?? true,
     guidesVisible: raw?.guidesVisible ?? true,
+    unit: raw?.unit === "percent" ? "percent" : "px",
     pixelGridMode: validGridMode,
     snapStep:
       typeof raw?.snapStep === "number" && raw.snapStep >= 1
@@ -821,9 +879,20 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
             if (typeof g.opacity === "number") {
               out.opacity = Math.max(10, Math.min(100, Math.round(g.opacity)));
             }
+            if (typeof g.label === "string" && g.label.trim().length > 0) {
+              out.label = g.label.trim();
+            }
             return out;
           })
       : [],
+    gridGuideVisible: raw?.gridGuideVisible ?? true,
+    gridGuideMode: normalizeGridGuidelineMode(raw?.gridGuideMode),
+    gridGuideV: normalizeGridGuidelineSteps(raw?.gridGuideV),
+    gridGuideH: normalizeGridGuidelineSteps(raw?.gridGuideH),
+    gridGuideDiag: normalizeGridGuidelineDiag(
+      raw?.gridGuideDiag,
+      normalizeGridGuidelineMode(raw?.gridGuideMode)
+    ),
   };
 }
 

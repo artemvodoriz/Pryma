@@ -1,6 +1,7 @@
 import {
   blendPackedPixel,
   buildUnifiedLayerBuffer,
+  clipInfiniteLineToRect,
   compositeNodeTree,
   CURSOR_AIRBRUSH,
   CURSOR_BUCKET,
@@ -28,9 +29,15 @@ import {
   CURSOR_ZOOM,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
+  findGuideAtViewportPoint,
+  computeGuideFlagLayout,
   getAirbrushMask,
   getBrushMask,
   getOnionSkinPrefs,
+  getSymmetryAxesFlags,
+  GUIDE_FLAG_FONT,
+  isAngledGuide,
+  normalizeGridGuidelineDiag,
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   resolveUiColor,
@@ -46,6 +53,8 @@ import {
   type DocumentState,
   type EyedropperSampleMode,
   type FolderNode,
+  type GridGuidelineMode,
+  type GridGuidelineSteps,
   type GuideLine,
   type GuideLineStyle,
   type LayerNode,
@@ -200,7 +209,11 @@ export class ViewportModule implements PrymaModule {
   private moveOverlay: MoveOverlayState | null = null;
   private guides: GuideLine[] = [];
   private guidePreview: GuideLine | null = null;
+  private guidePreviewCursor: { x: number; y: number } | null = null;
   private guidesVisible = true;
+  private hoveredGuideId: string | null = null;
+  private symmetryEditMode = false;
+  private symmetryHoverCursor: string | null = null;
   private guideColor = DEFAULT_GUIDE_COLOR;
   private guideStyle: GuideLineStyle = "solid";
   private guideOpacity = 85;
@@ -515,6 +528,9 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
         this.isTemporaryTool = temporary;
+        if (toolId !== "move") {
+          this.hoveredGuideId = null;
+        }
         if (!temporary) {
           const isZoom = toolId === "zoom";
           this.zoomGroup.style.display = isZoom ? "flex" : "none";
@@ -632,16 +648,36 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on(
         "guides:changed",
-        ({ guides, preview, visible, color, style, opacity }) => {
+        ({ guides, preview, previewCursor, visible, color, style, opacity }) => {
           this.guides = guides;
           this.guidePreview = preview;
+          this.guidePreviewCursor = previewCursor ?? null;
           this.guidesVisible = visible;
           this.guideColor = color;
           this.guideStyle = style;
           this.guideOpacity = opacity;
+          if (
+            this.hoveredGuideId !== null &&
+            (!visible ||
+              preview !== null ||
+              !guides.some((g) => g.id === this.hoveredGuideId))
+          ) {
+            this.hoveredGuideId = null;
+          }
           this.scheduleRender();
         }
-      )
+      ),
+      this.hub.events.on("symmetry:changed", () => {
+        this.scheduleRender();
+      }),
+      this.hub.events.on("symmetry:edit-mode", ({ active }) => {
+        this.symmetryEditMode = active;
+        if (!active) {
+          this.symmetryHoverCursor = null;
+        }
+        this.updateCursorStyle();
+        this.scheduleRender();
+      })
     );
 
     const onPointerDown = (e: PointerEvent) => {
@@ -651,6 +687,7 @@ export class ViewportModule implements PrymaModule {
       ) {
         e.preventDefault();
         this.isPanning = true;
+        this.hoveredGuideId = null;
         if (this.isSpaceDown) this.spaceUsedPan = true;
         this.panStartX = e.clientX;
         this.panStartY = e.clientY;
@@ -708,6 +745,7 @@ export class ViewportModule implements PrymaModule {
       this.updateEyedropperSideFromEvent(e);
       this.isShiftDown = e.shiftKey;
       this.updateGuideHoverCursor(e.clientX, e.clientY);
+      this.updateSymmetryHoverCursor(e.clientX, e.clientY);
       const rect = this.canvas.getBoundingClientRect();
       this.mouseViewX = e.clientX - rect.left;
       this.mouseViewY = e.clientY - rect.top;
@@ -757,6 +795,7 @@ export class ViewportModule implements PrymaModule {
     };
 
     const onPointerLeave = () => {
+      this.clearGuideHover();
       if (this.cursorInViewport || this.cursorInside) {
         this.cursorInViewport = false;
         this.cursorInside = false;
@@ -822,6 +861,7 @@ export class ViewportModule implements PrymaModule {
       e.preventDefault();
       if (!this.isSpaceDown) {
         this.isSpaceDown = true;
+        this.hoveredGuideId = null;
         this.spacePressTime = performance.now();
         this.spaceUsedPan = false;
         this.updateCursorStyle();
@@ -991,14 +1031,82 @@ export class ViewportModule implements PrymaModule {
     this.scheduleRender();
   }
 
+  private updateSymmetryHoverCursor(clientX: number, clientY: number): void {
+    if (!this.symmetryEditMode || !this.hub.doc.hasActiveDocument()) {
+      if (this.symmetryHoverCursor !== null) {
+        this.symmetryHoverCursor = null;
+        this.updateCursorStyle();
+      }
+      return;
+    }
+
+    const sym = this.hub.doc.getSymmetryState();
+    const rect = this.canvas.getBoundingClientRect();
+    const drawX = Math.round(this.panX);
+    const drawY = Math.round(this.panY);
+    const hitRadius = 14;
+    let bestDist = hitRadius;
+    let nextCursor: string | null = null;
+
+    for (const s of sym.sources) {
+      const sx = rect.left + drawX + s.cx * this.zoom;
+      const sy = rect.top + drawY + s.cy * this.zoom;
+      const d = Math.hypot(clientX - sx, clientY - sy);
+      if (d <= bestDist) {
+        bestDist = d;
+        if (s.locked) {
+          nextCursor = CURSOR_NOT_ALLOWED;
+        } else {
+          switch (s.preset) {
+            case "vertical":
+              nextCursor = CURSOR_EW_RESIZE;
+              break;
+            case "horizontal":
+              nextCursor = CURSOR_NS_RESIZE;
+              break;
+            case "diag-bs":
+              nextCursor = CURSOR_NESW_RESIZE;
+              break;
+            case "diag-fs":
+              nextCursor = CURSOR_NWSE_RESIZE;
+              break;
+            case "quad":
+            case "cross-diag":
+            case "octa":
+            case "inverted180":
+            case "pinwheel90":
+            case "pinwheel90-x":
+              nextCursor = CURSOR_MOVE;
+              break;
+          }
+        }
+      }
+    }
+
+    if (nextCursor !== this.symmetryHoverCursor) {
+      this.symmetryHoverCursor = nextCursor;
+      this.updateCursorStyle();
+    }
+  }
+
+  private clearGuideHover(): void {
+    if (this.hoveredGuideId !== null) {
+      this.hoveredGuideId = null;
+      this.scheduleRender();
+    }
+  }
+
   private updateGuideHoverCursor(clientX: number, clientY: number): void {
     if (
       this.isPanning ||
       this.isSpaceDown ||
       !this.guidesVisible ||
       this.activeTool !== "move" ||
-      this.guides.length === 0
+      this.guides.length === 0 ||
+      this.guidePreview !== null ||
+      !this.hub.doc.hasActiveDocument()
     ) {
+      this.clearGuideHover();
       return;
     }
     const rect = this.canvas.getBoundingClientRect();
@@ -1006,31 +1114,42 @@ export class ViewportModule implements PrymaModule {
     const my = clientY - rect.top;
     const drawX = Math.round(this.panX);
     const drawY = Math.round(this.panY);
-    const threshold = 5;
+    const doc = this.hub.doc.getState();
+    const drawW = doc.width * this.zoom;
+    const drawH = doc.height * this.zoom;
 
-    for (const g of this.guides) {
-      if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) {
-        const rad = (g.angleDeg * Math.PI) / 180;
-        const ux = Math.cos(rad);
-        const uy = Math.sin(rad);
-        const sx = drawX + g.pos * this.zoom;
-        const sy = drawY + (g.anchorY ?? 0) * this.zoom;
-        const dist = Math.abs((mx - sx) * uy - (my - sy) * ux);
-        if (dist <= threshold) {
-          this.setCanvasCursor(CURSOR_MOVE);
-          return;
-        }
-      } else if (g.axis === "x") {
-        if (Math.abs(mx - (drawX + g.pos * this.zoom)) <= threshold) {
-          this.setCanvasCursor(CURSOR_EW_RESIZE);
-          return;
-        }
+    this.ctx.save();
+    this.ctx.font = GUIDE_FLAG_FONT;
+    const hit = findGuideAtViewportPoint(
+      this.guides,
+      mx,
+      my,
+      drawX,
+      drawY,
+      drawW,
+      drawH,
+      this.zoom,
+      (text) => this.ctx.measureText(text).width,
+      undefined,
+      { width: this.viewWidth, height: this.viewHeight }
+    );
+    this.ctx.restore();
+
+    const nextHoverId = hit ? hit.guide.id : null;
+    if (nextHoverId !== this.hoveredGuideId) {
+      this.hoveredGuideId = nextHoverId;
+      this.scheduleRender();
+    }
+
+    if (hit) {
+      if (isAngledGuide(hit.guide)) {
+        this.setCanvasCursor(CURSOR_MOVE);
+      } else if (hit.guide.axis === "x") {
+        this.setCanvasCursor(CURSOR_EW_RESIZE);
       } else {
-        if (Math.abs(my - (drawY + g.pos * this.zoom)) <= threshold) {
-          this.setCanvasCursor(CURSOR_NS_RESIZE);
-          return;
-        }
+        this.setCanvasCursor(CURSOR_NS_RESIZE);
       }
+      return;
     }
 
     this.updateCursorStyle();
@@ -1132,6 +1251,8 @@ export class ViewportModule implements PrymaModule {
       nextCursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
       nextCursor = TOOL_CURSORS.zoom!;
+    } else if (this.symmetryEditMode && this.symmetryHoverCursor) {
+      nextCursor = this.symmetryHoverCursor;
     } else if (this.activeTool === "eyedropper") {
       nextCursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
@@ -1381,9 +1502,40 @@ export class ViewportModule implements PrymaModule {
       );
     }
 
-    // 6.5. Guide lines
-    if (this.guidesVisible && (this.guides.length > 0 || this.guidePreview)) {
-      this.renderGuides(ctx, drawX, drawY);
+    // 6.5. Grid guideline & manual guide lines
+    if (this.guidesVisible) {
+      if (
+        (state.rulers.gridGuideVisible ?? true) &&
+        (state.rulers.gridGuideV ||
+          state.rulers.gridGuideH ||
+          state.rulers.gridGuideDiag)
+      ) {
+        this.renderGridGuidelines(
+          ctx,
+          drawX,
+          drawY,
+          drawW,
+          drawH,
+          docW,
+          docH,
+          state.rulers.gridGuideMode ?? "ortho",
+          state.rulers.gridGuideV,
+          state.rulers.gridGuideH,
+          state.rulers.gridGuideDiag ?? null
+        );
+      }
+      if (this.guides.length > 0 || this.guidePreview) {
+        this.renderGuides(ctx, drawX, drawY, drawW, drawH);
+      }
+    }
+
+    // 6.6. Symmetry Tool overlay (independent of guides visibility)
+    if (
+      state.symmetry &&
+      (state.symmetry.enabled || this.symmetryEditMode) &&
+      state.symmetry.sources.length > 0
+    ) {
+      this.renderSymmetryOverlay(ctx, state, drawX, drawY, drawW, drawH);
     }
 
     // 7. Transform bounding box OR Crop frame OR live brush resize preview OR active pixel cursor
@@ -2107,16 +2259,295 @@ export class ViewportModule implements PrymaModule {
     }
   }
 
+  private renderSymmetryOverlay(
+    ctx: CanvasRenderingContext2D,
+    state: DocumentState,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number
+  ): void {
+    const sym = state.symmetry;
+    if (!sym || sym.sources.length === 0) return;
+
+    const span = this.viewWidth + this.viewHeight + 200;
+    const sourcesToDraw = this.symmetryEditMode
+      ? sym.sources
+      : sym.sources.filter((s) => sym.enabled && s.id === sym.activeSourceId);
+
+    // Target box just outside the canvas edges, clamped inside the viewport
+    const badgePad = 18;
+    const vpPad = 16;
+    const boxLeft = Math.max(vpPad, drawX - badgePad);
+    const boxRight = Math.min(this.viewWidth - vpPad, drawX + drawW + badgePad);
+    const boxTop = Math.max(vpPad, drawY - badgePad);
+    const boxBottom = Math.min(this.viewHeight - vpPad, drawY + drawH + badgePad);
+
+    const drawEndpointBadge = (
+      x: number,
+      y: number,
+      ux: number,
+      uy: number,
+      hex: string,
+      isRotate: boolean,
+      isClipped: boolean,
+      alpha: number
+    ): void => {
+      const angle = Math.atan2(uy, ux);
+      const r = 8.5;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(x, y);
+
+      // Perpendicular stop bar on the canvas-facing side for Segment-Clipped
+      if (isClipped) {
+        ctx.save();
+        ctx.rotate(angle);
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(-r - 2.5, -5.5);
+        ctx.lineTo(-r - 2.5, 5.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Badge background & boundary ring (solid = clipped, dashed = cross-segment)
+      ctx.fillStyle = "rgba(24, 24, 27, 0.92)";
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = isClipped ? 1.5 : 1.25;
+      ctx.setLineDash(isClipped ? [] : [2.5, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Inner glyph: Mirror (opposing triangles) or Rotate (curved arrow)
+      ctx.fillStyle = hex;
+      ctx.strokeStyle = hex;
+      if (isRotate) {
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.8, -Math.PI * 0.65, Math.PI * 0.95);
+        ctx.stroke();
+        // Tiny arrowhead at arc end (angle ~ 0.95 * pi)
+        const ax = Math.cos(Math.PI * 0.95) * 3.8;
+        const ay = Math.sin(Math.PI * 0.95) * 3.8;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax - 1.5, ay - 3.2);
+        ctx.lineTo(ax + 2.5, ay - 1.8);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.rotate(angle);
+        // Divider line along the symmetry axis
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(-4.8, 0);
+        ctx.lineTo(4.8, 0);
+        ctx.stroke();
+        // Opposing triangles flanking the axis
+        ctx.beginPath();
+        ctx.moveTo(0, -1.6);
+        ctx.lineTo(-2.6, -4.6);
+        ctx.lineTo(2.6, -4.6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(0, 1.6);
+        ctx.lineTo(-2.6, 4.6);
+        ctx.lineTo(2.6, 4.6);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.restore();
+    };
+
+    const drawAxisIndicators = (
+      sx: number,
+      sy: number,
+      ux: number,
+      uy: number,
+      hex: string,
+      isRotate: boolean,
+      isClipped: boolean,
+      alpha: number
+    ): void => {
+      if (boxRight <= boxLeft || boxBottom <= boxTop) return;
+      for (const sign of [-1, 1]) {
+        const dx = ux * sign;
+        const dy = uy * sign;
+        const tX = dx > 0 ? (boxRight - sx) / dx : dx < 0 ? (boxLeft - sx) / dx : Infinity;
+        const tY = dy > 0 ? (boxBottom - sy) / dy : dy < 0 ? (boxTop - sy) / dy : Infinity;
+        const t = Math.min(tX, tY);
+        if (!Number.isFinite(t) || t < 12) continue;
+        const ex = sx + dx * t;
+        const ey = sy + dy * t;
+        if (ex < -20 || ey < -20 || ex > this.viewWidth + 20 || ey > this.viewHeight + 20) {
+          continue;
+        }
+        drawEndpointBadge(ex, ey, dx, dy, hex, isRotate, isClipped, alpha);
+      }
+    };
+
+    ctx.save();
+    for (const s of sourcesToDraw) {
+      const isActive = s.id === sym.activeSourceId;
+      const sx = Math.round(drawX + s.cx * this.zoom) + 0.5;
+      const sy = Math.round(drawY + s.cy * this.zoom) + 0.5;
+      const hex = resolveUiColor(s.color);
+      const flags = getSymmetryAxesFlags(s.preset);
+      const isRotate =
+        s.preset === "inverted180" ||
+        s.preset === "pinwheel90" ||
+        s.preset === "pinwheel90-x";
+      const isClipped = s.clipMode === "clipped";
+      const badgeAlpha = this.symmetryEditMode ? (isActive ? 0.98 : 0.5) : 0.88;
+
+      ctx.save();
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = isActive && this.symmetryEditMode ? 1.5 : 1;
+      ctx.globalAlpha = this.symmetryEditMode ? (isActive ? 0.85 : 0.4) : 0.45;
+      ctx.setLineDash(isClipped ? [] : [5, 4]);
+
+      ctx.beginPath();
+      if (flags.vertical) {
+        ctx.moveTo(sx, sy - span);
+        ctx.lineTo(sx, sy + span);
+      }
+      if (flags.horizontal) {
+        ctx.moveTo(sx - span, sy);
+        ctx.lineTo(sx + span, sy);
+      }
+      if (flags.diagBackslash) {
+        ctx.moveTo(sx - span, sy - span);
+        ctx.lineTo(sx + span, sy + span);
+      }
+      if (flags.diagSlash) {
+        ctx.moveTo(sx - span, sy + span);
+        ctx.lineTo(sx + span, sy - span);
+      }
+      ctx.stroke();
+
+      // Draw off-canvas Mirror/Rotate + Cross/Clipped badges at both ends of each axis
+      if (flags.vertical) {
+        drawAxisIndicators(sx, sy, 0, 1, hex, isRotate, isClipped, badgeAlpha);
+      }
+      if (flags.horizontal) {
+        drawAxisIndicators(sx, sy, 1, 0, hex, isRotate, isClipped, badgeAlpha);
+      }
+      if (flags.diagBackslash) {
+        const inv = Math.SQRT1_2;
+        drawAxisIndicators(sx, sy, inv, inv, hex, isRotate, isClipped, badgeAlpha);
+      }
+      if (flags.diagSlash) {
+        const inv = Math.SQRT1_2;
+        drawAxisIndicators(sx, sy, inv, -inv, hex, isRotate, isClipped, badgeAlpha);
+      }
+
+      // Center crosshair / draggable handle (also carries Rotate+Clip indicator for 180°)
+      ctx.setLineDash([]);
+      if (s.preset === "inverted180") {
+        drawEndpointBadge(sx, sy, 1, 0, hex, true, isClipped, badgeAlpha);
+      } else if (this.symmetryEditMode) {
+        ctx.globalAlpha = isActive ? 0.98 : 0.7;
+        ctx.fillStyle = "#18181b";
+        ctx.beginPath();
+        ctx.arc(sx, sy, isActive ? 7 : 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = isActive ? 2 : 1.5;
+        ctx.setLineDash(isClipped ? [] : [2.5, 2]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(sx - 4, sy);
+        ctx.lineTo(sx + 4, sy);
+        ctx.moveTo(sx, sy - 4);
+        ctx.lineTo(sx, sy + 4);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(sx - 5, sy);
+        ctx.lineTo(sx + 5, sy);
+        ctx.moveTo(sx, sy - 5);
+        ctx.lineTo(sx, sy + 5);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   private renderGuides(
     ctx: CanvasRenderingContext2D,
     drawX: number,
-    drawY: number
+    drawY: number,
+    drawW: number,
+    drawH: number
   ): void {
     ctx.save();
     ctx.lineWidth = 1;
-    const span = this.viewWidth + this.viewHeight + 200;
+    const viewportBounds = { width: this.viewWidth, height: this.viewHeight };
 
-    const drawLine = (guide: GuideLine, isPreview: boolean) => {
+    const drawFlag = (
+      guide: GuideLine,
+      hex: string,
+      alpha: number,
+      isHovered: boolean
+    ) => {
+      ctx.save();
+      ctx.font = GUIDE_FLAG_FONT;
+      const layout = computeGuideFlagLayout(
+        guide,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        this.zoom,
+        (text) => ctx.measureText(text).width,
+        viewportBounds
+      );
+      if (!layout) {
+        ctx.restore();
+        return;
+      }
+
+      ctx.translate(layout.cx, layout.cy);
+      ctx.rotate(layout.angleRad);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = isHovered ? 1 : Math.max(0.75, alpha);
+      ctx.fillStyle = isHovered
+        ? "rgba(38, 38, 46, 0.96)"
+        : "rgba(22, 22, 26, 0.92)";
+      ctx.fillRect(-layout.width / 2, -layout.height / 2, layout.width, layout.height);
+      if (isHovered) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        ctx.fillRect(-layout.width / 2, -layout.height / 2, layout.width, layout.height);
+      }
+      ctx.strokeStyle = hex;
+      ctx.lineWidth = isHovered ? 1.5 : 1;
+      ctx.strokeRect(
+        -layout.width / 2 + 0.5,
+        -layout.height / 2 + 0.5,
+        layout.width - 1,
+        layout.height - 1
+      );
+      ctx.fillStyle = isHovered ? "#ffffff" : "#e0f2fe";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(layout.label, 0, 0.5);
+      ctx.restore();
+    };
+
+    const drawLine = (guide: GuideLine, isPreview: boolean, isHovered: boolean) => {
       const hex = resolveUiColor(guide.color ?? this.guideColor);
       const style = guide.style ?? this.guideStyle;
       const opacity = guide.opacity ?? this.guideOpacity;
@@ -2125,74 +2556,271 @@ export class ViewportModule implements PrymaModule {
       const r = parseInt(clean.slice(0, 2), 16);
       const g = parseInt(clean.slice(2, 4), 16);
       const b = parseInt(clean.slice(4, 6), 16);
+      const rr = Number.isNaN(r) ? 56 : r;
+      const gg = Number.isNaN(g) ? 189 : g;
+      const bb = Number.isNaN(b) ? 248 : b;
       const baseAlpha = opacity / 100;
-      const alpha = isPreview ? Math.max(0.8, baseAlpha) : baseAlpha;
+      const alpha = isPreview
+        ? Math.max(0.8, baseAlpha)
+        : isHovered
+          ? Math.min(1, Math.max(baseAlpha + 0.25, 0.9))
+          : baseAlpha;
 
       const dashPattern =
         style === "dotted" ? [2, 3] : style === "dashed" ? [7, 4] : [];
+      const appliedDash =
+        isPreview && dashPattern.length === 0 ? [4, 3] : dashPattern;
 
-      ctx.strokeStyle = `rgba(${Number.isNaN(r) ? 56 : r}, ${Number.isNaN(g) ? 189 : g}, ${Number.isNaN(b) ? 248 : b}, ${alpha})`;
-      ctx.setLineDash(isPreview && dashPattern.length === 0 ? [4, 3] : dashPattern);
-      ctx.beginPath();
+      const traceGuidePath = (): boolean => {
+        ctx.beginPath();
+        if (isAngledGuide(guide)) {
+          const rad = ((guide.angleDeg as number) * Math.PI) / 180;
+          const ux = Math.cos(rad);
+          const uy = Math.sin(rad);
+          const sx = drawX + guide.pos * this.zoom;
+          const sy = drawY + (guide.anchorY ?? 0) * this.zoom;
+          const seg = clipInfiniteLineToRect(
+            sx,
+            sy,
+            ux,
+            uy,
+            -4,
+            -4,
+            this.viewWidth + 4,
+            this.viewHeight + 4
+          );
+          if (!seg) return false;
+          ctx.moveTo(seg.x0, seg.y0);
+          ctx.lineTo(seg.x1, seg.y1);
+        } else if (guide.axis === "x") {
+          const gx = Math.round(drawX + guide.pos * this.zoom) + 0.5;
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, this.viewHeight);
+        } else {
+          const gy = Math.round(drawY + guide.pos * this.zoom) + 0.5;
+          ctx.moveTo(0, gy);
+          ctx.lineTo(this.viewWidth, gy);
+        }
+        return true;
+      };
 
-      if (guide.angleDeg !== undefined && guide.angleDeg !== 0 && guide.angleDeg !== 90) {
-        const rad = (guide.angleDeg * Math.PI) / 180;
-        const ux = Math.cos(rad);
-        const uy = Math.sin(rad);
-        const sx = drawX + guide.pos * this.zoom;
-        const sy = drawY + (guide.anchorY ?? 0) * this.zoom;
-        ctx.moveTo(sx - ux * span, sy - uy * span);
-        ctx.lineTo(sx + ux * span, sy + uy * span);
-      } else if (guide.axis === "x") {
-        const gx = Math.round(drawX + guide.pos * this.zoom) + 0.5;
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, this.viewHeight);
-      } else {
-        const gy = Math.round(drawY + guide.pos * this.zoom) + 0.5;
-        ctx.moveTo(0, gy);
-        ctx.lineTo(this.viewWidth, gy);
+      ctx.setLineDash(appliedDash);
+      if (isHovered && !isPreview) {
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = `rgba(${rr}, ${gg}, ${bb}, ${alpha * 0.28})`;
+        if (traceGuidePath()) ctx.stroke();
       }
-      ctx.stroke();
 
-      if (isPreview) {
-        const label =
-          guide.angleDeg !== undefined && guide.angleDeg !== 0 && guide.angleDeg !== 90
-            ? `${Math.round(guide.angleDeg * 10) / 10}°`
-            : `${guide.axis.toUpperCase()}: ${guide.pos}px`;
-        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
-        const w = ctx.measureText(label).width + 10;
-        const bx =
-          guide.axis === "x"
-            ? Math.min(
-                this.viewWidth - w - 6,
-                Math.max(24, Math.round(drawX + guide.pos * this.zoom) + 6)
-              )
-            : 26;
-        const by =
-          guide.axis === "y"
-            ? Math.min(
-                this.viewHeight - 24,
-                Math.max(26, Math.round(drawY + guide.pos * this.zoom) + 6)
-              )
-            : 26;
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = `rgba(${rr}, ${gg}, ${bb}, ${alpha})`;
+      if (traceGuidePath()) ctx.stroke();
+
+      if (guide.label) {
+        drawFlag(guide, hex, alpha, isHovered || isPreview);
+      }
+
+      if (isPreview && !isAngledGuide(guide)) {
+        const label = `${guide.axis.toUpperCase()}: ${guide.pos}px`;
+        ctx.font = GUIDE_FLAG_FONT;
+        const w = Math.ceil(ctx.measureText(label).width) + 10;
+        const h = 18;
+        const offset = 12;
+        const cursorX = this.guidePreviewCursor?.x ?? this.mouseViewX;
+        const cursorY = this.guidePreviewCursor?.y ?? this.mouseViewY;
+        const isLeftHanded = this.hub.handedness === "left";
+
+        // Place badge away from the working hand: top-left for right-handed, top-right for left-handed
+        let bx = isLeftHanded ? cursorX + offset : cursorX - w - offset;
+        if (isLeftHanded && bx + w > this.viewWidth - 6) {
+          bx = cursorX - w - offset;
+        } else if (!isLeftHanded && bx < 24) {
+          bx = cursorX + offset;
+        }
+
+        let by = cursorY - h - offset;
+        if (by < 24) {
+          by = cursorY + offset;
+        }
+
+        bx = Math.round(Math.min(this.viewWidth - w - 6, Math.max(24, bx)));
+        by = Math.round(Math.min(this.viewHeight - h - 6, Math.max(24, by)));
+
         ctx.setLineDash([]);
         ctx.fillStyle = "rgba(22, 22, 26, 0.92)";
-        ctx.fillRect(bx, by, w, 18);
+        ctx.fillRect(bx, by, w, h);
         ctx.strokeStyle = hex;
-        ctx.strokeRect(bx + 0.5, by + 0.5, w - 1, 17);
+        ctx.strokeRect(bx + 0.5, by + 0.5, w - 1, h - 1);
         ctx.fillStyle = "#e0f2fe";
+        ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText(label, bx + 5, by + 9);
+        ctx.fillText(label, bx + 5, by + h / 2);
       }
     };
 
+    const hoverId =
+      this.activeTool === "move" && !this.guidePreview
+        ? this.hoveredGuideId
+        : null;
+    let hoveredGuide: GuideLine | null = null;
     for (let i = 0; i < this.guides.length; i++) {
-      drawLine(this.guides[i], false);
+      const guide = this.guides[i];
+      if (hoverId !== null && guide.id === hoverId) {
+        hoveredGuide = guide;
+        continue;
+      }
+      drawLine(guide, false, false);
+    }
+    if (hoveredGuide) {
+      drawLine(hoveredGuide, false, true);
     }
     if (this.guidePreview) {
-      drawLine(this.guidePreview, true);
+      drawLine(this.guidePreview, true, false);
     }
 
+    ctx.restore();
+  }
+
+  private renderGridGuidelines(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number,
+    docW: number,
+    docH: number,
+    mode: GridGuidelineMode,
+    vSteps: GridGuidelineSteps | undefined,
+    hSteps: GridGuidelineSteps | undefined,
+    diagStep: number | null
+  ): void {
+    const minY = Math.max(0, drawY);
+    const maxY = Math.min(this.viewHeight, drawY + drawH);
+    const minX = Math.max(0, drawX);
+    const maxX = Math.min(this.viewWidth, drawX + drawW);
+    if (maxX <= minX || maxY <= minY) return;
+
+    const hex = resolveUiColor(this.guideColor);
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    const strokeStyle = `rgba(${Number.isNaN(r) ? 56 : r}, ${Number.isNaN(g) ? 189 : g}, ${Number.isNaN(b) ? 248 : b}, ${this.guideOpacity / 100})`;
+    const dashPattern =
+      this.guideStyle === "dotted"
+        ? [2, 3]
+        : this.guideStyle === "dashed"
+          ? [7, 4]
+          : [];
+
+    if (mode === "ortho") {
+      const collectSteps = (steps?: GridGuidelineSteps): number[] => {
+        if (!steps) return [];
+        const out: number[] = [];
+        for (let i = 0; i < steps.length; i++) {
+          const v = steps[i];
+          if (typeof v === "number" && Number.isFinite(v) && v >= 1) {
+            out.push(Math.round(v));
+          }
+        }
+        return out;
+      };
+
+      const firstSteps = collectSteps(vSteps);
+      const secondSteps = collectSteps(hSteps);
+      if (firstSteps.length === 0 && secondSteps.length === 0) return;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1;
+      ctx.setLineDash(dashPattern);
+
+      if (firstSteps.length > 0) {
+        let x = 0;
+        let idx = 0;
+        let lastGx = Number.NaN;
+        while (true) {
+          x += firstSteps[idx];
+          if (x >= docW) break;
+          const gx = Math.round(drawX + x * this.zoom) + 0.5;
+          if (gx >= -1 && gx <= this.viewWidth + 1 && gx !== lastGx) {
+            lastGx = gx;
+            ctx.moveTo(gx, minY);
+            ctx.lineTo(gx, maxY);
+          }
+          idx = (idx + 1) % firstSteps.length;
+        }
+      }
+
+      if (secondSteps.length > 0) {
+        let y = 0;
+        let idx = 0;
+        let lastGy = Number.NaN;
+        while (true) {
+          y += secondSteps[idx];
+          if (y >= docH) break;
+          const gy = Math.round(drawY + y * this.zoom) + 0.5;
+          if (gy >= -1 && gy <= this.viewHeight + 1 && gy !== lastGy) {
+            lastGy = gy;
+            ctx.moveTo(minX, gy);
+            ctx.lineTo(maxX, gy);
+          }
+          idx = (idx + 1) % secondSteps.length;
+        }
+      }
+
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Thin 1px screen-space diagonal / isometric grid (1:1, 2:1, 3:1)
+    // Single tile width snapped to a multiple of 2*k guarantees every crossing
+    // lands strictly on an integer pixel-grid corner intersection.
+    const step = normalizeGridGuidelineDiag(diagStep, mode);
+    if (step === null || step * this.zoom < 2) return;
+    const k = mode === "1:1" ? 1 : mode === "2:1" ? 2 : 3;
+
+    const yVisMin = Math.max(0, (minY - drawY) / this.zoom);
+    const yVisMax = Math.min(docH, (maxY - drawY) / this.zoom);
+    const xVisMin = Math.max(0, (minX - drawX) / this.zoom);
+    const xVisMax = Math.min(docW, (maxX - drawX) / this.zoom);
+    if (yVisMax <= yVisMin || xVisMax <= xVisMin) return;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(minX, minY, maxX - minX, maxY - minY);
+    ctx.clip();
+
+    // Single path stroke guarantees uniform opacity even where / and \ cross.
+    // +0.5 offset aligns vector crossings precisely onto the pixel-grid lines.
+    ctx.beginPath();
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = 1;
+    ctx.setLineDash(dashPattern);
+
+    const ox = drawX + 0.5;
+    const oy = drawY + 0.5;
+    const sy0 = oy + yVisMin * this.zoom;
+    const sy1 = oy + yVisMax * this.zoom;
+
+    // / ascending lines: x(y) = a - k * y
+    const slashStart = Math.floor((xVisMin + k * yVisMin) / step) * step;
+    const slashEnd = xVisMax + k * yVisMax;
+    for (let a = slashStart; a <= slashEnd; a += step) {
+      ctx.moveTo(ox + (a - k * yVisMin) * this.zoom, sy0);
+      ctx.lineTo(ox + (a - k * yVisMax) * this.zoom, sy1);
+    }
+
+    // \ descending lines: x(y) = a + k * y
+    const backStart = Math.floor((xVisMin - k * yVisMax) / step) * step;
+    const backEnd = xVisMax - k * yVisMin;
+    for (let a = backStart; a <= backEnd; a += step) {
+      ctx.moveTo(ox + (a + k * yVisMin) * this.zoom, sy0);
+      ctx.lineTo(ox + (a + k * yVisMax) * this.zoom, sy1);
+    }
+
+    ctx.stroke();
     ctx.restore();
   }
 

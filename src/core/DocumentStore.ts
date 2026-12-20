@@ -10,6 +10,9 @@ import {
 } from "./historySerializer";
 import {
   DEFAULT_GUIDE_COLOR,
+  normalizeGridGuidelineDiag,
+  normalizeGridGuidelineMode,
+  normalizeGridGuidelineSteps,
   packRgba,
   type BlendMode,
   type DocumentNode,
@@ -802,12 +805,27 @@ export class DocumentStore {
   }
 
   updateRulerSettings(patch: Partial<RulerSettings>): void {
+    const nextMode = normalizeGridGuidelineMode(
+      patch.gridGuideMode ?? this.state.rulers.gridGuideMode
+    );
+    const nextDiagRaw =
+      "gridGuideDiag" in patch
+        ? patch.gridGuideDiag
+        : this.state.rulers.gridGuideDiag;
     this.state.rulers = {
       ...this.state.rulers,
       ...patch,
       guides: patch.guides
         ? patch.guides.map((g) => ({ ...g }))
         : this.state.rulers.guides,
+      gridGuideMode: nextMode,
+      gridGuideV: patch.gridGuideV
+        ? normalizeGridGuidelineSteps(patch.gridGuideV)
+        : normalizeGridGuidelineSteps(this.state.rulers.gridGuideV),
+      gridGuideH: patch.gridGuideH
+        ? normalizeGridGuidelineSteps(patch.gridGuideH)
+        : normalizeGridGuidelineSteps(this.state.rulers.gridGuideH),
+      gridGuideDiag: normalizeGridGuidelineDiag(nextDiagRaw, nextMode),
     };
   }
 
@@ -831,6 +849,67 @@ export class DocumentStore {
     this.state.references = references;
     if (emit) {
       this.events.emit("refboard:changed", {});
+      this.events.emit("document:dirty", {});
+    }
+  }
+
+  getSymmetryState(): DocumentState["symmetry"] {
+    return this.state.symmetry;
+  }
+
+  getActiveSymmetrySource(): DocumentState["symmetry"]["sources"][number] | null {
+    const sym = this.state.symmetry;
+    if (!sym || !sym.enabled || !sym.activeSourceId) return null;
+    return sym.sources.find((s) => s.id === sym.activeSourceId) ?? null;
+  }
+
+  /**
+   * Updates the document's symmetry state.
+   * When enabling symmetry or switching active source/preset while a selection exists,
+   * clears the selection automatically to prevent overlapping selection zones.
+   */
+  setSymmetryState(
+    next: DocumentState["symmetry"],
+    options?: { emit?: boolean; markDirty?: boolean }
+  ): void {
+    const prev = this.state.symmetry;
+    const prevActive =
+      prev?.enabled && prev.activeSourceId
+        ? prev.sources.find((s) => s.id === prev.activeSourceId) ?? null
+        : null;
+    const nextActive =
+      next.enabled && next.activeSourceId
+        ? next.sources.find((s) => s.id === next.activeSourceId) ?? null
+        : null;
+
+    const shouldClearSelection =
+      next.enabled &&
+      this.state.hasSelection &&
+      (!prev?.enabled ||
+        prevActive?.id !== nextActive?.id ||
+        prevActive?.preset !== nextActive?.preset ||
+        prevActive?.cx !== nextActive?.cx ||
+        prevActive?.cy !== nextActive?.cy);
+
+    this.state.symmetry = {
+      enabled: Boolean(next.enabled),
+      activeSourceId: next.activeSourceId,
+      sources: next.sources.map((s) => ({
+        ...s,
+        cx: Math.round(s.cx),
+        cy: Math.round(s.cy),
+      })),
+    };
+
+    if (shouldClearSelection) {
+      this.clearSelection();
+    }
+
+    if (options?.markDirty !== false) {
+      this.markActiveDirty();
+    }
+    if (options?.emit !== false) {
+      this.events.emit("symmetry:changed", { state: this.state.symmetry });
       this.events.emit("document:dirty", {});
     }
   }
@@ -901,6 +980,11 @@ export class DocumentStore {
         guideStyle: "solid",
         guideOpacity: 85,
         guides: [],
+        gridGuideVisible: true,
+        gridGuideMode: "ortho",
+        gridGuideV: [null, null, null, null],
+        gridGuideH: [null, null, null, null],
+        gridGuideDiag: null,
       },
       timeline: {
         version: 1,
@@ -913,6 +997,11 @@ export class DocumentStore {
         activeRangeId: null,
       },
       references: [],
+      symmetry: {
+        enabled: false,
+        activeSourceId: null,
+        sources: [],
+      },
     };
   }
 

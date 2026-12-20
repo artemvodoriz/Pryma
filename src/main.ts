@@ -9,6 +9,7 @@ import { HistoryModule } from "./modules/history";
 import { LayersModule } from "./modules/layers";
 import { RefBoardModule } from "./modules/refboard";
 import { RulersModule } from "./modules/rulers";
+import { SymmetryModule } from "./modules/symmetry";
 import { TimelineModule } from "./modules/timeline";
 import { ToolsModule } from "./modules/tools";
 import { TransformModule } from "./modules/transform";
@@ -31,6 +32,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new ColorModule());
   hub.registry.register(new LayersModule());
   hub.registry.register(new RefBoardModule());
+  hub.registry.register(new SymmetryModule());
   hub.registry.register(new TimelineModule());
   hub.registry.register(new HistoryModule());
 

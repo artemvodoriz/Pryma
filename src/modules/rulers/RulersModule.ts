@@ -5,15 +5,26 @@ import {
   CURSOR_MOVE,
   CURSOR_NS_RESIZE,
   CURSOR_POINTER,
+  findGuideAtViewportPoint,
+  getDiagonalGridStepUnit,
+  GRID_GUIDELINE_MAX_STEP,
   getGuideColors,
+  GUIDE_FLAG_FONT,
+  isAngledGuide,
   isInputFocused,
+  normalizeGridGuidelineDiag,
+  normalizeGridGuidelineMode,
+  normalizeGridGuidelineSteps,
   resolveUiColor,
   setIcon,
+  type GridGuidelineMode,
+  type GridGuidelineSteps,
   type GuideLine,
   type GuideLineStyle,
   type PixelGridMode,
   type PrymaHub,
   type PrymaModule,
+  type RulerUnit,
   type ToggleSwitchHandle,
   type ToolId,
   type ViewportTransform,
@@ -22,6 +33,7 @@ import {
 const RULER_SIZE = 18;
 const SNAP_PRESETS = [2, 5, 10, 16, 32];
 const TICK_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+const PERCENT_TICK_STEPS = [1, 2, 5, 10, 20, 25, 50, 100];
 
 interface AngleVisualOption {
   id: string;
@@ -107,6 +119,8 @@ interface DragGuideState {
   guide: GuideLine;
   isNew: boolean;
   overRuler: boolean;
+  cursorX: number;
+  cursorY: number;
   startClientX: number;
   startClientY: number;
   startDocX: number;
@@ -143,10 +157,24 @@ export class RulersModule implements PrymaModule {
   private readonly guideStyleBtns = new Map<GuideLineStyle, HTMLButtonElement>();
   private guideOpacityInput!: HTMLInputElement;
   private clearGuidesBtn!: HTMLButtonElement;
+  private gridGuideSwitch!: ToggleSwitchHandle;
+  private gridGuideVisible = true;
+  private readonly gridGuideModeBtns = new Map<GridGuidelineMode, HTMLButtonElement>();
+  private gridGuideMode: GridGuidelineMode = "ortho";
+  private gridGuideOrthoEl!: HTMLElement;
+  private gridGuideDiagEl!: HTMLElement;
+  private gridGuideDiagInput!: HTMLInputElement;
+  private gridGuideDiagReadout!: HTMLElement;
+  private readonly gridGuideVInputs: HTMLInputElement[] = [];
+  private readonly gridGuideHInputs: HTMLInputElement[] = [];
+  private gridGuideV: GridGuidelineSteps = [null, null, null, null];
+  private gridGuideH: GridGuidelineSteps = [null, null, null, null];
+  private gridGuideDiag: number | null = null;
   private popoverOpen = false;
 
   private visible = true;
   private guidesVisible = true;
+  private unit: RulerUnit = "px";
   private snapStep = 5;
   private guideColor = "#38bdf8";
   private guideStyle: GuideLineStyle = "solid";
@@ -167,6 +195,7 @@ export class RulersModule implements PrymaModule {
 
   private guides: GuideLine[] = [];
   private dragGuide: DragGuideState | null = null;
+  private isSpaceDown = false;
   private guideContextMenu: HTMLElement | null = null;
   private guideMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
   private rafId = 0;
@@ -408,9 +437,185 @@ export class RulersModule implements PrymaModule {
       this.clearGuidesBtn
     );
 
+    this.gridGuideSwitch = createToggleSwitch({
+      label: "Show Grid Guideline",
+      checked: this.gridGuideVisible,
+      title: "Show / Hide Grid Guideline without clearing settings",
+      onChange: (checked) => this.setGridGuideVisible(checked),
+    });
+
+    const gridGuideModeRow = document.createElement("div");
+    gridGuideModeRow.className = "pryma-ruler-grid-mode-row";
+    const gridGuideModes: Array<{
+      mode: GridGuidelineMode;
+      label: string;
+      title: string;
+    }> = [
+      { mode: "ortho", label: "0°/90°", title: "Orthogonal grid (0° / 90°)" },
+      { mode: "1:1", label: "1:1", title: "Diagonal pixel grid (1:1 step)" },
+      { mode: "2:1", label: "2:1", title: "Isometric pixel grid (2:1 step)" },
+      {
+        mode: "3:1",
+        label: "3:1",
+        title: "Low-angle isometric pixel grid (3:1 step)",
+      },
+    ];
+    for (const def of gridGuideModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => this.setGridGuideMode(def.mode));
+      this.gridGuideModeBtns.set(def.mode, btn);
+      gridGuideModeRow.appendChild(btn);
+    }
+
+    const buildGridStepsRow = (
+      labelText: string,
+      axisLabel: string,
+      inputs: HTMLInputElement[],
+      getSteps: () => GridGuidelineSteps
+    ): [HTMLElement, HTMLElement] => {
+      const label = document.createElement("div");
+      label.className = "pryma-ruler-popover-label";
+      label.textContent = labelText;
+
+      const row = document.createElement("div");
+      row.className = "pryma-ruler-grid-steps-row";
+
+      for (let i = 0; i < 4; i++) {
+        const input = document.createElement("input");
+        input.type = "number";
+        input.min = "1";
+        input.max = String(GRID_GUIDELINE_MAX_STEP);
+        input.step = "1";
+        input.placeholder = "—";
+        input.className = "pryma-option-input pryma-ruler-grid-step-input";
+        input.title = `${axisLabel} step ${i + 1} (px)`;
+        input.setAttribute("aria-label", `${axisLabel} step ${i + 1} in pixels`);
+
+        const parseValue = (): number | null => {
+          const raw = input.value.trim();
+          if (raw === "") return null;
+          const parsed = Number(raw);
+          if (!Number.isFinite(parsed)) return null;
+          const rounded = Math.round(parsed);
+          if (rounded < 1) return null;
+          return Math.min(GRID_GUIDELINE_MAX_STEP, rounded);
+        };
+
+        input.addEventListener("input", () => {
+          const steps = getSteps();
+          steps[i] = parseValue();
+          this.persistToDocument();
+          this.emitGuides();
+        });
+
+        input.addEventListener("change", () => {
+          const steps = getSteps();
+          const next = parseValue();
+          steps[i] = next;
+          input.value = next === null ? "" : String(next);
+          this.persistToDocument();
+          this.emitGuides();
+        });
+
+        inputs.push(input);
+        row.appendChild(input);
+      }
+
+      return [label, row];
+    };
+
+    const [row1Label, row1] = buildGridStepsRow(
+      "Vertical (px)",
+      "Vertical grid",
+      this.gridGuideVInputs,
+      () => this.gridGuideV
+    );
+    const [row2Label, row2] = buildGridStepsRow(
+      "Horizontal (px)",
+      "Horizontal grid",
+      this.gridGuideHInputs,
+      () => this.gridGuideH
+    );
+
+    this.gridGuideOrthoEl = document.createElement("div");
+    this.gridGuideOrthoEl.className = "pryma-ruler-grid-section";
+    this.gridGuideOrthoEl.append(row1Label, row1, row2Label, row2);
+
+    this.gridGuideDiagEl = document.createElement("div");
+    this.gridGuideDiagEl.className = "pryma-ruler-grid-section";
+
+    const diagLabel = document.createElement("div");
+    diagLabel.className = "pryma-ruler-popover-label";
+    diagLabel.textContent = "Tile Width (px)";
+
+    const diagRow = document.createElement("div");
+    diagRow.className = "pryma-ruler-grid-diag-row";
+
+    this.gridGuideDiagInput = document.createElement("input");
+    this.gridGuideDiagInput.type = "number";
+    this.gridGuideDiagInput.placeholder = "—";
+    this.gridGuideDiagInput.className = "pryma-option-input pryma-ruler-grid-diag-input";
+    this.gridGuideDiagInput.title = "Isometric diamond tile width (px)";
+    this.gridGuideDiagInput.setAttribute(
+      "aria-label",
+      "Isometric diamond tile width in pixels"
+    );
+
+    const parseDiagInput = (): number | null => {
+      const raw = this.gridGuideDiagInput.value.trim();
+      if (raw === "") return null;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return null;
+      return normalizeGridGuidelineDiag(parsed, this.gridGuideMode);
+    };
+
+    this.gridGuideDiagInput.addEventListener("input", () => {
+      this.gridGuideDiag = parseDiagInput();
+      this.syncGridGuideDiagReadout();
+      this.persistToDocument();
+      this.emitGuides();
+    });
+
+    this.gridGuideDiagInput.addEventListener("change", () => {
+      const next = parseDiagInput();
+      this.gridGuideDiag = next;
+      this.gridGuideDiagInput.value = next === null ? "" : String(next);
+      this.syncGridGuideDiagReadout();
+      this.persistToDocument();
+      this.emitGuides();
+    });
+
+    this.gridGuideDiagReadout = document.createElement("span");
+    this.gridGuideDiagReadout.className = "pryma-ruler-grid-diag-readout";
+    this.gridGuideDiagReadout.title =
+      "Drag left/right to adjust tile size (Shift for faster)";
+    attachLabelScrub(this.gridGuideDiagReadout, this.gridGuideDiagInput, {
+      pixelsPerStep: 6,
+      shiftMultiplier: 4,
+      fallbackValue: 0,
+      dispatchChangeLive: true,
+    });
+
+    diagRow.append(this.gridGuideDiagInput, this.gridGuideDiagReadout);
+    this.gridGuideDiagEl.append(diagLabel, diagRow);
+
+    this.syncGridGuideModeUI();
+
+    const gridGuideBlock = createBlock(
+      "Grid Guideline",
+      this.gridGuideSwitch.row,
+      gridGuideModeRow,
+      this.gridGuideOrthoEl,
+      this.gridGuideDiagEl
+    );
+
     const form = document.createElement("div");
     form.className = "pryma-modal-form";
-    form.append(rulersBlock, gridBlock, guidesBlock);
+    form.append(rulersBlock, gridBlock, guidesBlock, gridGuideBlock);
 
     this.popoverEl.append(title, form);
 
@@ -488,6 +693,8 @@ export class RulersModule implements PrymaModule {
     const { rulers } = this.hub.doc.getState();
     this.visible = rulers.rulersVisible;
     this.guidesVisible = rulers.guidesVisible;
+    this.unit = rulers.unit === "percent" ? "percent" : "px";
+    this.syncUnitCorner();
     this.gridMode = rulers.pixelGridMode;
     this.snapStep = rulers.snapStep;
     this.snapInput.value = String(rulers.snapStep);
@@ -497,6 +704,17 @@ export class RulersModule implements PrymaModule {
     this.guideOpacity = rulers.guideOpacity;
     this.guideOpacityInput.value = String(rulers.guideOpacity);
     this.guides = rulers.guides.map((g) => ({ ...g }));
+    this.gridGuideVisible = rulers.gridGuideVisible ?? true;
+    this.gridGuideSwitch.setChecked(this.gridGuideVisible);
+    this.gridGuideMode = normalizeGridGuidelineMode(rulers.gridGuideMode);
+    this.gridGuideV = normalizeGridGuidelineSteps(rulers.gridGuideV);
+    this.gridGuideH = normalizeGridGuidelineSteps(rulers.gridGuideH);
+    this.gridGuideDiag = normalizeGridGuidelineDiag(
+      rulers.gridGuideDiag,
+      this.gridGuideMode
+    );
+    this.syncGridGuideModeUI();
+    this.syncGridGuideInputs();
     this.syncGridButtons();
     this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
     this.syncSnapButtons();
@@ -510,13 +728,88 @@ export class RulersModule implements PrymaModule {
     this.hub.doc.updateRulerSettings({
       rulersVisible: this.visible,
       guidesVisible: this.guidesVisible,
+      unit: this.unit,
       pixelGridMode: this.gridMode,
       snapStep: this.snapStep,
       guideColor: this.guideColor,
       guideStyle: this.guideStyle,
       guideOpacity: this.guideOpacity,
       guides: this.guides,
+      gridGuideVisible: this.gridGuideVisible,
+      gridGuideMode: this.gridGuideMode,
+      gridGuideV: [...this.gridGuideV],
+      gridGuideH: [...this.gridGuideH],
+      gridGuideDiag: this.gridGuideDiag,
     });
+  }
+
+  private setGridGuideVisible(next: boolean): void {
+    if (this.gridGuideVisible === next) return;
+    this.gridGuideVisible = next;
+    this.gridGuideSwitch.setChecked(next);
+    this.persistToDocument();
+    this.emitGuides();
+  }
+
+  private setGridGuideMode(mode: GridGuidelineMode): void {
+    if (this.gridGuideMode === mode) return;
+    this.gridGuideMode = mode;
+    if (mode !== "ortho" && this.gridGuideDiag !== null) {
+      this.gridGuideDiag = normalizeGridGuidelineDiag(this.gridGuideDiag, mode);
+    }
+    this.syncGridGuideModeUI();
+    this.syncGridGuideInputs();
+    this.persistToDocument();
+    this.emitGuides();
+  }
+
+  private syncGridGuideDiagReadout(): void {
+    if (this.gridGuideMode === "ortho") return;
+    const unit = getDiagonalGridStepUnit(this.gridGuideMode);
+    const k = unit / 2;
+    if (this.gridGuideDiag === null) {
+      this.gridGuideDiagReadout.textContent = `step ×${unit}`;
+      return;
+    }
+    const tileW = this.gridGuideDiag;
+    const tileH = tileW / k;
+    this.gridGuideDiagReadout.textContent = `→ ${tileW}×${tileH} px`;
+  }
+
+  private syncGridGuideModeUI(): void {
+    for (const [mode, btn] of this.gridGuideModeBtns) {
+      btn.classList.toggle("is-active", mode === this.gridGuideMode);
+    }
+    const isOrtho = this.gridGuideMode === "ortho";
+    this.gridGuideOrthoEl.style.display = isOrtho ? "flex" : "none";
+    this.gridGuideDiagEl.style.display = isOrtho ? "none" : "flex";
+    if (!isOrtho) {
+      const unit = getDiagonalGridStepUnit(this.gridGuideMode);
+      const maxVal = Math.floor(GRID_GUIDELINE_MAX_STEP / unit) * unit;
+      this.gridGuideDiagInput.min = String(unit);
+      this.gridGuideDiagInput.step = String(unit);
+      this.gridGuideDiagInput.max = String(maxVal);
+      this.gridGuideDiagInput.title = `Tile width in px (multiple of ${unit} so crossings align to pixels)`;
+      this.syncGridGuideDiagReadout();
+    }
+  }
+
+  private syncGridGuideInputs(): void {
+    for (let i = 0; i < 4; i++) {
+      if (this.gridGuideVInputs[i]) {
+        this.gridGuideVInputs[i].value =
+          this.gridGuideV[i] === null ? "" : String(this.gridGuideV[i]);
+      }
+      if (this.gridGuideHInputs[i]) {
+        this.gridGuideHInputs[i].value =
+          this.gridGuideH[i] === null ? "" : String(this.gridGuideH[i]);
+      }
+    }
+    if (this.gridGuideDiagInput) {
+      this.gridGuideDiagInput.value =
+        this.gridGuideDiag === null ? "" : String(this.gridGuideDiag);
+    }
+    this.syncGridGuideDiagReadout();
   }
 
   private syncSnapButtons(): void {
@@ -547,6 +840,10 @@ export class RulersModule implements PrymaModule {
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !isInputFocused(e.target)) {
+        this.isSpaceDown = true;
+      }
+
       if (e.key === "Escape") {
         if (this.guideContextMenu) {
           this.closeGuideContextMenu();
@@ -570,6 +867,16 @@ export class RulersModule implements PrymaModule {
         e.preventDefault();
         this.setGuidesVisible(!this.guidesVisible);
       }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        this.isSpaceDown = false;
+      }
+    };
+
+    const onWindowBlur = () => {
+      this.isSpaceDown = false;
     };
 
     const onWindowPointerDown = (e: PointerEvent) => {
@@ -624,7 +931,14 @@ export class RulersModule implements PrymaModule {
       !target.classList.contains("pryma-ruler");
 
     const onViewportCaptureDown = (e: PointerEvent) => {
-      if (!this.guidesVisible || e.button !== 0 || this.activeTool !== "move") return;
+      if (
+        !this.guidesVisible ||
+        e.button !== 0 ||
+        this.activeTool !== "move" ||
+        this.isSpaceDown
+      ) {
+        return;
+      }
       if (!isViewportCanvasTarget(e.target)) return;
 
       const hit = this.findAnyGuideAtScreen(e.clientX, e.clientY);
@@ -668,14 +982,40 @@ export class RulersModule implements PrymaModule {
       this.leftCanvas.style.cursor = hitY ? CURSOR_NS_RESIZE : CURSOR_EW_RESIZE;
     };
 
+    const onTopContextMenu = (e: MouseEvent) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.openRulerContextMenu("x", e.clientX, e.clientY);
+    };
+
+    const onLeftContextMenu = (e: MouseEvent) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.openRulerContextMenu("y", e.clientX, e.clientY);
+    };
+
+    const onCornerContextMenu = (e: MouseEvent) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.openRulerContextMenu(null, e.clientX, e.clientY);
+    };
+
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
     window.addEventListener("pointerdown", onWindowPointerDown);
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
     this.topCanvas.addEventListener("pointerdown", onTopPointerDown);
     this.topCanvas.addEventListener("pointermove", onTopPointerMove);
+    this.topCanvas.addEventListener("contextmenu", onTopContextMenu);
     this.leftCanvas.addEventListener("pointerdown", onLeftPointerDown);
     this.leftCanvas.addEventListener("pointermove", onLeftPointerMove);
+    this.leftCanvas.addEventListener("contextmenu", onLeftContextMenu);
+    this.cornerEl.addEventListener("contextmenu", onCornerContextMenu);
     this.hub.ui.viewport.addEventListener(
       "pointerdown",
       onViewportCaptureDown,
@@ -693,13 +1033,18 @@ export class RulersModule implements PrymaModule {
       }),
       () => {
         window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onWindowBlur);
         window.removeEventListener("pointerdown", onWindowPointerDown);
         window.removeEventListener("pointermove", onWindowPointerMove);
         window.removeEventListener("pointerup", onWindowPointerUp);
         this.topCanvas.removeEventListener("pointerdown", onTopPointerDown);
         this.topCanvas.removeEventListener("pointermove", onTopPointerMove);
+        this.topCanvas.removeEventListener("contextmenu", onTopContextMenu);
         this.leftCanvas.removeEventListener("pointerdown", onLeftPointerDown);
         this.leftCanvas.removeEventListener("pointermove", onLeftPointerMove);
+        this.leftCanvas.removeEventListener("contextmenu", onLeftContextMenu);
+        this.cornerEl.removeEventListener("contextmenu", onCornerContextMenu);
         this.hub.ui.viewport.removeEventListener(
           "pointerdown",
           onViewportCaptureDown,
@@ -756,28 +1101,34 @@ export class RulersModule implements PrymaModule {
     clientX: number,
     clientY: number
   ): GuideLine | null {
+    if (!this.hub.doc.hasActiveDocument()) return null;
     const rect = this.hub.ui.viewport.getBoundingClientRect();
     const { panX, panY, zoom } = this.transform;
-    const threshold = 5;
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const drawX = Math.round(panX);
+    const drawY = Math.round(panY);
+    const doc = this.hub.doc.getState();
+    const drawW = doc.width * zoom;
+    const drawH = doc.height * zoom;
 
-    for (const g of this.guides) {
-      if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) {
-        const rad = (g.angleDeg * Math.PI) / 180;
-        const ux = Math.cos(rad);
-        const uy = Math.sin(rad);
-        const sx = rect.left + panX + g.pos * zoom;
-        const sy = rect.top + panY + (g.anchorY ?? 0) * zoom;
-        const dist = Math.abs((clientX - sx) * uy - (clientY - sy) * ux);
-        if (dist <= threshold) return g;
-      } else if (g.axis === "x") {
-        const sx = rect.left + panX + g.pos * zoom;
-        if (Math.abs(clientX - sx) <= threshold) return g;
-      } else {
-        const sy = rect.top + panY + g.pos * zoom;
-        if (Math.abs(clientY - sy) <= threshold) return g;
-      }
-    }
-    return null;
+    this.topCtx.save();
+    this.topCtx.font = GUIDE_FLAG_FONT;
+    const hit = findGuideAtViewportPoint(
+      this.guides,
+      mx,
+      my,
+      drawX,
+      drawY,
+      drawW,
+      drawH,
+      zoom,
+      (text) => this.topCtx.measureText(text).width,
+      undefined,
+      { width: this.transform.viewWidth, height: this.transform.viewHeight }
+    );
+    this.topCtx.restore();
+    return hit ? hit.guide : null;
   }
 
   private startGuideDrag(
@@ -800,6 +1151,8 @@ export class RulersModule implements PrymaModule {
       guide,
       isNew,
       overRuler: isNew,
+      cursorX: e.clientX - rect.left,
+      cursorY: e.clientY - rect.top,
       startClientX: e.clientX,
       startClientY: e.clientY,
       startDocX,
@@ -809,10 +1162,7 @@ export class RulersModule implements PrymaModule {
       moved: false,
     };
 
-    const isAngled =
-      guide.angleDeg !== undefined &&
-      guide.angleDeg !== 0 &&
-      guide.angleDeg !== 90;
+    const isAngled = isAngledGuide(guide);
     document.body.style.cursor = isAngled
       ? CURSOR_MOVE
       : guide.axis === "x"
@@ -837,10 +1187,7 @@ export class RulersModule implements PrymaModule {
       this.dragGuide.moved = true;
     }
 
-    const isAngled =
-      guide.angleDeg !== undefined &&
-      guide.angleDeg !== 0 &&
-      guide.angleDeg !== 90;
+    const isAngled = isAngledGuide(guide);
 
     if (isAngled) {
       const currDocX = (e.clientX - rect.left - panX) / zoom;
@@ -856,25 +1203,32 @@ export class RulersModule implements PrymaModule {
       }
       guide.pos = nextX;
       guide.anchorY = nextY;
-      this.dragGuide.overRuler = false;
     } else {
-      const rawFloat =
+      const currDoc =
         guide.axis === "x"
           ? (e.clientX - rect.left - panX) / zoom
           : (e.clientY - rect.top - panY) / zoom;
+      // Use drag delta for existing guides so grabbing a label flag never jumps the line
+      const rawFloat = this.dragGuide.isNew
+        ? currDoc
+        : this.dragGuide.origPos +
+          (currDoc - (guide.axis === "x" ? startDocX : startDocY));
 
       const snapped = e.shiftKey
         ? Math.round(rawFloat / this.snapStep) * this.snapStep
         : Math.round(rawFloat);
 
-      const overRuler =
-        guide.axis === "x"
-          ? e.clientX < rect.left + RULER_SIZE
-          : e.clientY < rect.top + RULER_SIZE;
-
       guide.pos = snapped;
-      this.dragGuide.overRuler = overRuler;
     }
+
+    this.dragGuide.cursorX = e.clientX - rect.left;
+    this.dragGuide.cursorY = e.clientY - rect.top;
+
+    // Any guide (vertical, horizontal, or angled) is deleted when dropped onto either ruler
+    const rulerOffset = this.visible ? RULER_SIZE : 0;
+    this.dragGuide.overRuler =
+      e.clientX < rect.left + rulerOffset ||
+      e.clientY < rect.top + rulerOffset;
 
     this.emitGuides();
     this.scheduleRender();
@@ -916,6 +1270,33 @@ export class RulersModule implements PrymaModule {
     const title = document.createElement("div");
     title.className = "pryma-ruler-popover-title";
     title.textContent = "Guide Settings";
+
+    const nameLabel = document.createElement("div");
+    nameLabel.className = "pryma-ruler-popover-label";
+    nameLabel.textContent = "Name";
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "pryma-guide-label-input";
+    nameInput.placeholder = "Guide label…";
+    nameInput.maxLength = 40;
+    nameInput.value = guide.label ?? "";
+    nameInput.title = "Optional name shown as a flag outside the canvas";
+    nameInput.addEventListener("input", () => {
+      const trimmed = nameInput.value.trim();
+      if (trimmed.length > 0) {
+        guide.label = trimmed;
+      } else {
+        delete guide.label;
+      }
+      this.commitGuideUpdate();
+    });
+    nameInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" || e.key === "Escape") {
+        this.closeGuideContextMenu();
+      }
+    });
 
     // Pixel-art angle selector canvas
     const angleHeader = document.createElement("div");
@@ -1213,6 +1594,8 @@ export class RulersModule implements PrymaModule {
 
     menu.append(
       title,
+      nameLabel,
+      nameInput,
       angleHeader,
       pickerCanvas,
       styleLabel,
@@ -1250,6 +1633,195 @@ export class RulersModule implements PrymaModule {
     }
   }
 
+  private syncUnitCorner(): void {
+    if (!this.cornerEl) return;
+    if (this.unit === "percent") {
+      this.cornerEl.textContent = "%";
+      this.cornerEl.title = "Rulers unit: Percent (%) — right-click to change";
+    } else {
+      this.cornerEl.textContent = "px";
+      this.cornerEl.title = "Rulers unit: Pixels (px) — right-click to change";
+    }
+  }
+
+  private setUnit(next: RulerUnit): void {
+    if (this.unit === next) return;
+    this.unit = next;
+    this.syncUnitCorner();
+    this.persistToDocument();
+    this.scheduleRender();
+  }
+
+  private openRulerContextMenu(
+    axis: "x" | "y" | null,
+    clientX: number,
+    clientY: number
+  ): void {
+    this.closeGuideContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-guide-menu";
+    menu.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    const title = document.createElement("div");
+    title.className = "pryma-ruler-popover-title";
+    title.textContent = "Ruler & Guides";
+
+    const unitLabel = document.createElement("div");
+    unitLabel.className = "pryma-ruler-popover-label";
+    unitLabel.textContent = "Units";
+
+    const unitRow = document.createElement("div");
+    unitRow.className = "pryma-guide-style-grid";
+
+    const pxBtn = document.createElement("button");
+    pxBtn.type = "button";
+    pxBtn.className = "pryma-btn-compact";
+    pxBtn.textContent = "Pixels (px)";
+
+    const pctBtn = document.createElement("button");
+    pctBtn.type = "button";
+    pctBtn.className = "pryma-btn-compact";
+    pctBtn.textContent = "Percent (%)";
+
+    unitRow.append(pxBtn, pctBtn);
+    menu.append(title, unitLabel, unitRow);
+
+    const syncUnitBtns = () => {
+      pxBtn.classList.toggle("is-active", this.unit === "px");
+      pctBtn.classList.toggle("is-active", this.unit === "percent");
+    };
+    syncUnitBtns();
+
+    if (axis !== null) {
+      const docState = this.hub.doc.getState();
+      const docSize = Math.max(1, axis === "x" ? docState.width : docState.height);
+      const rect = this.hub.ui.viewport.getBoundingClientRect();
+      const rawDocPx =
+        axis === "x"
+          ? (clientX - rect.left - this.transform.panX) / this.transform.zoom
+          : (clientY - rect.top - this.transform.panY) / this.transform.zoom;
+      let currentPx = Math.round(rawDocPx);
+
+      const addLabel = document.createElement("div");
+      addLabel.className = "pryma-ruler-popover-label";
+      addLabel.textContent =
+        axis === "x" ? "Add Vertical Guide" : "Add Horizontal Guide";
+
+      const inputRow = document.createElement("div");
+      inputRow.className = "pryma-guide-menu-row-between";
+      inputRow.style.gap = "6px";
+
+      const posInput = document.createElement("input");
+      posInput.type = "number";
+      posInput.className = "pryma-guide-label-input";
+      posInput.style.flex = "1";
+
+      const unitSuffix = document.createElement("span");
+      unitSuffix.className = "pryma-guide-angle-readout";
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "pryma-btn-compact is-active";
+      addBtn.textContent = "Add";
+
+      const syncInputFromPx = () => {
+        if (this.unit === "percent") {
+          posInput.step = "0.5";
+          posInput.value = String(Math.round((currentPx / docSize) * 1000) / 10);
+          unitSuffix.textContent = "%";
+        } else {
+          posInput.step = "1";
+          posInput.value = String(Math.round(currentPx));
+          unitSuffix.textContent = "px";
+        }
+      };
+
+      const readPxFromInput = (): number | null => {
+        const val = Number(posInput.value);
+        if (!Number.isFinite(val)) return null;
+        if (this.unit === "percent") {
+          return Math.round(((val / 100) * docSize) * 100) / 100;
+        }
+        return Math.round(val);
+      };
+
+      const commitAddGuide = () => {
+        const pxPos = readPxFromInput();
+        if (pxPos === null) return;
+        this.guides.push({
+          id: crypto.randomUUID(),
+          axis,
+          pos: pxPos,
+        });
+        if (!this.guidesVisible) {
+          this.guidesVisible = true;
+          this.syncVisibility();
+        }
+        this.commitGuideUpdate();
+        this.closeGuideContextMenu();
+      };
+
+      posInput.addEventListener("input", () => {
+        const parsed = readPxFromInput();
+        if (parsed !== null) currentPx = parsed;
+      });
+      posInput.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          commitAddGuide();
+        } else if (e.key === "Escape") {
+          this.closeGuideContextMenu();
+        }
+      });
+      addBtn.addEventListener("click", commitAddGuide);
+
+      pxBtn.addEventListener("click", () => {
+        const parsed = readPxFromInput();
+        if (parsed !== null) currentPx = parsed;
+        this.setUnit("px");
+        syncUnitBtns();
+        syncInputFromPx();
+      });
+      pctBtn.addEventListener("click", () => {
+        const parsed = readPxFromInput();
+        if (parsed !== null) currentPx = parsed;
+        this.setUnit("percent");
+        syncUnitBtns();
+        syncInputFromPx();
+      });
+
+      syncInputFromPx();
+      inputRow.append(posInput, unitSuffix, addBtn);
+      menu.append(addLabel, inputRow);
+    } else {
+      pxBtn.addEventListener("click", () => {
+        this.setUnit("px");
+        syncUnitBtns();
+      });
+      pctBtn.addEventListener("click", () => {
+        this.setUnit("percent");
+        syncUnitBtns();
+      });
+    }
+
+    document.body.appendChild(menu);
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.min(clientX, window.innerWidth - menuRect.width - 8);
+    const top = Math.min(clientY, window.innerHeight - menuRect.height - 8);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+
+    const onOutside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.contains(e.target)) {
+        this.closeGuideContextMenu();
+      }
+    };
+    this.guideMenuOutsideHandler = onOutside;
+    window.addEventListener("pointerdown", onOutside, true);
+    this.guideContextMenu = menu;
+  }
+
   private commitGuideUpdate(): void {
     this.persistToDocument();
     this.syncClearButton();
@@ -1263,9 +1835,15 @@ export class RulersModule implements PrymaModule {
         ? { ...this.dragGuide.guide }
         : null;
 
+    const previewCursor =
+      this.dragGuide && !this.dragGuide.overRuler
+        ? { x: this.dragGuide.cursorX, y: this.dragGuide.cursorY }
+        : null;
+
     this.hub.events.emit("guides:changed", {
       guides: [...this.guides],
       preview,
+      previewCursor,
       visible: this.guidesVisible,
       color: this.guideColor,
       style: this.guideStyle,
@@ -1350,11 +1928,8 @@ export class RulersModule implements PrymaModule {
     ctx.fillStyle = "#202026";
     ctx.fillRect(0, 0, width, RULER_SIZE);
 
-    const majorStep = this.pickMajorStep(zoom);
-    const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
-
-    const startDoc = Math.floor(-offsetPanX / zoom / minorStep) * minorStep;
-    const endDoc = Math.ceil((width - offsetPanX) / zoom);
+    const docState = this.hub.doc.getState();
+    const docWidth = Math.max(1, docState.width);
 
     ctx.strokeStyle = "#4b4b57";
     ctx.fillStyle = "#9ca3af";
@@ -1363,14 +1938,40 @@ export class RulersModule implements PrymaModule {
     ctx.lineWidth = 1;
 
     ctx.beginPath();
-    for (let px = startDoc; px <= endDoc; px += minorStep) {
-      const sx = Math.round(offsetPanX + px * zoom) + 0.5;
-      if (sx < 0 || sx > width) continue;
-      const isMajor = px % majorStep === 0;
-      ctx.moveTo(sx, isMajor ? 2 : RULER_SIZE - 5);
-      ctx.lineTo(sx, RULER_SIZE);
-      if (isMajor) {
-        ctx.fillText(String(px), sx + 3, 2);
+    if (this.unit === "percent") {
+      const majorPct = this.pickMajorPercentStep(zoom, docWidth);
+      const minorPct = majorPct >= 5 ? majorPct / 5 : majorPct === 2 ? 1 : 0.5;
+      const startPct =
+        Math.floor(((-offsetPanX / zoom / docWidth) * 100) / minorPct) * minorPct;
+      const endPct = Math.ceil(((width - offsetPanX) / zoom / docWidth) * 100);
+      for (let pct = startPct; pct <= endPct + 1e-6; pct += minorPct) {
+        const roundedPct = Math.round(pct * 100) / 100;
+        const px = (roundedPct / 100) * docWidth;
+        const sx = Math.round(offsetPanX + px * zoom) + 0.5;
+        if (sx < 0 || sx > width) continue;
+        const isMajor = Math.abs(roundedPct % majorPct) < 1e-4;
+        ctx.moveTo(sx, isMajor ? 2 : RULER_SIZE - 5);
+        ctx.lineTo(sx, RULER_SIZE);
+        if (isMajor) {
+          ctx.fillText(`${Math.round(roundedPct)}%`, sx + 3, 2);
+        }
+      }
+    } else {
+      const majorStep = this.pickMajorStep(zoom);
+      const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
+
+      const startDoc = Math.floor(-offsetPanX / zoom / minorStep) * minorStep;
+      const endDoc = Math.ceil((width - offsetPanX) / zoom);
+
+      for (let px = startDoc; px <= endDoc; px += minorStep) {
+        const sx = Math.round(offsetPanX + px * zoom) + 0.5;
+        if (sx < 0 || sx > width) continue;
+        const isMajor = px % majorStep === 0;
+        ctx.moveTo(sx, isMajor ? 2 : RULER_SIZE - 5);
+        ctx.lineTo(sx, RULER_SIZE);
+        if (isMajor) {
+          ctx.fillText(String(px), sx + 3, 2);
+        }
       }
     }
     ctx.stroke();
@@ -1425,11 +2026,8 @@ export class RulersModule implements PrymaModule {
     ctx.fillStyle = "#202026";
     ctx.fillRect(0, 0, RULER_SIZE, height);
 
-    const majorStep = this.pickMajorStep(zoom);
-    const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
-
-    const startDoc = Math.floor(-offsetPanY / zoom / minorStep) * minorStep;
-    const endDoc = Math.ceil((height - offsetPanY) / zoom);
+    const docState = this.hub.doc.getState();
+    const docHeight = Math.max(1, docState.height);
 
     ctx.strokeStyle = "#4b4b57";
     ctx.fillStyle = "#9ca3af";
@@ -1438,19 +2036,50 @@ export class RulersModule implements PrymaModule {
     ctx.lineWidth = 1;
 
     ctx.beginPath();
-    for (let py = startDoc; py <= endDoc; py += minorStep) {
-      const sy = Math.round(offsetPanY + py * zoom) + 0.5;
-      if (sy < 0 || sy > height) continue;
-      const isMajor = py % majorStep === 0;
-      ctx.moveTo(isMajor ? 2 : RULER_SIZE - 5, sy);
-      ctx.lineTo(RULER_SIZE, sy);
-      if (isMajor) {
-        ctx.save();
-        ctx.translate(2, sy + 3);
-        ctx.rotate(-Math.PI / 2);
-        ctx.textAlign = "right";
-        ctx.fillText(String(py), 0, 0);
-        ctx.restore();
+    if (this.unit === "percent") {
+      const majorPct = this.pickMajorPercentStep(zoom, docHeight);
+      const minorPct = majorPct >= 5 ? majorPct / 5 : majorPct === 2 ? 1 : 0.5;
+      const startPct =
+        Math.floor(((-offsetPanY / zoom / docHeight) * 100) / minorPct) * minorPct;
+      const endPct = Math.ceil(((height - offsetPanY) / zoom / docHeight) * 100);
+      for (let pct = startPct; pct <= endPct + 1e-6; pct += minorPct) {
+        const roundedPct = Math.round(pct * 100) / 100;
+        const py = (roundedPct / 100) * docHeight;
+        const sy = Math.round(offsetPanY + py * zoom) + 0.5;
+        if (sy < 0 || sy > height) continue;
+        const isMajor = Math.abs(roundedPct % majorPct) < 1e-4;
+        ctx.moveTo(isMajor ? 2 : RULER_SIZE - 5, sy);
+        ctx.lineTo(RULER_SIZE, sy);
+        if (isMajor) {
+          ctx.save();
+          ctx.translate(2, sy + 3);
+          ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = "right";
+          ctx.fillText(`${Math.round(roundedPct)}%`, 0, 0);
+          ctx.restore();
+        }
+      }
+    } else {
+      const majorStep = this.pickMajorStep(zoom);
+      const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
+
+      const startDoc = Math.floor(-offsetPanY / zoom / minorStep) * minorStep;
+      const endDoc = Math.ceil((height - offsetPanY) / zoom);
+
+      for (let py = startDoc; py <= endDoc; py += minorStep) {
+        const sy = Math.round(offsetPanY + py * zoom) + 0.5;
+        if (sy < 0 || sy > height) continue;
+        const isMajor = py % majorStep === 0;
+        ctx.moveTo(isMajor ? 2 : RULER_SIZE - 5, sy);
+        ctx.lineTo(RULER_SIZE, sy);
+        if (isMajor) {
+          ctx.save();
+          ctx.translate(2, sy + 3);
+          ctx.rotate(-Math.PI / 2);
+          ctx.textAlign = "right";
+          ctx.fillText(String(py), 0, 0);
+          ctx.restore();
+        }
       }
     }
     ctx.stroke();
@@ -1490,5 +2119,12 @@ export class RulersModule implements PrymaModule {
       if (step * zoom >= 42) return step;
     }
     return TICK_STEPS[TICK_STEPS.length - 1];
+  }
+
+  private pickMajorPercentStep(zoom: number, docSize: number): number {
+    for (const pct of PERCENT_TICK_STEPS) {
+      if ((pct / 100) * docSize * zoom >= 48) return pct;
+    }
+    return PERCENT_TICK_STEPS[PERCENT_TICK_STEPS.length - 1];
   }
 }

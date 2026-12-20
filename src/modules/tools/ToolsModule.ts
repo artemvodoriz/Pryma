@@ -12,6 +12,9 @@ import {
   extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
+  getSymmetrySectorIndex,
+  isPointInSymmetrySector,
+  mapSymmetryPoints,
   packRgba,
   sampleRawLayerPixel,
   sampleReferenceColorAt,
@@ -32,6 +35,7 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type SymmetrySource,
   type TimelineData,
   type TimelineTransformKey,
   type ToggleSwitchHandle,
@@ -45,6 +49,7 @@ import {
   bresenhamLine,
   filterPixelPerfect,
   floodFill,
+  floodFillUnified,
   pixelStepLine,
   snapLine15Deg,
   type Point,
@@ -57,7 +62,6 @@ import {
   createSelectionCommand,
   normalizeRect,
   shiftMask,
-  type LayerBufferPatch,
   type SelectionMode,
 } from "./selectionOps";
 
@@ -172,6 +176,8 @@ export class ToolsModule implements PrymaModule {
   // Active stroke state
   private isDrawing = false;
   private strokeOffCanvas = false;
+  private strokeSymmetry: SymmetrySource | null = null;
+  private strokeSymmetrySector = 0;
   private pendingPickedColor: PackedColor | null = null;
   private strokeTargets: Array<{
     layerId: string;
@@ -213,6 +219,8 @@ export class ToolsModule implements PrymaModule {
   private selectModeEffective: SelectionMode = "replace";
   private selectStart: Point = { x: 0, y: 0 };
   private selectEnd: Point = { x: 0, y: 0 };
+  private selectSymmetry: SymmetrySource | null = null;
+  private selectSymmetrySector = 0;
   private lassoPoints: Point[] = [];
   private polyHoverPoint: Point = { x: 0, y: 0 };
   private lastPolyClickTime = 0;
@@ -237,6 +245,7 @@ export class ToolsModule implements PrymaModule {
   private moveFolderFrame = 0;
   private moveFolderBeforeTl: TimelineData | null = null;
   private moveStaticBase: Uint32Array | null = null;
+  private moveStaticBaseUnified: UnifiedLayerBuffer | null = null;
   private moveFloating: Uint32Array | null = null;
   private moveMaskBefore: Uint8Array | null = null;
 
@@ -1179,6 +1188,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   private onPointerDown(e: ViewportPointerPayload): void {
+    if (this.hub.symmetryEditActive && this.activeTool !== "zoom") return;
     if (this.isTransforming && this.activeTool !== "zoom") return;
     this.hotkeys.markActionUsed();
 
@@ -1525,43 +1535,163 @@ export class ToolsModule implements PrymaModule {
     const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
     this.hub.events.emit("color:used", { color: fillColor });
 
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    const startPoints = activeSym
+      ? mapSymmetryPoints(x, y, activeSym, true)
+      : [{ x, y }];
+
+    if (this.hub.drawOffCanvas) {
+      const snaps: Array<{
+        layer: LayerNode;
+        beforePixels: Uint32Array;
+        beforeOverscan: LayerOverscan | undefined;
+        afterPixels: Uint32Array;
+        afterOverscan: LayerOverscan | undefined;
+      }> = [];
+
+      for (const layer of layers) {
+        const beforePixels = new Uint32Array(layer.pixels);
+        const beforeOverscan = cloneLayerOverscan(layer.overscan);
+        const unified = buildUnifiedLayerBuffer(
+          layer.pixels,
+          layer.overscan,
+          state.width,
+          state.height
+        );
+        let anyChanged = false;
+        for (const sp of startPoints) {
+          const sectorClip =
+            activeSym && activeSym.clipMode === "clipped"
+              ? {
+                  source: activeSym,
+                  sectorIndex: getSymmetrySectorIndex(sp.x, sp.y, activeSym),
+                }
+              : undefined;
+          const changed = floodFillUnified(
+            unified,
+            state.width,
+            state.height,
+            sp.x,
+            sp.y,
+            fillColor,
+            state.hasSelection,
+            state.selectionMask,
+            this.bucketOpacity,
+            Boolean(layer.alphaLocked),
+            contiguous,
+            sectorClip
+          );
+          if (changed) anyChanged = true;
+          if (!contiguous && (!activeSym || activeSym.clipMode !== "clipped")) {
+            break;
+          }
+        }
+        if (!anyChanged) continue;
+
+        const next = extractWindowFromUnified(unified, {
+          x: 0,
+          y: 0,
+          w: state.width,
+          h: state.height,
+        });
+        layer.pixels = next.pixels;
+        layer.overscan = next.overscan;
+        snaps.push({
+          layer,
+          beforePixels,
+          beforeOverscan,
+          afterPixels: new Uint32Array(next.pixels),
+          afterOverscan: cloneLayerOverscan(next.overscan),
+        });
+      }
+
+      if (snaps.length === 0) return;
+
+      const doc = this.hub.doc;
+      this.hub.history.pushExecuted({
+        id: crypto.randomUUID(),
+        label: "Bucket Fill",
+        execute() {
+          for (const s of snaps) {
+            s.layer.pixels = new Uint32Array(s.afterPixels);
+            s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+          }
+          doc.markDirty();
+        },
+        undo() {
+          for (const s of snaps) {
+            s.layer.pixels = new Uint32Array(s.beforePixels);
+            s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+          }
+          doc.markDirty();
+        },
+      });
+      this.hub.doc.markDirty();
+      return;
+    }
+
     const patches: PixelPatch[] = [];
     let dirtyUnion: Rect | null = null;
 
     for (const layer of layers) {
       const beforeSnapshot = new Uint32Array(layer.pixels);
-      const dirtyRect = floodFill(
-        layer.pixels,
-        state.width,
-        state.height,
-        x,
-        y,
-        fillColor,
-        state.hasSelection,
-        state.selectionMask,
-        this.bucketOpacity,
-        Boolean(layer.alphaLocked),
-        contiguous
-      );
+      let layerDirty: Rect | null = null;
+      for (const sp of startPoints) {
+        const sectorClip =
+          activeSym && activeSym.clipMode === "clipped"
+            ? {
+                source: activeSym,
+                sectorIndex: getSymmetrySectorIndex(sp.x, sp.y, activeSym),
+              }
+            : undefined;
+        const dr = floodFill(
+          layer.pixels,
+          state.width,
+          state.height,
+          sp.x,
+          sp.y,
+          fillColor,
+          state.hasSelection,
+          state.selectionMask,
+          this.bucketOpacity,
+          Boolean(layer.alphaLocked),
+          contiguous,
+          sectorClip
+        );
+        if (dr) {
+          if (!layerDirty) {
+            layerDirty = { ...dr };
+          } else {
+            const lx0 = Math.min(layerDirty.x, dr.x);
+            const ly0 = Math.min(layerDirty.y, dr.y);
+            const lx1 = Math.max(layerDirty.x + layerDirty.w, dr.x + dr.w);
+            const ly1 = Math.max(layerDirty.y + layerDirty.h, dr.y + dr.h);
+            layerDirty = { x: lx0, y: ly0, w: lx1 - lx0, h: ly1 - ly0 };
+          }
+        }
+        if (!contiguous && (!activeSym || activeSym.clipMode !== "clipped")) {
+          break;
+        }
+      }
 
-      if (!dirtyRect) continue;
+      if (!layerDirty) continue;
 
-      const before = this.extractRect(beforeSnapshot, state.width, dirtyRect);
-      const after = this.hub.doc.readPixelRect(layer.id, dirtyRect);
+      const before = this.extractRect(beforeSnapshot, state.width, layerDirty);
+      const after = this.hub.doc.readPixelRect(layer.id, layerDirty);
       patches.push({
         layerId: layer.id,
-        rect: dirtyRect,
+        rect: layerDirty,
         before,
         after,
       });
 
       if (!dirtyUnion) {
-        dirtyUnion = { ...dirtyRect };
+        dirtyUnion = { ...layerDirty };
       } else {
-        const ux0 = Math.min(dirtyUnion.x, dirtyRect.x);
-        const uy0 = Math.min(dirtyUnion.y, dirtyRect.y);
-        const ux1 = Math.max(dirtyUnion.x + dirtyUnion.w, dirtyRect.x + dirtyRect.w);
-        const uy1 = Math.max(dirtyUnion.y + dirtyUnion.h, dirtyRect.y + dirtyRect.h);
+        const ux0 = Math.min(dirtyUnion.x, layerDirty.x);
+        const uy0 = Math.min(dirtyUnion.y, layerDirty.y);
+        const ux1 = Math.max(dirtyUnion.x + dirtyUnion.w, layerDirty.x + layerDirty.w);
+        const uy1 = Math.max(dirtyUnion.y + dirtyUnion.h, layerDirty.y + layerDirty.h);
         dirtyUnion = { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 };
       }
     }
@@ -1592,6 +1722,11 @@ export class ToolsModule implements PrymaModule {
     this.isDrawing = true;
     const offCanvas = this.hub.drawOffCanvas;
     this.strokeOffCanvas = offCanvas;
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    this.strokeSymmetry = activeSym ? { ...activeSym } : null;
+    this.strokeSymmetrySector = activeSym
+      ? getSymmetrySectorIndex(e.x, e.y, activeSym)
+      : 0;
     this.clearShiftLinePreview();
     const isAirbrush = this.activeTool === "airbrush";
     const activeOpacity = this.getActiveOpacity();
@@ -1985,6 +2120,8 @@ export class ToolsModule implements PrymaModule {
     this.stopAirbrushTimer();
     this.isDrawing = false;
     this.strokeOffCanvas = false;
+    this.strokeSymmetry = null;
+    this.strokeSymmetrySector = 0;
     this.strokeTargets = [];
     this.strokeRawPath = [];
     this.strokeDirty = null;
@@ -2316,61 +2453,99 @@ export class ToolsModule implements PrymaModule {
     );
 
     const offCanvas = this.strokeOffCanvas && target.unified !== null;
-    if (offCanvas) {
-      this.ensureTargetUnified(target, xBase, yBase, xBase + s - 1, yBase + s - 1);
-    }
+    const sym = this.strokeSymmetry;
+    const clipToSector = sym !== null && sym.clipMode === "clipped";
+    const opacityScale = this.airbrushOpacity / 100;
+    const [sr, sg, sb] = unpackRgba(this.strokeColor);
+    // Deduplicate overlapping axis/diagonal writes within the same stamp
+    const stampSeen =
+      sym && (this.airbrushBuildUp || !target.touched) ? new Set<number>() : null;
 
-    const x0 = offCanvas ? xBase : Math.max(0, xBase);
-    const y0 = offCanvas ? yBase : Math.max(0, yBase);
-    const x1 = offCanvas ? xBase + s - 1 : Math.min(width - 1, xBase + s - 1);
-    const y1 = offCanvas ? yBase + s - 1 : Math.min(height - 1, yBase + s - 1);
-    if (x0 > x1 || y0 > y1) return;
+    if (offCanvas) {
+      let minPx = xBase;
+      let minPy = yBase;
+      let maxPx = xBase + s - 1;
+      let maxPy = yBase + s - 1;
+      if (sym) {
+        const corners = [
+          { x: xBase, y: yBase },
+          { x: xBase + s - 1, y: yBase },
+          { x: xBase, y: yBase + s - 1 },
+          { x: xBase + s - 1, y: yBase + s - 1 },
+        ];
+        for (const c of corners) {
+          for (const mp of mapSymmetryPoints(c.x, c.y, sym, false)) {
+            if (mp.x < minPx) minPx = mp.x;
+            if (mp.y < minPy) minPy = mp.y;
+            if (mp.x > maxPx) maxPx = mp.x;
+            if (mp.y > maxPy) maxPy = mp.y;
+          }
+        }
+      }
+      this.ensureTargetUnified(target, minPx, minPy, maxPx, maxPy);
+    }
 
     const buf = offCanvas ? target.unified!.pixels : pixels;
     const bufMinX = offCanvas ? target.unified!.minX : 0;
     const bufMinY = offCanvas ? target.unified!.minY : 0;
     const bufW = offCanvas ? target.unified!.width : width;
 
-    const opacityScale = this.airbrushOpacity / 100;
-    const [sr, sg, sb] = unpackRgba(this.strokeColor);
+    const writePixel = (px: number, py: number, m: number): void => {
+      if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
+        return;
+      }
+      if (hasSelection) {
+        if (px < 0 || py < 0 || px >= width || py >= height) return;
+        if (selectionMask[py * width + px] === 0) return;
+      }
+      const idx = (py - bufMinY) * bufW + (px - bufMinX);
+      if (stampSeen) {
+        if (stampSeen.has(idx)) return;
+        stampSeen.add(idx);
+      }
 
-    for (let y = y0; y <= y1; y++) {
-      const rowOffset = (y - bufMinY) * bufW;
+      const sa = (m / 255) * opacityScale;
+      if (sa <= 0) return;
+
+      if (!this.airbrushBuildUp && target.touched) {
+        const alphaByte = Math.max(1, Math.round(sa * 255));
+        if (alphaByte <= target.touched[idx]) return;
+        const base = this.readTargetStartPixel(target, px, py, width);
+        const baseA = (base >>> 24) & 0xff;
+        if (target.alphaLocked && baseA === 0) return;
+        target.touched[idx] = alphaByte;
+        const nextPx = this.alphaOverPixel(base, sr, sg, sb, sa);
+        buf[idx] = target.alphaLocked
+          ? ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0
+          : nextPx;
+      } else {
+        const cur = buf[idx];
+        const curA = (cur >>> 24) & 0xff;
+        if (target.alphaLocked && curA === 0) return;
+        const nextPx = this.alphaOverPixel(cur, sr, sg, sb, sa);
+        buf[idx] = target.alphaLocked
+          ? ((nextPx & 0x00ffffff) | (curA << 24)) >>> 0
+          : nextPx;
+      }
+      this.expandDirty(px, py);
+    };
+
+    for (let y = yBase; y < yBase + s; y++) {
       const maskRow = (y - yBase) * s;
-      for (let x = x0; x <= x1; x++) {
+      for (let x = xBase; x < xBase + s; x++) {
         const m = mask[maskRow + (x - xBase)];
         if (m === 0) continue;
-        if (hasSelection) {
-          if (x < 0 || y < 0 || x >= width || y >= height) continue;
-          if (selectionMask[y * width + x] === 0) continue;
+        if (clipToSector && !isPointInSymmetrySector(x, y, this.strokeSymmetrySector, sym!)) {
+          continue;
         }
-        const idx = rowOffset + (x - bufMinX);
-
-        const sa = (m / 255) * opacityScale;
-        if (sa <= 0) continue;
-
-        if (!this.airbrushBuildUp && target.touched) {
-          const alphaByte = Math.max(1, Math.round(sa * 255));
-          if (alphaByte <= target.touched[idx]) continue;
-          const base = this.readTargetStartPixel(target, x, y, width);
-          const baseA = (base >>> 24) & 0xff;
-          if (target.alphaLocked && baseA === 0) continue;
-          target.touched[idx] = alphaByte;
-          const nextPx = this.alphaOverPixel(base, sr, sg, sb, sa);
-          buf[idx] = target.alphaLocked
-            ? ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0
-            : nextPx;
+        if (sym) {
+          const pts = mapSymmetryPoints(x, y, sym, true);
+          for (let i = 0; i < pts.length; i++) {
+            writePixel(pts[i].x, pts[i].y, m);
+          }
         } else {
-          const cur = buf[idx];
-          const curA = (cur >>> 24) & 0xff;
-          if (target.alphaLocked && curA === 0) continue;
-          const nextPx = this.alphaOverPixel(cur, sr, sg, sb, sa);
-          buf[idx] = target.alphaLocked
-            ? ((nextPx & 0x00ffffff) | (curA << 24)) >>> 0
-            : nextPx;
+          writePixel(x, y, m);
         }
-
-        this.expandDirty(x, y);
       }
     }
   }
@@ -2413,16 +2588,32 @@ export class ToolsModule implements PrymaModule {
     const mask = getBrushMask(s, this.brushShape);
 
     const offCanvas = this.strokeOffCanvas && target.unified !== null;
+    const sym = this.strokeSymmetry;
+    const clipToSector = sym !== null && sym.clipMode === "clipped";
+
     if (offCanvas) {
-      this.ensureTargetUnified(target, xBase, yBase, xBase + s - 1, yBase + s - 1);
+      let minPx = xBase;
+      let minPy = yBase;
+      let maxPx = xBase + s - 1;
+      let maxPy = yBase + s - 1;
+      if (sym) {
+        const corners = [
+          { x: xBase, y: yBase },
+          { x: xBase + s - 1, y: yBase },
+          { x: xBase, y: yBase + s - 1 },
+          { x: xBase + s - 1, y: yBase + s - 1 },
+        ];
+        for (const c of corners) {
+          for (const mp of mapSymmetryPoints(c.x, c.y, sym, false)) {
+            if (mp.x < minPx) minPx = mp.x;
+            if (mp.y < minPy) minPy = mp.y;
+            if (mp.x > maxPx) maxPx = mp.x;
+            if (mp.y > maxPy) maxPy = mp.y;
+          }
+        }
+      }
+      this.ensureTargetUnified(target, minPx, minPy, maxPx, maxPy);
     }
-
-    const x0 = offCanvas ? xBase : Math.max(0, xBase);
-    const y0 = offCanvas ? yBase : Math.max(0, yBase);
-    const x1 = offCanvas ? xBase + s - 1 : Math.min(width - 1, xBase + s - 1);
-    const y1 = offCanvas ? yBase + s - 1 : Math.min(height - 1, yBase + s - 1);
-
-    if (x0 > x1 || y0 > y1) return;
 
     const buf = offCanvas ? target.unified!.pixels : pixels;
     const bufMinX = offCanvas ? target.unified!.minX : 0;
@@ -2435,58 +2626,74 @@ export class ToolsModule implements PrymaModule {
     const opacityScale = activeOpacity / 100;
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
 
-    for (let y = y0; y <= y1; y++) {
-      const rowOffset = (y - bufMinY) * bufW;
-      const maskRow = (y - yBase) * s;
-      for (let x = x0; x <= x1; x++) {
-        if (mask[maskRow + (x - xBase)] === 0) continue;
-        if (hasSelection) {
-          if (x < 0 || y < 0 || x >= width || y >= height) continue;
-          if (selectionMask[y * width + x] === 0) continue;
-        }
-        const idx = rowOffset + (x - bufMinX);
+    const writePixel = (px: number, py: number): void => {
+      if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
+        return;
+      }
+      if (hasSelection) {
+        if (px < 0 || py < 0 || px >= width || py >= height) return;
+        if (selectionMask[py * width + px] === 0) return;
+      }
+      const idx = (py - bufMinY) * bufW + (px - bufMinX);
 
-        if (target.alphaLocked) {
-          const base = target.touched
-            ? this.readTargetStartPixel(target, x, y, width)
-            : buf[idx];
-          const baseA = (base >>> 24) & 0xff;
-          if (baseA === 0) continue;
-          if (fullOpacity) {
-            if (isEraser) {
-              buf[idx] = 0;
-            } else {
-              buf[idx] = ((this.strokeColor & 0x00ffffff) | (baseA << 24)) >>> 0;
-            }
-          } else if (target.touched) {
-            if (target.touched[idx] !== 0) continue;
-            target.touched[idx] = 1;
-            if (isEraser) {
-              const nextA = Math.round(baseA * (1 - opacityScale));
-              buf[idx] =
-                nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
-            } else {
-              const nextPx = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
-              buf[idx] = ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0;
-            }
-          }
-        } else if (fullOpacity) {
-          buf[idx] = this.strokeColor;
-        } else if (target.touched) {
-          if (target.touched[idx] !== 0) continue;
-          target.touched[idx] = 1;
-
-          const base = this.readTargetStartPixel(target, x, y, width);
+      if (target.alphaLocked) {
+        const base = target.touched
+          ? this.readTargetStartPixel(target, px, py, width)
+          : buf[idx];
+        const baseA = (base >>> 24) & 0xff;
+        if (baseA === 0) return;
+        if (fullOpacity) {
           if (isEraser) {
-            const baseA = (base >>> 24) & 0xff;
+            buf[idx] = 0;
+          } else {
+            buf[idx] = ((this.strokeColor & 0x00ffffff) | (baseA << 24)) >>> 0;
+          }
+        } else if (target.touched) {
+          if (target.touched[idx] !== 0) return;
+          target.touched[idx] = 1;
+          if (isEraser) {
             const nextA = Math.round(baseA * (1 - opacityScale));
             buf[idx] =
               nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
           } else {
-            buf[idx] = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
+            const nextPx = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
+            buf[idx] = ((nextPx & 0x00ffffff) | (baseA << 24)) >>> 0;
           }
         }
-        this.expandDirty(x, y);
+      } else if (fullOpacity) {
+        buf[idx] = this.strokeColor;
+      } else if (target.touched) {
+        if (target.touched[idx] !== 0) return;
+        target.touched[idx] = 1;
+
+        const base = this.readTargetStartPixel(target, px, py, width);
+        if (isEraser) {
+          const baseA = (base >>> 24) & 0xff;
+          const nextA = Math.round(baseA * (1 - opacityScale));
+          buf[idx] =
+            nextA <= 0 ? 0 : (((nextA & 0xff) << 24) | (base & 0x00ffffff)) >>> 0;
+        } else {
+          buf[idx] = this.alphaOverPixel(base, sr, sg, sb, opacityScale);
+        }
+      }
+      this.expandDirty(px, py);
+    };
+
+    for (let y = yBase; y < yBase + s; y++) {
+      const maskRow = (y - yBase) * s;
+      for (let x = xBase; x < xBase + s; x++) {
+        if (mask[maskRow + (x - xBase)] === 0) continue;
+        if (clipToSector && !isPointInSymmetrySector(x, y, this.strokeSymmetrySector, sym!)) {
+          continue;
+        }
+        if (sym) {
+          const pts = mapSymmetryPoints(x, y, sym, true);
+          for (let i = 0; i < pts.length; i++) {
+            writePixel(pts[i].x, pts[i].y);
+          }
+        } else {
+          writePixel(x, y);
+        }
       }
     }
   }
@@ -2550,10 +2757,47 @@ export class ToolsModule implements PrymaModule {
     return nextPct >= 100 ? nextPct / 100 / zoom : 1 / 1.5;
   }
 
+  private clampPointForSelection(
+    x: number,
+    y: number,
+    clampToSymSector = false
+  ): Point {
+    let px = x;
+    let py = y;
+    if (!this.hub.drawOffCanvas) {
+      const state = this.hub.doc.getState();
+      px = Math.max(0, Math.min(state.width - 1, px));
+      py = Math.max(0, Math.min(state.height - 1, py));
+    }
+
+    // While dragging a selection with symmetry active, keep axis-aligned drags inside the starting sector
+    if (clampToSymSector && this.selectSymmetry) {
+      const sym = this.selectSymmetry;
+      const cx = Math.round(sym.cx);
+      const cy = Math.round(sym.cy);
+      const s = this.selectSymmetrySector;
+      if (sym.preset === "vertical") {
+        px = s === 1 ? Math.max(cx, px) : Math.min(cx - 1, px);
+      } else if (sym.preset === "horizontal") {
+        py = s === 1 ? Math.max(cy, py) : Math.min(cy - 1, py);
+      } else if (sym.preset === "quad" || sym.preset === "pinwheel90") {
+        px = (s & 1) !== 0 ? Math.max(cx, px) : Math.min(cx - 1, px);
+        py = (s & 2) !== 0 ? Math.max(cy, py) : Math.min(cy - 1, py);
+      }
+    }
+    return { x: px, y: py };
+  }
+
   private beginSelection(
     e: ViewportPointerPayload,
     kind: "marquee" | "lasso"
   ): void {
+    const pt = this.clampPointForSelection(e.x, e.y, false);
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    this.selectSymmetry = activeSym ? { ...activeSym } : null;
+    this.selectSymmetrySector = activeSym
+      ? getSymmetrySectorIndex(pt.x, pt.y, activeSym)
+      : 0;
     this.isSelecting = true;
     this.selectKind = kind;
     this.selectModeEffective = e.shiftKey
@@ -2561,20 +2805,20 @@ export class ToolsModule implements PrymaModule {
       : e.altKey
         ? "subtract"
         : this.selectionMode;
-    this.selectStart = { x: e.x, y: e.y };
-    this.selectEnd = { x: e.x, y: e.y };
+    this.selectStart = { x: pt.x, y: pt.y };
+    this.selectEnd = { x: pt.x, y: pt.y };
 
     if (kind === "marquee") {
       this.isPolygonalSelecting = false;
       this.hub.events.emit("selection:preview", {
         kind: "rect",
-        rect: normalizeRect(e.x, e.y, e.x, e.y),
+        rect: normalizeRect(pt.x, pt.y, pt.x, pt.y),
       });
     } else {
       const poly = this.polygonalLasso !== (e.metaKey || e.ctrlKey);
       this.isPolygonalSelecting = poly;
-      this.lassoPoints = [{ x: e.x, y: e.y }];
-      this.polyHoverPoint = { x: e.x, y: e.y };
+      this.lassoPoints = [{ x: pt.x, y: pt.y }];
+      this.polyHoverPoint = { x: pt.x, y: pt.y };
       this.lastPolyClickTime = performance.now();
       this.emitLassoPreview(
         poly ? [this.lassoPoints[0], this.polyHoverPoint] : this.lassoPoints
@@ -2583,18 +2827,19 @@ export class ToolsModule implements PrymaModule {
   }
 
   private addPolygonalPoint(e: ViewportPointerPayload): void {
+    const pt = this.clampPointForSelection(e.x, e.y, true);
     const now = performance.now();
     const first = this.lassoPoints[0];
     const last = this.lassoPoints[this.lassoPoints.length - 1];
     const isCloseToFirst =
       this.lassoPoints.length >= 3 &&
       first !== undefined &&
-      Math.hypot(e.x - first.x, e.y - first.y) <= 2;
+      Math.hypot(pt.x - first.x, pt.y - first.y) <= 2;
     const isDoubleClick =
       this.lassoPoints.length >= 3 &&
       last !== undefined &&
       now - this.lastPolyClickTime < 320 &&
-      Math.hypot(e.x - last.x, e.y - last.y) <= 1;
+      Math.hypot(pt.x - last.x, pt.y - last.y) <= 1;
 
     if (isCloseToFirst || isDoubleClick) {
       this.finishSelection();
@@ -2602,27 +2847,28 @@ export class ToolsModule implements PrymaModule {
     }
 
     this.lastPolyClickTime = now;
-    if (!last || last.x !== e.x || last.y !== e.y) {
-      this.lassoPoints.push({ x: e.x, y: e.y });
+    if (!last || last.x !== pt.x || last.y !== pt.y) {
+      this.lassoPoints.push({ x: pt.x, y: pt.y });
     }
-    this.polyHoverPoint = { x: e.x, y: e.y };
+    this.polyHoverPoint = { x: pt.x, y: pt.y };
     this.emitLassoPreview([...this.lassoPoints, this.polyHoverPoint]);
   }
 
   private continueSelection(e: ViewportPointerPayload): void {
-    this.selectEnd = { x: e.x, y: e.y };
+    const pt = this.clampPointForSelection(e.x, e.y, true);
+    this.selectEnd = { x: pt.x, y: pt.y };
     if (this.selectKind === "marquee") {
       this.hub.events.emit("selection:preview", {
         kind: "rect",
-        rect: normalizeRect(this.selectStart.x, this.selectStart.y, e.x, e.y),
+        rect: normalizeRect(this.selectStart.x, this.selectStart.y, pt.x, pt.y),
       });
     } else if (this.isPolygonalSelecting) {
-      this.polyHoverPoint = { x: e.x, y: e.y };
+      this.polyHoverPoint = { x: pt.x, y: pt.y };
       this.emitLassoPreview([...this.lassoPoints, this.polyHoverPoint]);
     } else {
       const last = this.lassoPoints[this.lassoPoints.length - 1];
-      if (!last || last.x !== e.x || last.y !== e.y) {
-        this.lassoPoints.push({ x: e.x, y: e.y });
+      if (!last || last.x !== pt.x || last.y !== pt.y) {
+        this.lassoPoints.push({ x: pt.x, y: pt.y });
         this.emitLassoPreview(this.lassoPoints);
       }
     }
@@ -2662,6 +2908,30 @@ export class ToolsModule implements PrymaModule {
       incomingMask = buildLassoMask(state.width, state.height, this.lassoPoints);
     }
 
+    // With symmetry active, clip selection strictly to the starting sector and mirror it
+    if (this.selectSymmetry) {
+      const sym = this.selectSymmetry;
+      const sector = this.selectSymmetrySector;
+      const w = state.width;
+      const h = state.height;
+      const mirrored = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          if (incomingMask[rowOff + x] === 0) continue;
+          if (!isPointInSymmetrySector(x, y, sector, sym)) continue;
+          const pts = mapSymmetryPoints(x, y, sym, true);
+          for (let i = 0; i < pts.length; i++) {
+            const mp = pts[i];
+            if (mp.x >= 0 && mp.y >= 0 && mp.x < w && mp.y < h) {
+              mirrored[mp.y * w + mp.x] = 1;
+            }
+          }
+        }
+      }
+      incomingMask = mirrored;
+    }
+
     const afterMask = combineSelectionMasks(
       beforeMask,
       incomingMask,
@@ -2683,6 +2953,8 @@ export class ToolsModule implements PrymaModule {
   private cancelSelectionDrag(): void {
     this.isSelecting = false;
     this.isPolygonalSelecting = false;
+    this.selectSymmetry = null;
+    this.selectSymmetrySector = 0;
     this.lassoPoints = [];
     this.hub.events.emit("selection:preview", null);
   }
@@ -2736,8 +3008,20 @@ export class ToolsModule implements PrymaModule {
 
       this.isMoving = true;
       this.moveMode = "selection";
-      this.moveLayers = [{ layer, before: new Uint32Array(layer.pixels) }];
+      this.moveLayers = [
+        {
+          layer,
+          before: new Uint32Array(layer.pixels),
+          beforeOverscan: cloneLayerOverscan(layer.overscan),
+        },
+      ];
       this.moveStaticBase = staticBase;
+      this.moveStaticBaseUnified = buildUnifiedLayerBuffer(
+        staticBase,
+        layer.overscan,
+        state.width,
+        state.height
+      );
       this.moveFloating = floating;
       this.moveMaskBefore = new Uint8Array(state.selectionMask);
       const bounds = this.computePixelBufferBounds(
@@ -2927,26 +3211,36 @@ export class ToolsModule implements PrymaModule {
       this.moveMode === "selection" &&
       this.moveLayers.length === 1 &&
       this.moveStaticBase &&
+      this.moveStaticBaseUnified &&
       this.moveFloating &&
       this.moveMaskBefore
     ) {
       const layer = this.moveLayers[0].layer;
-      layer.pixels.set(this.moveStaticBase);
+      // Preserve floating selection pixels moved outside canvas bounds in overscan
+      const dst: UnifiedLayerBuffer = {
+        minX: this.moveStaticBaseUnified.minX,
+        minY: this.moveStaticBaseUnified.minY,
+        width: this.moveStaticBaseUnified.width,
+        height: this.moveStaticBaseUnified.height,
+        pixels: new Uint32Array(this.moveStaticBaseUnified.pixels),
+      };
+      ensureUnifiedBounds(dst, dx, dy, width + dx, height + dy, 0);
 
       for (let y = 0; y < height; y++) {
         const ny = y + dy;
-        if (ny < 0 || ny >= height) continue;
         const srcRow = y * width;
-        const dstRow = ny * width;
+        const dstRow = (ny - dst.minY) * dst.width;
         for (let x = 0; x < width; x++) {
-          const nx = x + dx;
-          if (nx < 0 || nx >= width) continue;
           const px = this.moveFloating[srcRow + x];
           if (px !== 0) {
-            layer.pixels[dstRow + nx] = px;
+            dst.pixels[dstRow + (x + dx - dst.minX)] = px;
           }
         }
       }
+
+      const next = extractWindowFromUnified(dst, { x: 0, y: 0, w: width, h: height });
+      layer.pixels = next.pixels;
+      layer.overscan = next.overscan;
 
       const shiftedMask = shiftMask(this.moveMaskBefore, width, height, dx, dy);
       this.hub.doc.setSelectionMask(shiftedMask);
@@ -2986,7 +3280,6 @@ export class ToolsModule implements PrymaModule {
     if (!this.isMoving) return;
 
     const state = this.hub.doc.getState();
-    const { width, height } = state;
     const moved = this.moveDelta.x !== 0 || this.moveDelta.y !== 0;
 
     if (this.moveMode === "timeline-folder" && this.moveFolderBeforeTl) {
@@ -3048,35 +3341,33 @@ export class ToolsModule implements PrymaModule {
         };
         this.hub.history.pushExecuted(cmd);
       } else {
-        const patches: LayerBufferPatch[] = [];
-        for (const item of this.moveLayers) {
-          const diffRect = this.computeDiffRect(
-            item.before,
-            item.layer.pixels,
-            width,
-            height
-          );
-          if (!diffRect) continue;
-          patches.push({
-            layerId: item.layer.id,
-            rect: diffRect,
-            before: this.extractRect(item.before, width, diffRect),
-            after: this.extractRect(item.layer.pixels, width, diffRect),
-          });
-        }
+        const item = this.moveLayers[0];
+        const beforePixels = item.before;
+        const beforeOverscan = item.beforeOverscan;
+        const afterPixels = new Uint32Array(item.layer.pixels);
+        const afterOverscan = cloneLayerOverscan(item.layer.overscan);
+        const beforeMask = this.moveMaskBefore
+          ? new Uint8Array(this.moveMaskBefore)
+          : undefined;
+        const afterMask = new Uint8Array(state.selectionMask);
+        const doc = this.hub.doc;
 
-        if (patches.length > 0 || this.moveMode === "selection") {
-          const afterMask = new Uint8Array(state.selectionMask);
-          this.hub.history.pushExecuted(
-            createMoveCommand(
-              this.hub.doc,
-              "Move Selection",
-              patches,
-              this.moveMaskBefore ?? undefined,
-              afterMask
-            )
-          );
-        }
+        this.hub.history.pushExecuted({
+          id: crypto.randomUUID(),
+          label: "Move Selection",
+          execute() {
+            item.layer.pixels = new Uint32Array(afterPixels);
+            item.layer.overscan = cloneLayerOverscan(afterOverscan);
+            if (afterMask) doc.setSelectionMask(afterMask);
+            doc.markDirty();
+          },
+          undo() {
+            item.layer.pixels = new Uint32Array(beforePixels);
+            item.layer.overscan = cloneLayerOverscan(beforeOverscan);
+            if (beforeMask) doc.setSelectionMask(beforeMask);
+            doc.markDirty();
+          },
+        });
       }
     }
 
@@ -3098,6 +3389,7 @@ export class ToolsModule implements PrymaModule {
     this.moveFolderTracks = [];
     this.moveFolderBeforeTl = null;
     this.moveStaticBase = null;
+    this.moveStaticBaseUnified = null;
     this.moveFloating = null;
     this.moveMaskBefore = null;
   }
@@ -3455,39 +3747,6 @@ export class ToolsModule implements PrymaModule {
           outEase: { ...k.outEase },
         })),
       })),
-    };
-  }
-
-  private computeDiffRect(
-    before: Uint32Array,
-    after: Uint32Array,
-    width: number,
-    height: number
-  ): Rect | null {
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
-
-    for (let y = 0; y < height; y++) {
-      const rowOffset = y * width;
-      for (let x = 0; x < width; x++) {
-        const idx = rowOffset + x;
-        if (before[idx] !== after[idx]) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    if (maxX === -1) return null;
-    return {
-      x: minX,
-      y: minY,
-      w: maxX - minX + 1,
-      h: maxY - minY + 1,
     };
   }
 

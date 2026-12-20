@@ -419,8 +419,42 @@ export interface DocumentState {
   rulers: RulerSettings;
   timeline: TimelineData;
   references: ReferenceItem[];
+  symmetry: SymmetryState;
   /** Populated when loading a .pryma file that contains saved history */
   savedHistory?: SerializedHistoryData;
+}
+
+export type SymmetryPreset =
+  | "vertical"
+  | "horizontal"
+  | "inverted180"
+  | "diag-bs"
+  | "diag-fs"
+  | "quad"
+  | "pinwheel90"
+  | "pinwheel90-x"
+  | "cross-diag"
+  | "octa";
+
+export type SymmetryClipMode = "cross" | "clipped";
+
+export interface SymmetrySource {
+  id: string;
+  name: string;
+  /** Strictly integer grid intersection X (between pixel cx-1 and cx) */
+  cx: number;
+  /** Strictly integer grid intersection Y (between pixel cy-1 and cy) */
+  cy: number;
+  preset: SymmetryPreset;
+  clipMode: SymmetryClipMode;
+  color: string;
+  locked: boolean;
+}
+
+export interface SymmetryState {
+  enabled: boolean;
+  activeSourceId: string | null;
+  sources: SymmetrySource[];
 }
 
 export interface SerializedPixelDiff {
@@ -515,16 +549,86 @@ export interface SerializedHistoryData {
 }
 
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
+export type RulerUnit = "px" | "percent";
+export type GridGuidelineMode = "ortho" | "1:1" | "2:1" | "3:1";
+export type GridGuidelineSteps = [
+  number | null,
+  number | null,
+  number | null,
+  number | null,
+];
+
+export const GRID_GUIDELINE_MAX_STEP = 4096;
+
+/**
+ * Normalizes an arbitrary value into a supported grid guideline mode.
+ */
+export function normalizeGridGuidelineMode(raw: unknown): GridGuidelineMode {
+  return raw === "1:1" || raw === "2:1" || raw === "3:1" ? raw : "ortho";
+}
+
+/**
+ * Returns the pixel-safe step increment (2 * k) for a diagonal grid mode.
+ * Guarantees every / and \ line intersection lands on an exact integer pixel corner.
+ */
+export function getDiagonalGridStepUnit(mode: GridGuidelineMode): number {
+  if (mode === "1:1") return 2;
+  if (mode === "2:1") return 4;
+  if (mode === "3:1") return 6;
+  return 1;
+}
+
+/**
+ * Normalizes and snaps a diagonal grid tile width to a positive multiple of 2 * k
+ * (or returns null when empty/invalid).
+ */
+export function normalizeGridGuidelineDiag(
+  raw: unknown,
+  mode: GridGuidelineMode = "ortho"
+): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  const rounded = Math.round(raw);
+  if (rounded < 1) return null;
+  const unit = getDiagonalGridStepUnit(mode);
+  const maxVal = Math.floor(GRID_GUIDELINE_MAX_STEP / unit) * unit;
+  const snapped = Math.round(rounded / unit) * unit;
+  return Math.max(unit, Math.min(maxVal, snapped));
+}
+
+/**
+ * Normalizes an arbitrary array into a 4-slot repeating grid guideline step tuple.
+ * Non-positive or non-numeric entries become null (empty cell).
+ */
+export function normalizeGridGuidelineSteps(raw: unknown): GridGuidelineSteps {
+  const out: GridGuidelineSteps = [null, null, null, null];
+  if (!Array.isArray(raw)) return out;
+  for (let i = 0; i < 4; i++) {
+    const val = raw[i];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      const rounded = Math.round(val);
+      if (rounded >= 1) {
+        out[i] = Math.min(GRID_GUIDELINE_MAX_STEP, rounded);
+      }
+    }
+  }
+  return out;
+}
 
 export interface RulerSettings {
   rulersVisible: boolean;
   guidesVisible: boolean;
+  unit?: RulerUnit;
   pixelGridMode: PixelGridMode;
   snapStep: number;
   guideColor: string;
   guideStyle: GuideLineStyle;
   guideOpacity: number;
   guides: GuideLine[];
+  gridGuideVisible?: boolean;
+  gridGuideMode?: GridGuidelineMode;
+  gridGuideV?: GridGuidelineSteps;
+  gridGuideH?: GridGuidelineSteps;
+  gridGuideDiag?: number | null;
 }
 
 export interface PixelPatch {
@@ -683,6 +787,8 @@ export interface GuideLine {
   style?: GuideLineStyle;
   /** Per-guide opacity override (10..100); inherits ruler default if omitted */
   opacity?: number;
+  /** Optional user-defined name rendered as a flag outside the canvas */
+  label?: string;
 }
 
 export interface ViewportTransform {
@@ -781,6 +887,7 @@ export interface CoreEventMap {
   "guides:changed": {
     guides: GuideLine[];
     preview: GuideLine | null;
+    previewCursor?: { x: number; y: number } | null;
     visible: boolean;
     color: string;
     style: GuideLineStyle;
@@ -804,6 +911,8 @@ export interface CoreEventMap {
   "timeline:clone-layer": { layerId: string };
   "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };
   "layers:selection-changed": { nodeIds: string[]; cloneCelIds: string[] };
+  "symmetry:changed": { state: SymmetryState };
+  "symmetry:edit-mode": { active: boolean };
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };
