@@ -4,10 +4,14 @@ import {
   clipInfiniteLineToRect,
   compositeNodeTree,
   CURSOR_AIRBRUSH,
+  CURSOR_AIRBRUSH_BLOCKED,
   CURSOR_BUCKET,
+  CURSOR_BUCKET_BLOCKED,
   CURSOR_BUCKET_ROLLER,
+  CURSOR_BUCKET_ROLLER_BLOCKED,
   CURSOR_CROSSHAIR,
   CURSOR_ERASER,
+  CURSOR_ERASER_BLOCKED,
   CURSOR_EW_RESIZE,
   CURSOR_EYEDROPPER,
   CURSOR_GRAB,
@@ -29,6 +33,7 @@ import {
   CURSOR_PEN_ADD,
   CURSOR_PEN_HANDLE,
   CURSOR_PENCIL,
+  CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
@@ -513,6 +518,7 @@ export class ViewportModule implements PrymaModule {
       this.needsComposite = true;
       this.needsOnionComposite = true;
       this.needsEraseBgComposite = true;
+      this.updateCursorStyle();
       this.scheduleRender();
     };
 
@@ -1278,10 +1284,7 @@ export class ViewportModule implements PrymaModule {
       this.activeTool === "airbrush" ||
       this.activeTool === "bucket";
     if (isDrawOrFill) {
-      const layers = this.hub.doc.getSelectedLayers();
-      return !layers.some(
-        (layer) => layer.visible && !this.hub.doc.isNodeLocked(layer)
-      );
+      return this.hub.doc.getDrawableTargetLayers().length === 0;
     }
     if (this.activeTool === "move") {
       const selectedIds = this.hub.doc.getSelectedNodeIds();
@@ -1378,7 +1381,20 @@ export class ViewportModule implements PrymaModule {
     } else if (this.cropOverlay?.active) {
       nextCursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
-      nextCursor = CURSOR_NOT_ALLOWED;
+      if (this.activeTool === "pencil") {
+        nextCursor = CURSOR_PENCIL_BLOCKED;
+      } else if (this.activeTool === "eraser") {
+        nextCursor = CURSOR_ERASER_BLOCKED;
+      } else if (this.activeTool === "airbrush") {
+        nextCursor = CURSOR_AIRBRUSH_BLOCKED;
+      } else if (this.activeTool === "bucket") {
+        const contiguous = this.bucketContiguous !== this.isCmdDown;
+        nextCursor = contiguous
+          ? CURSOR_BUCKET_BLOCKED
+          : CURSOR_BUCKET_ROLLER_BLOCKED;
+      } else {
+        nextCursor = CURSOR_NOT_ALLOWED;
+      }
     } else if (this.activeTool === "move" && this.moveAxisLock === "h") {
       nextCursor = CURSOR_EW_RESIZE;
     } else if (this.activeTool === "move" && this.moveAxisLock === "v") {

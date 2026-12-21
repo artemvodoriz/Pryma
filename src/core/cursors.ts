@@ -1,5 +1,15 @@
 import { getIconPaths, type IconId } from "./icons";
 
+export interface NotAllowedBadgeOptions {
+  cx: number;
+  cy: number;
+  r?: number;
+  strokeWidth?: number;
+  outlineWidth?: number;
+  color?: string;
+  fill?: string;
+}
+
 export interface SvgCursorOptions {
   hotX?: number;
   hotY?: number;
@@ -8,7 +18,8 @@ export interface SvgCursorOptions {
   strokeWidth?: number;
   outlineWidth?: number;
   fill?: string;
-  badge?: "add" | "subtract";
+  badge?: "add" | "subtract" | "notAllowed";
+  notAllowedBadge?: NotAllowedBadgeOptions;
 }
 
 /**
@@ -44,15 +55,40 @@ export function buildSvgCursor(
     ? `<g transform="translate(2, 2) scale(0.8333)">${glyphContent}</g>`
     : glyphContent;
 
-  const badgePath =
-    opts.badge === "add"
-      ? '<path d="M19.5 18.5v4M17.5 20.5h4"/>'
-      : opts.badge === "subtract"
-        ? '<path d="M17.5 20.5h4"/>'
+  let badgeGroup = "";
+  if (opts.badge === "add" || opts.badge === "subtract") {
+    const badgePath =
+      opts.badge === "add"
+        ? '<path d="M19.5 18.5v4M17.5 20.5h4"/>'
+        : '<path d="M17.5 20.5h4"/>';
+    badgeGroup = `<g stroke="#000" stroke-width="2.75" stroke-linecap="round">${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${badgePath}</g>`;
+  } else if (opts.badge === "notAllowed" || opts.notAllowedBadge) {
+    // Small circle-with-slash badge with a dark backing halo
+    // so it stays legible over both the tool glyph and light/dark canvas regions.
+    const cfg = opts.notAllowedBadge;
+    const cx = cfg?.cx ?? 19.2;
+    const cy = cfg?.cy ?? 19.2;
+    const r = cfg?.r ?? 3.6;
+    const swBadge = cfg?.strokeWidth ?? 1.35;
+    const owBadge = cfg?.outlineWidth ?? 2.6;
+    const colorBadge = cfg?.color ?? "#fff";
+    const fillBadge = cfg?.fill ?? "#000";
+    const d = r * 0.7071;
+    const x1 = (cx - d).toFixed(2);
+    const y1 = (cy - d).toFixed(2);
+    const x2 = (cx + d).toFixed(2);
+    const y2 = (cy + d).toFixed(2);
+    const halo =
+      owBadge > 0 || fillBadge !== "none"
+        ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fillBadge}" stroke="#000" stroke-width="${owBadge}"/>`
         : "";
-  const badgeGroup = badgePath
-    ? `<g stroke="#000" stroke-width="2.75" stroke-linecap="round">${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${badgePath}</g>`
-    : "";
+    badgeGroup =
+      halo +
+      `<g fill="none" stroke="${colorBadge}" stroke-width="${swBadge}" stroke-linecap="round">` +
+      `<circle cx="${cx}" cy="${cy}" r="${r}"/>` +
+      `<path d="M${x1} ${y1}L${x2} ${y2}"/>` +
+      `</g>`;
+  }
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="-0.5 -0.5 25 25" fill="none">${body}${badgeGroup}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotX} ${hotY}, ${fallback}`;
@@ -133,10 +169,15 @@ const CURSOR_PATHS = {
 
 export const CURSOR_MOVE = buildSvgCursor(CURSOR_PATHS.move, { hotX: 12, hotY: 12, fallback: "move" });
 export const CURSOR_PENCIL = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair" });
+export const CURSOR_PENCIL_BLOCKED = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_ERASER = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "crosshair" });
+export const CURSOR_ERASER_BLOCKED = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_AIRBRUSH = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair" });
+export const CURSOR_AIRBRUSH_BLOCKED = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "not-allowed", notAllowedBadge: { cx: 4.7, cy: 7, r: 3.5, strokeWidth: 1.4, outlineWidth: 4, color: "#fff", fill: "#000" } });
 export const CURSOR_BUCKET = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "crosshair" });
+export const CURSOR_BUCKET_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.9, cy: 18.9, r: 3.5, strokeWidth: 1.4, outlineWidth: 3.3, color: "#fff", fill: "#000" } });
 export const CURSOR_BUCKET_ROLLER = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 4, hotY: 2, fallback: "crosshair" });
+export const CURSOR_BUCKET_ROLLER_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 4, hotY: 2, fallback: "not-allowed", notAllowedBadge: { cx: 16.8, cy: 19.2, r: 3.3, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_EYEDROPPER = buildSvgCursor(CURSOR_PATHS.eyedropper, { hotX: 3, hotY: 21, fallback: "crosshair" });
 export const CURSOR_MARQUEE = buildSvgCursor(CURSOR_PATHS.marquee, { hotX: 5, hotY: 5, fallback: "crosshair", strokeWidth: 0.9, outlineWidth: 3.3, fill: "#fff" });
 export const CURSOR_LASSO = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair" });

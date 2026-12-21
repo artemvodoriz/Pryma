@@ -1,3 +1,8 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::Emitter;
+
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+
 fn decode_percent(input: &str) -> Result<String, String> {
   let bytes = input.as_bytes();
   let mut out = Vec::with_capacity(bytes.len());
@@ -77,12 +82,13 @@ fn path_exists(path: String) -> bool {
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
+  ALLOW_EXIT.store(true, Ordering::SeqCst);
   app.exit(0);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
+  let app = tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![
       write_pryma_file,
@@ -91,6 +97,14 @@ pub fn run() {
       path_exists,
       quit_app
     ])
+    .on_window_event(|window, event| {
+      if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        if !ALLOW_EXIT.load(Ordering::SeqCst) {
+          api.prevent_close();
+          let _ = window.emit("app:close-requested", ());
+        }
+      }
+    })
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {
@@ -136,6 +150,15 @@ pub fn run() {
       }
       Ok(())
     })
-    .run(tauri::generate_context!())
+    .build(tauri::generate_context!())
     .expect("error while building tauri application");
+
+  app.run(|app_handle, event| {
+    if let tauri::RunEvent::ExitRequested { api, .. } = event {
+      if !ALLOW_EXIT.load(Ordering::SeqCst) {
+        api.prevent_exit();
+        let _ = app_handle.emit("app:close-requested", ());
+      }
+    }
+  });
 }

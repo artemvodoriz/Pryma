@@ -1,8 +1,12 @@
 import {
   attachFloatingWindowDrag,
+  deleteRecovery,
+  listRecoveries,
   resolveUiColor,
+  saveRecovery,
   type PrymaHub,
   type PrymaModule,
+  type RecoveryEntry,
 } from "../../core";
 import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
 import { countLayers, renderDocumentPreview } from "./preview";
@@ -31,12 +35,14 @@ export class GalleryModule implements PrymaModule {
   private hub!: PrymaHub;
   private container!: HTMLElement;
   private gridEl!: HTMLElement;
+  private recoveryBarEl!: HTMLElement;
   private errorBarEl!: HTMLElement;
   private errorTextEl!: HTMLElement;
-  private errorSource: "save" | "load" | "delete" | null = null;
+  private errorSource: "save" | "load" | "delete" | "recovery" | null = null;
   private confirmCleanup: (() => void) | null = null;
   private lastConfirmPos: { left: number; top: number } | null = null;
   private items: GalleryItem[] = [];
+  private recoveries = new Map<string, RecoveryEntry>();
   private previewTimerId: number | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -45,6 +51,7 @@ export class GalleryModule implements PrymaModule {
     this.items = this.loadFromStorage();
     this.mountUI();
     this.bindEvents();
+    void this.refreshRecoveries();
     this.render();
   }
 
@@ -120,10 +127,19 @@ export class GalleryModule implements PrymaModule {
 
     this.errorBarEl.append(this.errorTextEl, dismissErrBtn);
 
+    this.recoveryBarEl = document.createElement("div");
+    this.recoveryBarEl.className = "pryma-gallery-recovery";
+    this.recoveryBarEl.style.display = "none";
+
     this.gridEl = document.createElement("div");
     this.gridEl.className = "pryma-gallery-grid";
 
-    this.container.append(header, this.errorBarEl, this.gridEl);
+    this.container.append(
+      header,
+      this.recoveryBarEl,
+      this.errorBarEl,
+      this.gridEl
+    );
     this.hub.ui.gallery.appendChild(this.container);
   }
 
@@ -140,10 +156,23 @@ export class GalleryModule implements PrymaModule {
         if (this.previewTimerId !== null) clearTimeout(this.previewTimerId);
         this.previewTimerId = window.setTimeout(() => {
           this.previewTimerId = null;
-          this.upsertActiveDocument();
+          this.handleActiveDocumentDirty();
         }, 400);
       }),
-      this.hub.events.on("file:saved", () => {
+      this.hub.events.on("recovery:changed", () => {
+        void this.refreshRecoveries();
+      }),
+      this.hub.events.on("file:saved", ({ filePath }) => {
+        if (this.previewTimerId !== null) {
+          clearTimeout(this.previewTimerId);
+          this.previewTimerId = null;
+        }
+        if (filePath) {
+          void deleteRecovery(filePath).then(() => {
+            this.recoveries.delete(filePath);
+            this.renderRecoveryBanner();
+          });
+        }
         this.upsertActiveDocument();
       }),
       this.hub.events.on("tabs:changed", ({ tabs, activeTabId }) => {
@@ -165,10 +194,125 @@ export class GalleryModule implements PrymaModule {
           this.render();
         } else {
           this.closeConfirmModal();
+          const activeTab = tabs.find((t) => t.id === activeTabId);
+          // For saved .pryma files, only update the gallery card/preview when
+          // the tab is clean (or does not have a card yet) so unsaved edits
+          // never leak into the Gallery thumbnail.
+          if (activeTab && activeTab.filePath && activeTab.dirty) {
+            const exists = this.items.some(
+              (i) => i.filePath === activeTab.filePath
+            );
+            if (exists) {
+              return;
+            }
+          }
           this.upsertActiveDocument();
         }
       })
     );
+  }
+
+  private handleActiveDocumentDirty(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const activeTabId = this.hub.doc.getActiveTabId();
+    const activeTab = activeTabId ? this.hub.doc.getTabById(activeTabId) : null;
+    if (activeTab && activeTab.filePath && !activeTab.dirty) {
+      return;
+    }
+    const filePath = this.hub.doc.getActiveFilePath();
+    if (filePath) {
+      // Keep gallery preview strictly in sync with saved .pryma files,
+      // while persisting an out-of-band crash recovery snapshot in IndexedDB.
+      const state = this.hub.doc.getState();
+      void saveRecovery(filePath, state).then((res) => {
+        if (!res.ok) {
+          this.showError(
+            `Could not save recovery snapshot for "${state.name}": ${res.error}`,
+            "recovery"
+          );
+          return;
+        }
+        this.clearError("recovery");
+        this.recoveries.set(filePath, {
+          filePath,
+          docId: state.id,
+          name: state.name,
+          state,
+          savedAt: Date.now(),
+        });
+        this.renderRecoveryBanner();
+      });
+      return;
+    }
+    this.upsertActiveDocument();
+  }
+
+  private async refreshRecoveries(): Promise<void> {
+    const res = await listRecoveries();
+    if (!res.ok) return;
+    this.recoveries.clear();
+    for (const entry of res.value) {
+      this.recoveries.set(entry.filePath, entry);
+    }
+    this.render();
+  }
+
+  private renderRecoveryBanner(): void {
+    const openPaths = new Set(
+      this.hub.doc
+        .getTabs()
+        .map((t) => t.filePath)
+        .filter((p): p is string => Boolean(p))
+    );
+    const pending = Array.from(this.recoveries.values()).filter(
+      (r) => !openPaths.has(r.filePath)
+    );
+    this.recoveryBarEl.innerHTML = "";
+    if (pending.length === 0) {
+      this.recoveryBarEl.style.display = "none";
+      return;
+    }
+    pending.sort((a, b) => b.savedAt - a.savedAt);
+    const text = document.createElement("span");
+    text.className = "pryma-gallery-recovery-text";
+    if (pending.length === 1) {
+      const timeStr = new Date(pending[0].savedAt).toLocaleString();
+      text.textContent = `Recovery available for "${pending[0].name}" (${timeStr}).`;
+    } else {
+      text.textContent = `Recovery available for ${pending.length} files with unsaved changes.`;
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "pryma-gallery-recovery-actions";
+
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "pryma-btn-compact is-primary";
+    restoreBtn.textContent = pending.length === 1 ? "Open" : "Open First";
+    restoreBtn.addEventListener("click", () => {
+      this.hub.events.emit("file:open-path-request", {
+        path: pending[0].filePath,
+      });
+    });
+
+    const discardBtn = document.createElement("button");
+    discardBtn.type = "button";
+    discardBtn.className = "pryma-btn-compact";
+    discardBtn.textContent = pending.length === 1 ? "Discard" : "Discard All";
+    discardBtn.addEventListener("click", () => {
+      void Promise.all(pending.map((r) => deleteRecovery(r.filePath))).then(
+        () => {
+          for (const r of pending) {
+            this.recoveries.delete(r.filePath);
+          }
+          this.render();
+        }
+      );
+    });
+
+    actions.append(restoreBtn, discardBtn);
+    this.recoveryBarEl.append(text, actions);
+    this.recoveryBarEl.style.display = "flex";
   }
 
   private upsertActiveDocument(): void {
@@ -239,6 +383,7 @@ export class GalleryModule implements PrymaModule {
   }
 
   private render(): void {
+    this.renderRecoveryBanner();
     this.gridEl.innerHTML = "";
 
     const openTabs = this.hub.doc.getTabs();
@@ -261,6 +406,14 @@ export class GalleryModule implements PrymaModule {
         img.src = item.previewDataUrl;
         img.alt = item.name;
         thumb.appendChild(img);
+      }
+
+      if (item.filePath && this.recoveries.has(item.filePath)) {
+        const badge = document.createElement("span");
+        badge.className = "pryma-gallery-recovery-badge";
+        badge.textContent = "Recovery";
+        badge.title = "Unsaved recovery snapshot available";
+        thumb.appendChild(badge);
       }
 
       const removeBtn = document.createElement("button");
@@ -499,14 +652,16 @@ export class GalleryModule implements PrymaModule {
 
   private showError(
     message: string,
-    source: "save" | "load" | "delete"
+    source: "save" | "load" | "delete" | "recovery"
   ): void {
     this.errorSource = source;
     this.errorTextEl.textContent = message;
     this.errorBarEl.style.display = "flex";
   }
 
-  private clearError(source?: "save" | "load" | "delete"): void {
+  private clearError(
+    source?: "save" | "load" | "delete" | "recovery"
+  ): void {
     if (source && this.errorSource !== source) return;
     this.errorSource = null;
     this.errorTextEl.textContent = "";

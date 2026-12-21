@@ -40,7 +40,14 @@ async function bootstrap(): Promise<void> {
 
   await hub.start(moduleConfig);
 
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("beforeunload", (e) => {
+    const isTauri =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!isTauri && hub.doc.getTabs().some((t) => t.dirty)) {
+      e.preventDefault();
+      e.returnValue = "";
+      return;
+    }
     hub.dispose();
   });
 }

@@ -1,4 +1,7 @@
-import type { TimelineNodeOverride } from "./timelineEval";
+import {
+  evaluateTimelineOverrides,
+  type TimelineNodeOverride,
+} from "./timelineEval";
 import { compositeNodeTree } from "./blendOps";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
@@ -11,6 +14,7 @@ import {
 import {
   cloneShapeLayerData,
   createDefaultShapeLayerData,
+  isShapeLayer,
 } from "./shapeMath";
 import { rasterizeShapeLayerData } from "./shapeRasterizer";
 import {
@@ -128,6 +132,18 @@ export class DocumentStore {
     }));
   }
 
+  getTabById(tabId: string): DocumentTabInfo | null {
+    const t = this.tabs.find((tab) => tab.id === tabId);
+    if (!t) return null;
+    return {
+      id: t.id,
+      name: t.state.name,
+      filePath: t.filePath,
+      tabColor: t.state.tabColor ?? null,
+      dirty: t.dirty,
+    };
+  }
+
   markActiveDirty(): void {
     if (this.isActivatingDocument || !this.activeTabId) return;
     const tab = this.tabs.find((t) => t.id === this.activeTabId);
@@ -208,7 +224,11 @@ export class DocumentStore {
     return this.state;
   }
 
-  loadDocument(nextState: DocumentState, filePath: string | null = null): void {
+  loadDocument(
+    nextState: DocumentState,
+    filePath: string | null = null,
+    initialDirty = false
+  ): void {
     if (filePath) {
       const existingId = this.findTabByFilePath(filePath);
       if (existingId) {
@@ -229,7 +249,7 @@ export class DocumentStore {
       state: nextState,
       filePath,
       history: this.history.snapshot(),
-      dirty: false,
+      dirty: initialDirty,
     };
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -489,6 +509,66 @@ export class DocumentStore {
     return this.collectLayersFromNodes(nodes);
   }
 
+  /**
+   * Returns raster LayerNodes eligible for direct drawing or bucket filling at the current frame.
+   * Folders and non-destructive vector shape layers never resolve to implicit drawable targets.
+   */
+  getDrawableTargetLayers(): LayerNode[] {
+    const overrides = evaluateTimelineOverrides(this.state.timeline);
+    const selectedIds = this.getSelectedNodeIds();
+
+    const selectedLayers: LayerNode[] = [];
+    let hasBlockedSelection = false;
+    for (const id of selectedIds) {
+      const node = this.findNode(id);
+      if (!node) continue;
+      if (node.kind === "folder" || isShapeLayer(node)) {
+        hasBlockedSelection = true;
+      } else {
+        selectedLayers.push(node);
+      }
+    }
+
+    // Never draw into a folder's children or a shape layer implicitly
+    if (hasBlockedSelection && selectedLayers.length === 0) {
+      return [];
+    }
+
+    if (selectedLayers.length > 1) {
+      return selectedLayers.filter((l) =>
+        this.isLayerDrawableAtFrame(l, overrides)
+      );
+    }
+
+    if (selectedLayers.length === 1) {
+      if (this.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
+        return [selectedLayers[0]];
+      }
+      // Single selection can trail behind a timeline scrub; allow active cel under scrubber if any
+      const active = this.getActiveNode();
+      if (
+        active &&
+        active.kind === "layer" &&
+        !isShapeLayer(active) &&
+        this.isLayerDrawableAtFrame(active, overrides)
+      ) {
+        return [active];
+      }
+      return [];
+    }
+
+    const active = this.getActiveNode();
+    if (
+      active &&
+      active.kind === "layer" &&
+      !isShapeLayer(active) &&
+      this.isLayerDrawableAtFrame(active, overrides)
+    ) {
+      return [active];
+    }
+    return [];
+  }
+
   createLayerNode(name?: string, parentId: string | null = null): LayerNode {
     const label = name ?? `Layer ${this.layerCounter++}`;
     return {
@@ -607,6 +687,14 @@ export class DocumentStore {
     this.insertNode(folder, parentId, index);
     this.setActiveNode(folder.id);
     return folder;
+  }
+
+  getNodeLocation(
+    nodeId: string
+  ): { parentId: string | null; index: number } | null {
+    const located = this.locateNode(this.state.nodes, nodeId, null);
+    if (!located) return null;
+    return { parentId: located.parentId, index: located.index };
   }
 
   insertNode(node: DocumentNode, parentId: string | null, index?: number): void {

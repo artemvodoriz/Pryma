@@ -3558,6 +3558,41 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #fecaca;
 }
 
+.pryma-gallery-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 5px;
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
+.pryma-gallery-recovery-text {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.pryma-gallery-recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-gallery-recovery-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #0f172a;
+  background-color: #fbbf24;
+  pointer-events: none;
+}
+
 .pryma-gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));

@@ -1,13 +1,30 @@
 export { AppShell } from "./AppShell";
 export {
+  showConfirmDialog,
+  type ConfirmDialogButton,
+  type ConfirmDialogOptions,
+} from "./confirmDialog";
+export {
+  deleteRecovery,
+  listRecoveries,
+  loadRecovery,
+  saveRecovery,
+  type RecoveryEntry,
+  type RecoveryResult,
+} from "./recoveryStore";
+export {
   buildIconCursor,
   buildSvgCursor,
   buildToolCursorFromIcon,
   CURSOR_AIRBRUSH,
+  CURSOR_AIRBRUSH_BLOCKED,
   CURSOR_BUCKET,
+  CURSOR_BUCKET_BLOCKED,
   CURSOR_BUCKET_ROLLER,
+  CURSOR_BUCKET_ROLLER_BLOCKED,
   CURSOR_CROSSHAIR,
   CURSOR_ERASER,
+  CURSOR_ERASER_BLOCKED,
   CURSOR_EW_RESIZE,
   CURSOR_EYEDROPPER,
   CURSOR_GRAB,
@@ -31,6 +48,7 @@ export {
   CURSOR_PEN_HANDLE,
   CURSOR_PEN_SUBTRACT,
   CURSOR_PENCIL,
+  CURSOR_PENCIL_BLOCKED,
   CURSOR_POINTER,
   CURSOR_ROTATE,
   CURSOR_ZOOM,

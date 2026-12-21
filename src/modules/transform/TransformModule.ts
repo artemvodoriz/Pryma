@@ -19,13 +19,16 @@ import {
   getSymmetryTransforms,
   isInputFocused,
   isPointInSymmetrySector,
+  isShapeLayer,
   packRgba,
   rasterizeShapeLayerData,
   setIcon,
+  showConfirmDialog,
   syncUnifiedToLayer,
   transformShapeItem,
   type Command,
   type GuideLine,
+  type LayerNode,
   type LayerOverscan,
   type PackedColor,
   type PrymaHub,
@@ -129,6 +132,7 @@ export class TransformModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private active: ActiveTransform | null = null;
+  private shapePromptOpen = false;
   private drag: DragMode | null = null;
   private localHistory: TransformSnapshot[] = [];
   private localHistoryIndex = -1;
@@ -544,6 +548,130 @@ export class TransformModule implements PrymaModule {
     );
   }
 
+  private async promptAndTransformShapeSelection(
+    requestedLayerId: string | undefined,
+    shapeTargets: Array<LayerNode & { shape: ShapeLayerData }>
+  ): Promise<void> {
+    if (this.shapePromptOpen) return;
+    this.shapePromptOpen = true;
+    try {
+      const count = shapeTargets.length;
+      const choice = await showConfirmDialog<"rasterize" | "copy" | "cancel">({
+        title: "Transform Shape Selection",
+        message:
+          count === 1
+            ? "A selection is active on a vector shape layer. How would you like to transform the selected area?"
+            : `A selection is active on ${count} vector shape layers. How would you like to transform the selected area?`,
+        buttons: [
+          { id: "cancel", label: "Cancel", variant: "default" },
+          { id: "copy", label: "Raster Copy", variant: "default" },
+          { id: "rasterize", label: "Rasterize", variant: "primary" },
+        ],
+        cancelId: "cancel",
+        focusId: "rasterize",
+      });
+
+      if (choice === "cancel") {
+        // Abort transform while keeping the current selection intact
+        return;
+      }
+
+      if (choice === "rasterize") {
+        const snapshots = shapeTargets.map((layer) => ({
+          id: layer.id,
+          beforeShape: cloneShapeLayerData(layer.shape)!,
+        }));
+        this.hub.history.execute({
+          id: crypto.randomUUID(),
+          label: count === 1 ? "Rasterize Shape Layer" : "Rasterize Shape Layers",
+          execute: () => {
+            for (const snap of snapshots) {
+              this.hub.doc.setLayerShape(snap.id, undefined, true);
+            }
+          },
+          undo: () => {
+            for (const snap of snapshots) {
+              this.hub.doc.setLayerShape(snap.id, snap.beforeShape, true);
+            }
+          },
+        });
+        this.startTransform(requestedLayerId);
+        return;
+      }
+
+      // choice === "copy": place a rasterized copy above each shape layer and hide the original underneath
+      const doc = this.hub.doc;
+      const prevSelectedIds = [...doc.getSelectedNodeIds()];
+      const prevActiveId = doc.getState().activeNodeId;
+      const entries = shapeTargets
+        .map((layer) => {
+          const loc = doc.getNodeLocation(layer.id);
+          if (!loc) return null;
+          const copy = doc.createLayerNode(`${layer.name} Raster`, loc.parentId);
+          copy.pixels = new Uint32Array(layer.pixels);
+          copy.overscan = cloneLayerOverscan(layer.overscan);
+          copy.opacity = layer.opacity;
+          copy.blendMode = layer.blendMode;
+          copy.maskMode = layer.maskMode;
+          copy.alphaLocked = layer.alphaLocked;
+          return {
+            shapeId: layer.id,
+            prevVisible: layer.visible,
+            parentId: loc.parentId,
+            insertIndex: loc.index + 1,
+            copy,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      if (entries.length === 0) return;
+
+      const copyByShapeId = new Map<string, string>();
+      for (const e of entries) copyByShapeId.set(e.shapeId, e.copy.id);
+
+      const nextSelectedIds = prevSelectedIds.map(
+        (id) => copyByShapeId.get(id) ?? id
+      );
+      if (nextSelectedIds.length === 0) {
+        nextSelectedIds.push(...entries.map((e) => e.copy.id));
+      }
+      const nextActiveId =
+        (prevActiveId && copyByShapeId.get(prevActiveId)) ||
+        entries[entries.length - 1].copy.id;
+
+      // Sort descending by index so inserting multiple copies in the same container doesn't shift indices
+      const orderedEntries = [...entries].sort((a, b) => b.insertIndex - a.insertIndex);
+
+      this.hub.history.execute({
+        id: crypto.randomUUID(),
+        label: count === 1 ? "Create Raster Copy of Shape" : "Create Raster Copies of Shapes",
+        execute: () => {
+          for (const e of orderedEntries) {
+            doc.insertNode(e.copy, e.parentId, e.insertIndex);
+            doc.updateNodeProps(e.shapeId, { visible: false });
+          }
+          doc.setSelectedNodeIds(nextSelectedIds);
+          doc.setActiveNode(nextActiveId);
+        },
+        undo: () => {
+          for (const e of entries) {
+            doc.removeNode(e.copy.id);
+            doc.updateNodeProps(e.shapeId, { visible: e.prevVisible });
+          }
+          doc.setSelectedNodeIds(prevSelectedIds);
+          if (prevActiveId) doc.setActiveNode(prevActiveId);
+        },
+      });
+
+      const nextLayerId = requestedLayerId
+        ? copyByShapeId.get(requestedLayerId) ?? requestedLayerId
+        : undefined;
+      this.startTransform(nextLayerId);
+    } finally {
+      this.shapePromptOpen = false;
+    }
+  }
+
   private startTransform(layerId?: string): void {
     const state = this.hub.doc.getState();
     const layers = (layerId
@@ -554,6 +682,14 @@ export class TransformModule implements PrymaModule {
       : this.hub.doc.getSelectedLayers()
     ).filter((l) => !this.hub.doc.isNodeLocked(l));
     if (layers.length === 0) return;
+
+    const shapeTargets = layers.filter(
+      (l): l is LayerNode & { shape: ShapeLayerData } => isShapeLayer(l)
+    );
+    if (state.hasSelection && shapeTargets.length > 0) {
+      void this.promptAndTransformShapeSelection(layerId, shapeTargets);
+      return;
+    }
 
     const docW = state.width;
     const docH = state.height;

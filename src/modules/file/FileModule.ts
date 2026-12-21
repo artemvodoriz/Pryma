@@ -4,9 +4,12 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   attachFloatingWindowDrag,
   attachLabelScrub,
+  deleteRecovery,
   formatHotkeyCombo,
+  loadRecovery,
   packRgba,
   setIcon,
+  showConfirmDialog,
   type MenuDropdownController,
   type PrymaHub,
   type PrymaModule,
@@ -194,7 +197,19 @@ export class FileModule implements PrymaModule {
       this.hub.events.on("file:open-request", () => void this.handleOpen()),
       this.hub.events.on("file:open-path-request", ({ path }) => {
         void this.openFileByPath(path);
-      })
+      }),
+      this.hub.events.on(
+        "file:save-request",
+        ({ tabId, forceSaveAs, onDone }) => {
+          void this.handleSave(Boolean(forceSaveAs), tabId)
+            .then((saved) => {
+              onDone?.(saved);
+            })
+            .catch(() => {
+              onDone?.(false);
+            });
+        }
+      )
     );
   }
 
@@ -445,8 +460,14 @@ export class FileModule implements PrymaModule {
     return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   }
 
-  private async handleSave(forceSaveAs = false): Promise<void> {
-    if (!this.hub.doc.hasActiveDocument()) return;
+  private async handleSave(
+    forceSaveAs = false,
+    targetTabId?: string
+  ): Promise<boolean> {
+    if (targetTabId && this.hub.doc.getActiveTabId() !== targetTabId) {
+      this.hub.doc.switchTab(targetTabId);
+    }
+    if (!this.hub.doc.hasActiveDocument()) return false;
     this.hub.events.emit("viewport:sync-camera", {});
     const state = this.hub.doc.getState();
 
@@ -459,7 +480,7 @@ export class FileModule implements PrymaModule {
           defaultName: state.name,
           initialDir: existingPath ? getParentDir(existingPath) : null,
         });
-        if (!selected) return;
+        if (!selected) return false;
         targetPath = selected;
       }
 
@@ -482,7 +503,7 @@ export class FileModule implements PrymaModule {
         name: this.hub.doc.getState().name,
         filePath: targetPath,
       });
-      return;
+      return true;
     }
 
     // Web fallback
@@ -506,6 +527,7 @@ export class FileModule implements PrymaModule {
       name: state.name,
       filePath: null,
     });
+    return true;
   }
 
   private async handleOpen(): Promise<void> {
@@ -546,6 +568,32 @@ export class FileModule implements PrymaModule {
       this.hub.doc.switchTab(existingTabId);
       return;
     }
+
+    const recoveryRes = await loadRecovery(path);
+    if (recoveryRes.ok && recoveryRes.value) {
+      const entry = recoveryRes.value;
+      const timeStr = new Date(entry.savedAt).toLocaleString();
+      const choice = await showConfirmDialog({
+        title: "Recover Unsaved Changes",
+        message: `"${entry.name}" has unsaved recovery changes from ${timeStr}. Restore them or open the last saved file?`,
+        buttons: [
+          { id: "saved", label: "Open Saved", variant: "danger" },
+          { id: "cancel", label: "Cancel" },
+          { id: "restore", label: "Restore Recovery", variant: "primary" },
+        ],
+        cancelId: "cancel",
+        focusId: "restore",
+      });
+      if (choice === "cancel") return;
+      if (choice === "restore") {
+        this.hub.doc.loadDocument(entry.state, path, true);
+        this.hub.events.emit("recovery:changed", {});
+        return;
+      }
+      await deleteRecovery(path);
+      this.hub.events.emit("recovery:changed", {});
+    }
+
     const raw = await invoke<ArrayBuffer>("read_pryma_file", { path });
     const docState = await deserializePrymaDocument(new Uint8Array(raw));
     this.hub.doc.loadDocument(docState, path);

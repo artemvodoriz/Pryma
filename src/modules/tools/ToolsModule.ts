@@ -15,7 +15,6 @@ import {
   getBrushMask,
   getSymmetrySectorIndex,
   isPointInSymmetrySector,
-  isShapeLayer,
   mapSymmetryPoints,
   packRgba,
   rasterizeShapeLayerData,
@@ -1503,60 +1502,7 @@ export class ToolsModule implements PrymaModule {
   }
 
   private getDrawableTargetLayers(): LayerNode[] {
-    const state = this.hub.doc.getState();
-    const overrides = evaluateTimelineOverrides(state.timeline);
-    const selectedIds = this.hub.doc.getSelectedNodeIds();
-
-    const selectedLayers: LayerNode[] = [];
-    let hasSelectedFolder = false;
-    for (const id of selectedIds) {
-      const node = this.hub.doc.findNode(id);
-      if (!node) continue;
-      if (node.kind === "folder") {
-        hasSelectedFolder = true;
-      } else if (!isShapeLayer(node)) {
-        selectedLayers.push(node);
-      }
-    }
-
-    // Never draw into a folder's child layers implicitly when a folder is selected
-    if (hasSelectedFolder && selectedLayers.length === 0) {
-      return [];
-    }
-
-    if (selectedLayers.length > 1) {
-      return selectedLayers.filter((l) =>
-        this.hub.doc.isLayerDrawableAtFrame(l, overrides)
-      );
-    }
-
-    if (selectedLayers.length === 1) {
-      if (this.hub.doc.isLayerDrawableAtFrame(selectedLayers[0], overrides)) {
-        return [selectedLayers[0]];
-      }
-      // Single selection can trail behind a timeline scrub; allow active cel under scrubber if any
-      const active = this.hub.doc.getActiveNode();
-      if (
-        active &&
-        active.kind === "layer" &&
-        !isShapeLayer(active) &&
-        this.hub.doc.isLayerDrawableAtFrame(active, overrides)
-      ) {
-        return [active];
-      }
-      return [];
-    }
-
-    const active = this.hub.doc.getActiveNode();
-    if (
-      active &&
-      active.kind === "layer" &&
-      !isShapeLayer(active) &&
-      this.hub.doc.isLayerDrawableAtFrame(active, overrides)
-    ) {
-      return [active];
-    }
-    return [];
+    return this.hub.doc.getDrawableTargetLayers();
   }
 
   private applyBucketFill(

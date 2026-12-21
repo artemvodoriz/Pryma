@@ -1070,6 +1070,13 @@ export interface CoreEventMap {
   "file:new-request": Record<string, never>;
   "file:open-request": Record<string, never>;
   "file:open-path-request": { path: string };
+  "file:save-request": {
+    tabId?: string;
+    forceSaveAs?: boolean;
+    onDone?: (saved: boolean) => void;
+  };
+  "tab:close-request": { tabId: string };
+  "recovery:changed": Record<string, never>;
   "file:saving": { documentId: string };
   "file:saved": {
     documentId: string;

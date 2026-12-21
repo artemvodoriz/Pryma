@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AppShell } from "./AppShell";
 import { CommandManager } from "./CommandManager";
+import { showConfirmDialog } from "./confirmDialog";
 import { initCursorCssVars } from "./cursors";
 import { DocumentStore } from "./DocumentStore";
 import { EventBus } from "./EventBus";
 import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
 import { ModuleRegistry, type ModuleConfig } from "./ModuleRegistry";
+import { deleteRecovery } from "./recoveryStore";
 import { SettingsModal } from "./SettingsModal";
 import {
   setUiColorScheme,
@@ -63,6 +66,9 @@ export class PrymaHub {
 
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
+  private isClosingApp = false;
+  private isConfirmingTabClose = false;
+  private unlistenAppClose: (() => void) | null = null;
 
   constructor(root: HTMLElement) {
     this.loadHistoryPrefs();
@@ -81,6 +87,21 @@ export class PrymaHub {
     this.ui = this.shell.slots;
     this.settings = new SettingsModal(this);
     this.mountPrymaMenu();
+    this.bindLifecycleEvents();
+  }
+
+  private bindLifecycleEvents(): void {
+    this.events.on("tab:close-request", ({ tabId }) => {
+      void this.requestCloseTab(tabId);
+    });
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void listen("app:close-requested", () => {
+        void this.requestCloseApp();
+      }).then((unlisten) => {
+        this.unlistenAppClose = unlisten;
+      });
+    }
   }
 
   private mountPrymaMenu(): void {
@@ -161,11 +182,115 @@ export class PrymaHub {
   }
 
   private quitApp(): void {
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      void invoke("quit_app");
-      return;
+    void this.requestCloseApp();
+  }
+
+  /**
+   * Asks the active FileModule to save the specified tab and resolves whether saving succeeded.
+   */
+  requestSaveTab(tabId: string, forceSaveAs = false): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (saved: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(saved);
+      };
+      this.events.emit("file:save-request", {
+        tabId,
+        forceSaveAs,
+        onDone: done,
+      });
+    });
+  }
+
+  /**
+   * Closes a tab after prompting the user if it has unsaved changes.
+   */
+  async requestCloseTab(tabId: string): Promise<boolean> {
+    const tab = this.doc.getTabById(tabId);
+    if (!tab) return true;
+    if (!tab.dirty) {
+      this.doc.closeTab(tabId);
+      return true;
     }
-    window.close();
+    if (this.isConfirmingTabClose) return false;
+    this.isConfirmingTabClose = true;
+    try {
+      const choice = await showConfirmDialog({
+        title: "Unsaved Changes",
+        message: `Do you want to save changes to "${tab.name}" before closing?`,
+        buttons: [
+          { id: "discard", label: "Don't Save", variant: "danger" },
+          { id: "cancel", label: "Cancel" },
+          { id: "save", label: "Save", variant: "primary" },
+        ],
+        cancelId: "cancel",
+        focusId: "save",
+      });
+      if (choice === "cancel") return false;
+      if (choice === "discard") {
+        if (tab.filePath) {
+          await deleteRecovery(tab.filePath);
+          this.events.emit("recovery:changed", {});
+        }
+        this.doc.closeTab(tabId);
+        return true;
+      }
+      const saved = await this.requestSaveTab(tabId);
+      if (!saved) return false;
+      this.doc.closeTab(tabId);
+      return true;
+    } finally {
+      this.isConfirmingTabClose = false;
+    }
+  }
+
+  /**
+   * Prompts for every dirty tab before exiting the application.
+   */
+  async requestCloseApp(): Promise<void> {
+    if (this.isClosingApp || this.isConfirmingTabClose) return;
+    this.isClosingApp = true;
+    try {
+      const dirtyTabs = this.doc.getTabs().filter((t) => t.dirty);
+      for (const tab of dirtyTabs) {
+        this.doc.switchTab(tab.id);
+        const choice = await showConfirmDialog({
+          title: "Unsaved Changes",
+          message: `Do you want to save changes to "${tab.name}" before quitting?`,
+          buttons: [
+            { id: "discard", label: "Don't Save", variant: "danger" },
+            { id: "cancel", label: "Cancel" },
+            { id: "save", label: "Save", variant: "primary" },
+          ],
+          cancelId: "cancel",
+          focusId: "save",
+        });
+        if (choice === "cancel") {
+          return;
+        }
+        if (choice === "discard") {
+          if (tab.filePath) {
+            await deleteRecovery(tab.filePath);
+            this.events.emit("recovery:changed", {});
+          }
+          continue;
+        }
+        const saved = await this.requestSaveTab(tab.id);
+        if (!saved) {
+          return;
+        }
+      }
+
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        void invoke("quit_app");
+        return;
+      }
+      window.close();
+    } finally {
+      this.isClosingApp = false;
+    }
   }
 
   setColorScheme(scheme: UiColorScheme): void {
@@ -289,6 +414,10 @@ export class PrymaHub {
   }
 
   dispose(): void {
+    if (this.unlistenAppClose) {
+      this.unlistenAppClose();
+      this.unlistenAppClose = null;
+    }
     this.registry.disposeAll();
     this.shell.dispose();
     this.events.clear();

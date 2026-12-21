@@ -287,7 +287,7 @@ export class AppShell {
         e.preventDefault();
         const activeId = this.doc.getActiveTabId();
         if (activeId !== null) {
-          this.doc.closeTab(activeId);
+          this.events.emit("tab:close-request", { tabId: activeId });
         }
       }
     };
@@ -414,7 +414,7 @@ export class AppShell {
       closeBtn.title = "Close tab";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.doc.closeTab(tab.id);
+        this.events.emit("tab:close-request", { tabId: tab.id });
       });
 
       tabEl.append(labelBtn, closeBtn);
