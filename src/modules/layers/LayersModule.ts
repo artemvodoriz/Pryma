@@ -3,6 +3,7 @@ import {
   attachLabelScrub,
   BLEND_MODE_LABELS,
   buildUnifiedLayerBuffer,
+  cloneExportCropZone,
   cloneLayerOverscan,
   compositeNodeTree,
   createDefaultEaseSide,
@@ -1722,6 +1723,43 @@ export class LayersModule implements PrymaModule {
         });
       }
       row.appendChild(lockBadge);
+    }
+
+    if (node.cropZone) {
+      const cropBadge = document.createElement("button");
+      cropBadge.type = "button";
+      cropBadge.className = "pryma-layer-state-badge is-crop-zone";
+      if (!node.cropZone.showOnCanvas) {
+        cropBadge.classList.add("is-hidden");
+      }
+      setIcon(cropBadge, "crop");
+      cropBadge.title = node.cropZone.showOnCanvas
+        ? "Export Crop Zone (click to edit, right-click to hide on canvas)"
+        : "Export Crop Zone hidden on canvas (click to edit, right-click to show)";
+      cropBadge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hub.events.emit("crop-zones:focus", { nodeId: node.id });
+      });
+      cropBadge.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!node.cropZone) return;
+        const before = cloneExportCropZone(node.cropZone);
+        const after = cloneExportCropZone(node.cropZone);
+        after.showOnCanvas = !after.showOnCanvas;
+        this.hub.history.execute(
+          createUpdateNodePropCommand(
+            this.hub.doc,
+            node.id,
+            after.showOnCanvas
+              ? "Show Crop Zone on Canvas"
+              : "Hide Crop Zone on Canvas",
+            { cropZone: before },
+            { cropZone: after }
+          )
+        );
+      });
+      row.appendChild(cropBadge);
     }
 
     row.addEventListener("dblclick", (e) => {
@@ -3581,6 +3619,7 @@ export class LayersModule implements PrymaModule {
         alphaLocked: node.alphaLocked,
         levels: node.levels ? { ...node.levels } : undefined,
         hsb: node.hsb ? { ...node.hsb } : undefined,
+        cropZone: node.cropZone ? cloneExportCropZone(node.cropZone) : undefined,
         color: node.color ?? null,
         isAnimated: node.isAnimated ?? false,
         timelineRole: node.timelineRole,
@@ -3615,6 +3654,7 @@ export class LayersModule implements PrymaModule {
       alphaLocked: node.alphaLocked,
       levels: node.levels ? { ...node.levels } : undefined,
       hsb: node.hsb ? { ...node.hsb } : undefined,
+      cropZone: node.cropZone ? cloneExportCropZone(node.cropZone) : undefined,
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
       parentId,

@@ -182,6 +182,17 @@ export class RightDockManager {
     this.render();
   }
 
+  /**
+   * Opens the requested panel if it is currently collapsed in the icon rail.
+   */
+  openPanel(panelId: string): void {
+    if (!this.canvasActive || !this.panels.has(panelId)) return;
+    if (this.getZone(panelId) === "icon") {
+      this.openFlyoutId = panelId;
+      this.render();
+    }
+  }
+
   private togglePin(panelId: string): void {
     const currentZone = this.getZone(panelId);
     if (currentZone === "icon") {
@@ -557,6 +568,7 @@ export class RightDockManager {
       if (entry) {
         this.flyoutEl.append(this.flyoutResizeEl, entry.config.element);
         this.flyoutEl.hidden = false;
+        entry.config.onShow?.();
         requestAnimationFrame(() => this.positionFlyout());
       } else {
         this.flyoutEl.hidden = true;
@@ -574,6 +586,7 @@ export class RightDockManager {
       setIcon(entry.pinBtn, "dockCollapse");
       entry.pinBtn.title = "Collapse to icon strip";
       this.pinnedDockEl.appendChild(entry.config.element);
+      entry.config.onShow?.();
     }
     this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
     this.pinnedDockEl.hidden = !hasPinned;

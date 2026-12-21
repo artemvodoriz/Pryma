@@ -1,12 +1,14 @@
 import {
   DEFAULT_GUIDE_COLOR,
   VALID_SYMMETRY_PRESETS,
+  cloneExportCropZone,
   compressBytes,
   decodePixelBlob,
   decompressBytes,
   detectCompressionMethod,
   encodePixelBlob,
   hashUint32Array,
+  normalizeExportCropZone,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
@@ -19,6 +21,7 @@ import type {
   BlendMode,
   DocumentNode,
   DocumentState,
+  ExportCropZone,
   FolderNode,
   HsbEffect,
   LayerNode,
@@ -49,6 +52,7 @@ interface SerializedLayer {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   color?: string | null;
   isAnimated?: boolean;
@@ -78,6 +82,7 @@ interface SerializedFolder {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   color?: string | null;
   isAnimated?: boolean;
@@ -924,6 +929,7 @@ function serializeNodeV2(
       maskMode: node.maskMode,
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
       ...(node.shape ? { shape: node.shape } : {}),
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
@@ -961,6 +967,7 @@ function serializeNodeV2(
     maskMode: node.maskMode,
     ...(node.levels ? { levels: { ...node.levels } } : {}),
     ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+    ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
     color: node.color ?? null,
     isAnimated: node.isAnimated ?? false,
     parentId: node.parentId,
@@ -984,6 +991,7 @@ function deserializeNode(
     node.timelineRole === "cel"
       ? node.timelineRole
       : undefined;
+  const cropZone = normalizeExportCropZone(node.cropZone);
   if (node.kind === "layer") {
     const normalizedShape = node.shape
       ? normalizeShapeLayerData(node.shape)
@@ -1052,6 +1060,7 @@ function deserializeNode(
       maskMode: node.maskMode ?? "normal",
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(cropZone ? { cropZone } : {}),
       ...(normalizedShape ? { shape: normalizedShape } : {}),
       color,
       isAnimated,
@@ -1075,6 +1084,7 @@ function deserializeNode(
     maskMode: node.maskMode ?? "normal",
     ...(node.levels ? { levels: { ...node.levels } } : {}),
     ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+    ...(cropZone ? { cropZone } : {}),
     color,
     isAnimated,
     parentId: node.parentId,

@@ -3,6 +3,7 @@ import moduleConfig from "../pryma.modules.json";
 import { PrymaHub } from "./core";
 import { ColorModule } from "./modules/color";
 import { CropModule } from "./modules/crop";
+import { CropZonesModule } from "./modules/crop-zones";
 import { DebugModule } from "./modules/debug";
 import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
@@ -34,6 +35,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new LayersModule());
   hub.registry.register(new RefBoardModule());
   hub.registry.register(new SymmetryModule());
+  hub.registry.register(new CropZonesModule());
   hub.registry.register(new TimelineModule());
   hub.registry.register(new HistoryModule());
   hub.registry.register(new DebugModule());

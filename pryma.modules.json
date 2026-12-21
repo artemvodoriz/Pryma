@@ -6,6 +6,7 @@
     "mod-layers": true,
     "mod-refboard": true,
     "mod-symmetry": true,
+    "mod-crop-zones": true,
     "mod-timeline": true,
     "mod-tools": true,
     "mod-crop": true,

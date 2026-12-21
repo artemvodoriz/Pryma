@@ -5583,3 +5583,230 @@ body.pryma-cursor-grabbing * {
   color: var(--text-muted);
   margin-top: 2px;
 }
+
+/* ── Export Crop Zones (mod-crop-zones) ───────────────────────────────── */
+.pryma-crop-zones-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.pryma-crop-zones-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-crop-zones-icon-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.pryma-crop-zones-icon-btn.is-active {
+  color: var(--accent);
+}
+
+.pryma-crop-zones-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 60px;
+}
+
+.pryma-crop-zones-empty {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 10px 6px;
+  text-align: center;
+}
+
+.pryma-crop-zone-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background-color: rgba(255, 255, 255, 0.02);
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-crop-zone-row:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.pryma-crop-zone-row.is-selected {
+  border-color: var(--accent);
+  background-color: rgba(100, 154, 242, 0.14);
+}
+
+.pryma-crop-zone-row.is-hidden .pryma-crop-zone-name,
+.pryma-crop-zone-row.is-hidden .pryma-crop-zone-size {
+  opacity: 0.45;
+}
+
+.pryma-crop-zone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pryma-crop-zone-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-crop-zone-size {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.pryma-crop-zone-badge {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.pryma-crop-zone-row-btn {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.pryma-crop-zone-row-btn:hover {
+  opacity: 1;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.pryma-crop-zone-row-btn.is-danger:hover {
+  color: #f87171;
+}
+
+.pryma-crop-zones-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: rgba(0, 0, 0, 0.14);
+  flex-shrink: 0;
+}
+
+.pryma-crop-zones-inspector-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-crop-zones-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pryma-crop-zones-label,
+.pryma-crop-zones-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.pryma-crop-zones-subsection,
+.pryma-crop-zones-anchor-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pryma-crop-zones-anchor-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pryma-crop-zones-anchor-grid {
+  flex-shrink: 0;
+}
+
+.pryma-crop-zones-coord-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pryma-crop-zones-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.pryma-crop-zones-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 5px;
+  height: 22px;
+  min-width: 0;
+}
+
+.pryma-crop-zones-field-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: var(--cursor-ew-resize);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.pryma-crop-zones-num {
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pryma-crop-zones-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Crop zone marker badge on Layers rows */
+.pryma-layer-state-badge.is-crop-zone {
+  color: var(--accent);
+}
+
+.pryma-layer-state-badge.is-crop-zone.is-hidden {
+  opacity: 0.4;
+}

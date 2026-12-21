@@ -68,6 +68,9 @@ const ICON_DEFS = {
   shapePolygon: {
     tabler: '<path d="M12 3l8 4.5v9l-8 4.5l-8 -4.5v-9z" />',
   },
+  shapeLine: {
+    tabler: '<path d="M4 20l16 -16" />',
+  },
   boolUnion: {
     tabler:
       '<path d="M4 5a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v4h4a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1h-9a1 1 0 0 1 -1 -1v-4h-4a1 1 0 0 1 -1 -1z" />',

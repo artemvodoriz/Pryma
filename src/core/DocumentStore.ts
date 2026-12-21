@@ -27,6 +27,7 @@ import {
   type DocumentNode,
   type DocumentState,
   type DocumentTabInfo,
+  type ExportCropZone,
   type FolderNode,
   type HsbEffect,
   type LayerNode,
@@ -783,6 +784,7 @@ export class DocumentStore {
       maskMode?: MaskMode;
       levels?: LevelsEffect;
       hsb?: HsbEffect;
+      cropZone?: ExportCropZone;
       color?: string | null;
       isAnimated?: boolean;
       timelineRole?: TimelineLayerRole;
@@ -815,6 +817,17 @@ export class DocumentStore {
     if ("hsb" in patch) {
       node.hsb = patch.hsb ? { ...patch.hsb } : undefined;
     }
+    if ("cropZone" in patch) {
+      node.cropZone = patch.cropZone
+        ? {
+            ...patch.cropZone,
+            padding: { ...patch.cropZone.padding },
+            frameRange: patch.cropZone.frameRange
+              ? { ...patch.cropZone.frameRange }
+              : undefined,
+          }
+        : undefined;
+    }
     if (patch.color !== undefined) {
       node.color = patch.color;
     }
@@ -834,7 +847,8 @@ export class DocumentStore {
       patch.isAnimated !== undefined ||
       patch.locked !== undefined ||
       patch.alphaLocked !== undefined ||
-      "timelineRole" in patch
+      "timelineRole" in patch ||
+      "cropZone" in patch
     ) {
       this.markActiveDirty();
     }

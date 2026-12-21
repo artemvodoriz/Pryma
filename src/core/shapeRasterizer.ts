@@ -112,20 +112,22 @@ function rasterizeClosedItemMask(
 ): Uint8Array {
   const mask = new Uint8Array(width * height);
 
-  // Fast exact symmetric ellipse path for unrotated aliased pixel-art circles/ellipses.
+  // Fast exact unrotated ellipse path using pixel-center-inclusive outer radii (rx + 0.5, ry + 0.5).
   if (
     !antiAliased &&
     item.kind === "ellipse" &&
     !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
   ) {
     const { cx, cy, rx, ry } = item;
-    if (rx <= 0 || ry <= 0) return mask;
-    const minX = Math.max(0, Math.floor(cx - rx - 1));
-    const maxX = Math.min(width - 1, Math.ceil(cx + rx + 1));
-    const minY = Math.max(0, Math.floor(cy - ry - 1));
-    const maxY = Math.min(height - 1, Math.ceil(cy + ry + 1));
-    const invRxSq = 1 / (rx * rx);
-    const invRySq = 1 / (ry * ry);
+    const erx = rx + 0.5;
+    const ery = ry + 0.5;
+    if (erx <= 0 || ery <= 0) return mask;
+    const minX = Math.max(0, Math.floor(cx - erx - 1));
+    const maxX = Math.min(width - 1, Math.ceil(cx + erx + 1));
+    const minY = Math.max(0, Math.floor(cy - ery - 1));
+    const maxY = Math.min(height - 1, Math.ceil(cy + ery + 1));
+    const invRxSq = 1 / (erx * erx);
+    const invRySq = 1 / (ery * ery);
 
     for (let y = minY; y <= maxY; y++) {
       const dy = y + 0.5 - cy;
@@ -141,15 +143,15 @@ function rasterizeClosedItemMask(
     return mask;
   }
 
-  // Fast exact unrotated rectangle path.
+  // Fast exact unrotated rectangle path using pixel-center-inclusive bounds ([x - 0.5, x + w + 0.5]).
   if (
     item.kind === "rect" &&
     !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
   ) {
-    const x0 = item.x;
-    const y0 = item.y;
-    const x1 = item.x + item.w;
-    const y1 = item.y + item.h;
+    const x0 = item.x - 0.5;
+    const y0 = item.y - 0.5;
+    const x1 = item.x + item.w + 0.5;
+    const y1 = item.y + item.h + 0.5;
     if (x1 <= x0 || y1 <= y0) return mask;
     const minX = Math.max(0, Math.floor(x0));
     const maxX = Math.min(width - 1, Math.ceil(x1));
@@ -179,7 +181,15 @@ function rasterizeClosedItemMask(
     return mask;
   }
 
-  const flat = flattenShapeItem(item, antiAliased ? 0.12 : 0.18);
+  // For AA unrotated ellipses, inflate radii by +0.5 so node centers align crisply on pixel edges.
+  const effectiveItem: ShapeItem =
+    antiAliased &&
+    item.kind === "ellipse" &&
+    !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
+      ? { ...item, rx: item.rx + 0.5, ry: item.ry + 0.5 }
+      : item;
+
+  const flat = flattenShapeItem(effectiveItem, antiAliased ? 0.12 : 0.18);
   const pts = flat.points;
   if (!flat.closed || pts.length < 3) return mask;
 
@@ -226,6 +236,8 @@ function rasterizeClosedItemMask(
         }
       }
     }
+    // Include the 1px pixel-center boundary so horizontal/vertical/apex edges never drop pixels.
+    strokePolylineIntoMask(pts, true, mask, width, height, 1, false);
     return mask;
   }
 
@@ -279,6 +291,11 @@ function rasterizeClosedItemMask(
         mask[rowOff + minX + i] = Math.round(c * SAMPLES_TO_BYTE);
       }
     }
+  }
+
+  // Merge 1px AA boundary for pixel-center polygons/paths (unrotated AA ellipses are already expanded by +0.5).
+  if (effectiveItem === item) {
+    strokePolylineIntoMask(pts, true, mask, width, height, 1, true);
   }
 
   return mask;
@@ -353,10 +370,10 @@ function drawBresenhamLine(
   x1: number,
   y1: number
 ): void {
-  let ix0 = Math.round(x0);
-  let iy0 = Math.round(y0);
-  const ix1 = Math.round(x1);
-  const iy1 = Math.round(y1);
+  let ix0 = Math.floor(x0);
+  let iy0 = Math.floor(y0);
+  const ix1 = Math.floor(x1);
+  const iy1 = Math.floor(y1);
 
   const dx = Math.abs(ix1 - ix0);
   const dy = Math.abs(iy1 - iy0);
@@ -377,6 +394,62 @@ function drawBresenhamLine(
     if (e2 < dx) {
       err += dx;
       iy0 += sy;
+    }
+  }
+}
+
+/**
+ * Strokes a polyline (open or closed) into a coverage mask using max-blend (0..255).
+ */
+function strokePolylineIntoMask(
+  pts: Array<{ x: number; y: number }>,
+  closed: boolean,
+  target: Uint8Array,
+  width: number,
+  height: number,
+  strokeWidth: number,
+  antiAliased: boolean
+): void {
+  const segCount = closed ? pts.length : pts.length - 1;
+  if (segCount <= 0) return;
+  const w = Math.max(1, strokeWidth);
+  const halfW = w * 0.5;
+
+  // Fast exact 1px Bresenham for aliased strokes.
+  if (!antiAliased && w <= 1) {
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      drawBresenhamLine(target, width, height, a.x, a.y, b.x, b.y);
+    }
+    return;
+  }
+
+  // Analytic SDF distance to polyline segments.
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const pad = halfW + 1.5;
+    const minX = Math.max(0, Math.floor(Math.min(a.x, b.x) - pad));
+    const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x) + pad));
+    const minY = Math.max(0, Math.floor(Math.min(a.y, b.y) - pad));
+    const maxY = Math.min(height - 1, Math.ceil(Math.max(a.y, b.y) + pad));
+
+    for (let y = minY; y <= maxY; y++) {
+      const py = y + 0.5;
+      const rowOff = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        const { dist } = distanceToSegment(x + 0.5, py, a.x, a.y, b.x, b.y);
+        const cov = antiAliased
+          ? Math.max(0, Math.min(1, halfW + 0.5 - dist))
+          : dist <= halfW
+          ? 1
+          : 0;
+        if (cov > 0) {
+          const val = Math.round(cov * 255);
+          if (val > target[rowOff + x]) target[rowOff + x] = val;
+        }
+      }
     }
   }
 }
@@ -422,50 +495,7 @@ function rasterizeOpenStrokeIntoMask(
     return;
   }
 
-  // Fast exact 1px Bresenham for aliased open paths.
-  if (!antiAliased && w <= 1) {
-    for (let i = 0; i < pts.length - 1; i++) {
-      drawBresenhamLine(
-        target,
-        width,
-        height,
-        pts[i].x,
-        pts[i].y,
-        pts[i + 1].x,
-        pts[i + 1].y
-      );
-    }
-    return;
-  }
-
-  // Analytic SDF distance to polyline segments.
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const pad = halfW + 1.5;
-    const minX = Math.max(0, Math.floor(Math.min(a.x, b.x) - pad));
-    const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x) + pad));
-    const minY = Math.max(0, Math.floor(Math.min(a.y, b.y) - pad));
-    const maxY = Math.min(height - 1, Math.ceil(Math.max(a.y, b.y) + pad));
-
-    for (let y = minY; y <= maxY; y++) {
-      const py = y + 0.5;
-      const rowOff = y * width;
-      for (let x = minX; x <= maxX; x++) {
-        const { dist } = distanceToSegment(x + 0.5, py, a.x, a.y, b.x, b.y);
-        let cov: number;
-        if (antiAliased) {
-          cov = Math.max(0, Math.min(1, halfW + 0.5 - dist));
-        } else {
-          cov = dist <= halfW ? 1 : 0;
-        }
-        if (cov > 0) {
-          const val = Math.round(cov * 255);
-          if (val > target[rowOff + x]) target[rowOff + x] = val;
-        }
-      }
-    }
-  }
+  strokePolylineIntoMask(pts, false, target, width, height, strokeWidth, antiAliased);
 }
 
 /**

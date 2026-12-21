@@ -2,6 +2,7 @@ import {
   blendPackedPixel,
   buildUnifiedLayerBuffer,
   clipInfiniteLineToRect,
+  collectNodesWithCropZones,
   compositeNodeTree,
   CURSOR_AIRBRUSH,
   CURSOR_AIRBRUSH_BLOCKED,
@@ -32,11 +33,13 @@ import {
   CURSOR_PEN,
   CURSOR_PEN_ADD,
   CURSOR_PEN_HANDLE,
+  CURSOR_PEN_SELECT,
   CURSOR_PENCIL,
   CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
+  hitTestShapeSegment,
   findGuideAtViewportPoint,
   flattenShapeItem,
   computeGuideFlagLayout,
@@ -48,6 +51,7 @@ import {
   isAngledGuide,
   mirrorShapeItemWithSymmetry,
   normalizeGridGuidelineDiag,
+  resolveExportCropZoneRect,
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   primitiveToPathItem,
@@ -77,6 +81,7 @@ import {
   type PixelGridMode,
   type PrymaHub,
   type PrymaModule,
+  type Rect,
   type SelectionPreview,
   type ShapeFillStyle,
   type ShapeItem,
@@ -241,6 +246,9 @@ export class ViewportModule implements PrymaModule {
   private guidesVisible = true;
   private hoveredGuideId: string | null = null;
   private symmetryEditMode = false;
+  private selectedCropZoneNodeId: string | null = null;
+  private cropZoneRectCache = new Map<string, Rect>();
+  private cropZoneCacheDirty = true;
   private symmetryHoverCursor: string | null = null;
   private penHoverCursor: string | null = null;
   private penDragCursorLock: string | null = null;
@@ -493,6 +501,7 @@ export class ViewportModule implements PrymaModule {
   private bindEvents(): void {
     const onDocumentCreated = () => {
       this.allocateOffscreenBuffers();
+      this.cropZoneCacheDirty = true;
       const docState = this.hub.doc.getState();
       const prefs = getOnionSkinPrefs();
       this.onionRange = prefs.range;
@@ -518,6 +527,7 @@ export class ViewportModule implements PrymaModule {
       this.needsComposite = true;
       this.needsOnionComposite = true;
       this.needsEraseBgComposite = true;
+      this.cropZoneCacheDirty = true;
       this.updateCursorStyle();
       this.scheduleRender();
     };
@@ -703,6 +713,22 @@ export class ViewportModule implements PrymaModule {
         }
       ),
       this.hub.events.on("symmetry:changed", () => {
+        this.scheduleRender();
+      }),
+      this.hub.events.on("crop-zones:selected", ({ nodeId }) => {
+        this.selectedCropZoneNodeId = nodeId;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layer:updated", () => {
+        this.cropZoneCacheDirty = true;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layer:added", () => {
+        this.cropZoneCacheDirty = true;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layer:removed", () => {
+        this.cropZoneCacheDirty = true;
         this.scheduleRender();
       }),
       this.hub.events.on("symmetry:edit-mode", ({ active }) => {
@@ -1205,6 +1231,11 @@ export class ViewportModule implements PrymaModule {
       }
     }
 
+    // Show "+" badge when hovering any shape segment where clicking inserts a new anchor point.
+    if (!nextCursor && hitTestShapeSegment(items, { x: exactX, y: exactY }, hitR)) {
+      nextCursor = CURSOR_PEN_ADD;
+    }
+
     if (nextCursor !== this.penHoverCursor) {
       this.penHoverCursor = nextCursor;
       this.updateCursorStyle();
@@ -1423,7 +1454,7 @@ export class ViewportModule implements PrymaModule {
       } else if (this.isCmdDown) {
         nextCursor = CURSOR_MARQUEE;
       } else if (this.isShiftDown) {
-        nextCursor = CURSOR_PEN_ADD;
+        nextCursor = CURSOR_PEN_SELECT;
       } else if (this.penHoverCursor) {
         nextCursor = this.penHoverCursor;
       } else {
@@ -1695,6 +1726,9 @@ export class ViewportModule implements PrymaModule {
     ) {
       this.renderSymmetryOverlay(ctx, state, drawX, drawY, drawW, drawH);
     }
+
+    // 6.65. Export Crop Zones overlay (all zones with showOnCanvas === true)
+    this.renderExportCropZones(ctx, state, drawX, drawY);
 
     // 6.7. Vector Shapes / Pen live preview and handle overlay
     if (this.shapePreview) {
@@ -2548,8 +2582,8 @@ export class ViewportModule implements PrymaModule {
           ctx.stroke();
         }
 
-        // Highlight ring when hovering first anchor to close draft path.
-        if (isDraft && i === 0 && pathItem.anchors.length >= 2 && isHovered) {
+        // Highlight ring when hovering first anchor to close draft path (requires 3+ anchors).
+        if (isDraft && i === 0 && pathItem.anchors.length >= 3 && isHovered) {
           ctx.beginPath();
           ctx.arc(ax, ay, 7.5, 0, Math.PI * 2);
           ctx.strokeStyle = "#38bdf8";
@@ -2629,6 +2663,111 @@ export class ViewportModule implements PrymaModule {
       ctx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0);
       ctx.restore();
     }
+  }
+
+  private renderExportCropZones(
+    ctx: CanvasRenderingContext2D,
+    state: DocumentState,
+    drawX: number,
+    drawY: number
+  ): void {
+    const nodes = collectNodesWithCropZones(state.nodes);
+    if (nodes.length === 0) {
+      this.cropZoneRectCache.clear();
+      this.cropZoneCacheDirty = false;
+      return;
+    }
+
+    if (this.cropZoneCacheDirty) {
+      this.cropZoneRectCache.clear();
+      for (const node of nodes) {
+        if (!node.cropZone) continue;
+        this.cropZoneRectCache.set(
+          node.id,
+          resolveExportCropZoneRect(state, node, node.cropZone)
+        );
+      }
+      this.cropZoneCacheDirty = false;
+    }
+
+    const z = this.zoom;
+    ctx.save();
+    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textBaseline = "middle";
+
+    for (const node of nodes) {
+      const zone = node.cropZone;
+      if (!zone || !zone.showOnCanvas) continue;
+
+      const rect =
+        this.cropZoneRectCache.get(node.id) ??
+        resolveExportCropZoneRect(state, node, zone);
+      const sx = Math.round(drawX + rect.x * z) + 0.5;
+      const sy = Math.round(drawY + rect.y * z) + 0.5;
+      const sw = Math.max(1, Math.round(rect.w * z));
+      const sh = Math.max(1, Math.round(rect.h * z));
+
+      const isSelected = node.id === this.selectedCropZoneNodeId;
+      const color = resolveUiColor(node.color ?? "#649AF2");
+
+      // Subtle dark casing for contrast over bright pixels
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.lineWidth = isSelected ? 3 : 2.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+
+      // Accent border (solid when selected, dashed otherwise)
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isSelected ? 1.5 : 1;
+      ctx.setLineDash(isSelected ? [] : [5, 4]);
+      ctx.strokeRect(sx, sy, sw, sh);
+      ctx.setLineDash([]);
+
+      // Label pill above top-left corner (or tucked inside when near viewport top)
+      const label = `${node.name} · ${rect.w}×${rect.h}`;
+      const padX = 5;
+      const pillH = 15;
+      const textW = ctx.measureText(label).width;
+      const pillW = Math.ceil(textW + padX * 2);
+      const pillX = Math.round(sx - 0.5);
+      const pillY =
+        sy - pillH - 2 < 2 ? Math.round(sy + 2) : Math.round(sy - pillH - 2);
+
+      ctx.fillStyle = "rgba(20, 20, 24, 0.88)";
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
+
+      ctx.fillStyle = "#f4f4f5";
+      ctx.fillText(label, pillX + padX, pillY + pillH * 0.5 + 0.5);
+
+      // Static anchor crosshair for the currently selected crop zone
+      if (isSelected) {
+        const ax = Math.round(drawX + zone.anchorX * z) + 0.5;
+        const ay = Math.round(drawY + zone.anchorY * z) + 0.5;
+        const arm = 6;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(ax - arm, ay);
+        ctx.lineTo(ax + arm, ay);
+        ctx.moveTo(ax, ay - arm);
+        ctx.lineTo(ax, ay + arm);
+        ctx.stroke();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ax - arm, ay);
+        ctx.lineTo(ax + arm, ay);
+        ctx.moveTo(ax, ay - arm);
+        ctx.lineTo(ax, ay + arm);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
   }
 
   private renderSymmetryOverlay(

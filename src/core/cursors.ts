@@ -18,7 +18,7 @@ export interface SvgCursorOptions {
   strokeWidth?: number;
   outlineWidth?: number;
   fill?: string;
-  badge?: "add" | "subtract" | "notAllowed";
+  badge?: "add" | "subtract" | "select" | "notAllowed";
   notAllowedBadge?: NotAllowedBadgeOptions;
 }
 
@@ -62,6 +62,8 @@ export function buildSvgCursor(
         ? '<path d="M19.5 18.5v4M17.5 20.5h4"/>'
         : '<path d="M17.5 20.5h4"/>';
     badgeGroup = `<g stroke="#000" stroke-width="2.75" stroke-linecap="round">${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${badgePath}</g>`;
+  } else if (opts.badge === "select") {
+    badgeGroup = '<rect x="17.25" y="18.25" width="4.5" height="4.5" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="miter"/>';
   } else if (opts.badge === "notAllowed" || opts.notAllowedBadge) {
     // Small circle-with-slash badge with a dark backing halo
     // so it stays legible over both the tool glyph and light/dark canvas regions.
@@ -188,6 +190,7 @@ export const CURSOR_LASSO_POLY_ADD = buildSvgCursor(CURSOR_PATHS.lassoPoly, { ho
 export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract" });
 export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
 export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add" });
+export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select" });
 export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract" });
 export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", fill: "#fff", strokeWidth: 1.5 });
 export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 4, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9 });

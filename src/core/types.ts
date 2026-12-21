@@ -63,6 +63,44 @@ export interface HsbEffect {
   brightness: number;
 }
 
+export type Anchor3x3 =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "middle-left"
+  | "center"
+  | "middle-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
+
+export interface ExportCropPadding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface ExportCropFrameRange {
+  mode: "auto" | "custom";
+  startFrame?: number;
+  endFrame?: number;
+}
+
+export interface ExportCropZone {
+  showOnCanvas: boolean;
+  mode: "auto" | "fixed";
+  anchor: Anchor3x3;
+  anchorX: number;
+  anchorY: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  padding: ExportCropPadding;
+  frameRange?: ExportCropFrameRange;
+}
+
 export interface BaseNode {
   id: string;
   name: string;
@@ -75,6 +113,7 @@ export interface BaseNode {
   maskMode: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  cropZone?: ExportCropZone;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -361,7 +400,7 @@ export interface LayerOverscan {
 }
 
 export type ShapeBoolOp = "union" | "subtract" | "intersect" | "exclude";
-export type ShapePrimitiveKind = "rect" | "ellipse" | "triangle" | "polygon";
+export type ShapePrimitiveKind = "rect" | "ellipse" | "triangle" | "polygon" | "line";
 
 export interface ShapeVec2 {
   x: number;
@@ -618,6 +657,7 @@ export interface SerializedNodeMeta {
   alphaLocked?: boolean;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   color: string | null;
   isAnimated?: boolean;
@@ -781,6 +821,8 @@ export interface RightPanelConfig {
   /** Optional centralized icon ID */
   iconId?: import("./icons").IconId;
   element: HTMLElement;
+  /** Optional callback invoked when the panel becomes visible in the dock or flyout */
+  onShow?: () => void;
 }
 
 export interface MenuDropdownController {
@@ -798,6 +840,7 @@ export interface LayoutSlots {
   timeline: HTMLElement;
   rightPanels: HTMLElement;
   registerRightPanel(config: RightPanelConfig): void;
+  openRightPanel(panelId: string): void;
   registerMenuDropdown(
     btn: HTMLButtonElement,
     dropdown: HTMLElement
@@ -1091,6 +1134,8 @@ export interface CoreEventMap {
     overlay: TransformOverlayState | null;
   };
   "crop:state": CropOverlayState;
+  "crop-zones:focus": { nodeId: string };
+  "crop-zones:selected": { nodeId: string | null };
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
   "settings:handedness-changed": { handedness: Handedness };

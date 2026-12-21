@@ -3,6 +3,7 @@ import type {
   Command,
   DocumentNode,
   DocumentStore,
+  ExportCropZone,
   FolderNode,
   LayerNode,
   MaskMode,
@@ -227,6 +228,7 @@ export interface NodePropPatch {
   blendMode?: BlendMode;
   maskMode?: MaskMode;
   color?: string | null;
+  cropZone?: ExportCropZone;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
 }

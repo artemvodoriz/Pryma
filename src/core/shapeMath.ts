@@ -829,3 +829,58 @@ export function splitCubicBezier(
     bIn: p23,
   };
 }
+
+export interface ShapeSegmentHit {
+  itemId: string;
+  segmentIndex: number;
+  t: number;
+}
+
+/**
+ * Hit-tests the visible outline segments of shape items (including primitives
+ * evaluated via `primitiveToPathItem`, matching the rendered Pen overlay).
+ */
+export function hitTestShapeSegment(
+  items: ShapeItem[],
+  pt: ShapeVec2,
+  radius: number
+): ShapeSegmentHit | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (!item.visible) continue;
+    const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
+    const segCount = pathItem.closed
+      ? pathItem.anchors.length
+      : pathItem.anchors.length - 1;
+    for (let s = 0; s < segCount; s++) {
+      const a = pathItem.anchors[s];
+      const b = pathItem.anchors[(s + 1) % pathItem.anchors.length];
+      const samples = a.outHandle || b.inHandle ? 16 : 1;
+      let prev = { x: a.x, y: a.y };
+      let bestDist = Infinity;
+      let bestT = 0.5;
+      for (let k = 1; k <= samples; k++) {
+        const next =
+          samples === 1
+            ? { x: b.x, y: b.y }
+            : evalCubicBezier(
+                { x: a.x, y: a.y },
+                a.outHandle ?? { x: a.x, y: a.y },
+                b.inHandle ?? { x: b.x, y: b.y },
+                { x: b.x, y: b.y },
+                k / samples
+              );
+        const res = distanceToSegment(pt.x, pt.y, prev.x, prev.y, next.x, next.y);
+        if (res.dist < bestDist) {
+          bestDist = res.dist;
+          bestT = (k - 1 + res.t) / samples;
+        }
+        prev = next;
+      }
+      if (bestDist <= radius) {
+        return { itemId: item.id, segmentIndex: s, t: bestT };
+      }
+    }
+  }
+  return null;
+}

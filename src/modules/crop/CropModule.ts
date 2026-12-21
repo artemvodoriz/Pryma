@@ -623,6 +623,24 @@ export class CropModule implements PrymaModule {
         s.camera.panY += dy * s.camera.zoom;
       }
 
+      // Shift export crop zones to stay anchored to their content after canvas crop
+      const shiftCropZones = (nodes: DocumentNode[]) => {
+        for (const n of nodes) {
+          if (n.cropZone) {
+            n.cropZone.anchorX -= dx;
+            n.cropZone.anchorY -= dy;
+            n.cropZone.x -= dx;
+            n.cropZone.y -= dy;
+          }
+          if (n.kind === "folder") {
+            shiftCropZones(n.children);
+          }
+        }
+      };
+      if (dx !== 0 || dy !== 0) {
+        shiftCropZones(s.nodes);
+      }
+
       this.hub.events.emit("document:created", {
         documentId: s.id,
         width: targetW,
