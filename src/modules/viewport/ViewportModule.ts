@@ -32,11 +32,14 @@ import {
   CURSOR_NWSE_RESIZE,
   CURSOR_PEN,
   CURSOR_PEN_ADD,
+  CURSOR_PEN_CLOSE,
   CURSOR_PEN_HANDLE,
+  CURSOR_PEN_MOVE,
   CURSOR_PEN_SELECT,
   CURSOR_PENCIL,
   CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
+  CURSOR_ZOOM_OUT,
   DEFAULT_GUIDE_COLOR,
   evaluateTimelineOverrides,
   hitTestShapeSegment,
@@ -1185,7 +1188,6 @@ export class ViewportModule implements PrymaModule {
       this.activeTool !== "pen" ||
       !this.hub.doc.hasActiveDocument() ||
       !this.shapePreview ||
-      this.shapePreview.draftPath ||
       this.isSpaceDown ||
       this.isPanning
     ) {
@@ -1198,6 +1200,24 @@ export class ViewportModule implements PrymaModule {
 
     const { exactX, exactY } = this.clientToDocCoords(clientX, clientY);
     const hitR = 10 / Math.max(0.25, this.zoom);
+
+    // When drafting a path with 3+ anchors, show close cursor over anchor #0.
+    if (this.shapePreview.draftPath) {
+      const draft = this.shapePreview.draftPath;
+      let nextCursor: string | null = null;
+      if (draft.anchors.length >= 3) {
+        const first = draft.anchors[0];
+        if (Math.hypot(exactX - first.x, exactY - first.y) <= hitR) {
+          nextCursor = CURSOR_PEN_CLOSE;
+        }
+      }
+      if (nextCursor !== this.penHoverCursor) {
+        this.penHoverCursor = nextCursor;
+        this.updateCursorStyle();
+      }
+      return;
+    }
+
     const items = this.shapePreview.items;
     let nextCursor: string | null = null;
 
@@ -1224,7 +1244,7 @@ export class ViewportModule implements PrymaModule {
         const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
         for (const a of pathItem.anchors) {
           if (Math.hypot(exactX - a.x, exactY - a.y) <= hitR) {
-            nextCursor = CURSOR_MOVE;
+            nextCursor = CURSOR_PEN_MOVE;
             break outerAnchors;
           }
         }
@@ -1400,7 +1420,7 @@ export class ViewportModule implements PrymaModule {
     } else if (this.isLayerPickActive()) {
       nextCursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
-      nextCursor = TOOL_CURSORS.zoom!;
+      nextCursor = this.isAltDown ? CURSOR_ZOOM_OUT : TOOL_CURSORS.zoom!;
     } else if (this.symmetryEditMode && this.symmetryHoverCursor) {
       nextCursor = this.symmetryHoverCursor;
     } else if (this.activeTool === "eyedropper") {

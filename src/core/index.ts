@@ -46,6 +46,7 @@ export {
   CURSOR_PEN_ADD,
   CURSOR_PEN_CLOSE,
   CURSOR_PEN_HANDLE,
+  CURSOR_PEN_MOVE,
   CURSOR_PEN_SELECT,
   CURSOR_PEN_SUBTRACT,
   CURSOR_PENCIL,
@@ -53,6 +54,7 @@ export {
   CURSOR_POINTER,
   CURSOR_ROTATE,
   CURSOR_ZOOM,
+  CURSOR_ZOOM_OUT,
   initCursorCssVars,
   type SvgCursorOptions,
 } from "./cursors";

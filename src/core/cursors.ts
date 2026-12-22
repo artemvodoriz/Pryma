@@ -10,6 +10,15 @@ export interface NotAllowedBadgeOptions {
   fill?: string;
 }
 
+export interface StateBadgeOptions {
+  cx: number;
+  cy: number;
+  r: number;
+  strokeWidth?: number;
+  outlineWidth?: number;
+  color?: string;
+}
+
 export interface SvgCursorOptions {
   hotX?: number;
   hotY?: number;
@@ -18,7 +27,8 @@ export interface SvgCursorOptions {
   strokeWidth?: number;
   outlineWidth?: number;
   fill?: string;
-  badge?: "add" | "subtract" | "select" | "notAllowed";
+  badge?: "add" | "subtract" | "select" | "close" | "move" | "notAllowed";
+  stateBadge?: StateBadgeOptions;
   notAllowedBadge?: NotAllowedBadgeOptions;
 }
 
@@ -57,13 +67,68 @@ export function buildSvgCursor(
 
   let badgeGroup = "";
   if (opts.badge === "add" || opts.badge === "subtract") {
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 19.5;
+    const cy = sb?.cy ?? 20.5;
+    const r = sb?.r ?? 2;
+    const swBadge = sb?.strokeWidth ?? 1.25;
+    const owBadge = sb?.outlineWidth ?? 2.75;
+    const colorBadge = sb?.color ?? "#fff";
+    const x0 = Number((cx - r).toFixed(2));
+    const y0 = Number((cy - r).toFixed(2));
+    const size = Number((r * 2).toFixed(2));
     const badgePath =
       opts.badge === "add"
-        ? '<path d="M19.5 18.5v4M17.5 20.5h4"/>'
-        : '<path d="M17.5 20.5h4"/>';
-    badgeGroup = `<g stroke="#000" stroke-width="2.75" stroke-linecap="round">${badgePath}</g><g stroke="#fff" stroke-width="1.25" stroke-linecap="round">${badgePath}</g>`;
+        ? `<path d="M${cx} ${y0}v${size}M${x0} ${cy}h${size}"/>`
+        : `<path d="M${x0} ${cy}h${size}"/>`;
+    badgeGroup =
+      (owBadge > 0
+        ? `<g stroke="#000" stroke-width="${owBadge}" stroke-linecap="round">${badgePath}</g>`
+        : "") +
+      `<g stroke="${colorBadge}" stroke-width="${swBadge}" stroke-linecap="round">${badgePath}</g>`;
   } else if (opts.badge === "select") {
-    badgeGroup = '<rect x="17.25" y="18.25" width="4.5" height="4.5" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="miter"/>';
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 19.5;
+    const cy = sb?.cy ?? 20.5;
+    const r = sb?.r ?? 2.25;
+    const owBadge = sb?.outlineWidth ?? 1.4;
+    const colorBadge = sb?.color ?? "#fff";
+    const size = (r * 2).toFixed(2);
+    badgeGroup = `<rect x="${(cx - r).toFixed(2)}" y="${(cy - r).toFixed(2)}" width="${size}" height="${size}" fill="${colorBadge}" stroke="#000" stroke-width="${owBadge}" stroke-linejoin="miter"/>`;
+  } else if (opts.badge === "close") {
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 2.9;
+    const cy = sb?.cy ?? 2.9;
+    const r = sb?.r ?? 2.1;
+    const swBadge = sb?.strokeWidth ?? 1.3;
+    const owBadge = sb?.outlineWidth ?? 2.6;
+    const colorBadge = sb?.color ?? "#fff";
+    badgeGroup =
+      (owBadge > 0
+        ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#000" stroke-width="${owBadge}"/>`
+        : "") +
+      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${colorBadge}" stroke-width="${swBadge}"/>`;
+  } else if (opts.badge === "move") {
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 3.5;
+    const cy = sb?.cy ?? 3.6;
+    const r = sb?.r ?? 3.0;
+    const g = r * 0.44;
+    const s = r * 0.35;
+    const owBadge = sb?.outlineWidth ?? 1.25;
+    const colorBadge = sb?.color ?? "#fff";
+    const f = (n: number) => Number(n.toFixed(2));
+    // 4 separated outward triangles with a clean open center so arrows never merge at tiny cursor sizes.
+    const movePath =
+      `<path d="M${cx} ${f(cy - r)}L${f(cx - s)} ${f(cy - g)}H${f(cx + s)}Z` +
+      `M${cx} ${f(cy + r)}L${f(cx - s)} ${f(cy + g)}H${f(cx + s)}Z` +
+      `M${f(cx - r)} ${cy}L${f(cx - g)} ${f(cy - s)}V${f(cy + s)}Z` +
+      `M${f(cx + r)} ${cy}L${f(cx + g)} ${f(cy - s)}V${f(cy + s)}Z"/>`;
+    badgeGroup =
+      (owBadge > 0
+        ? `<g fill="#000" stroke="#000" stroke-width="${owBadge}" stroke-linejoin="round">${movePath}</g>`
+        : "") +
+      `<g fill="${colorBadge}" stroke="none">${movePath}</g>`;
   } else if (opts.badge === "notAllowed" || opts.notAllowedBadge) {
     // Small circle-with-slash badge with a dark backing halo
     // so it stays legible over both the tool glyph and light/dark canvas regions.
@@ -144,14 +209,15 @@ const CURSOR_PATHS = {
   eraser: '<path stroke-linecap="round" stroke-linejoin="round" d="m11.607 6.535l-7.779 7.779a2 2 0 0 0 0 2.828l1.536 1.536a2 2 0 0 0 1.414.585h6.243M11.607 6.535l2.12-2.12a2 2 0 0 1 2.83 0l4.242 4.242a2 2 0 0 1 0 2.828l-2.121 2.122m-7.071-7.072l7.07 7.072m0 0l-5.656 5.656m0 0H20"/>',
   airbrush: '<g transform="translate(24, 0) scale(-1, 1)"><path stroke-linecap="round" stroke-linejoin="round" d="M4 12a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-2V6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v4m5-3h.01M18 9h.01M18 5h.01M21 3h.01M21 7h.01M21 11h.01M10 7h1"/></g>',
   bucket: '<path d="M5 16l1.465 1.638a2 2 0 1 1 -3.015 .099l1.55 -1.737"/><path d="M13.737 9.737c2.299 -2.3 3.23 -5.095 2.081 -6.245c-1.15 -1.15 -3.945 -.217 -6.244 2.082c-2.3 2.299 -3.231 5.095 -2.082 6.244c1.15 1.15 3.946 .218 6.245 -2.081"/><path d="M7.492 11.818c.362 .362 .768 .676 1.208 .934l6.895 4.047c1.078 .557 2.255 -.075 3.692 -1.512c1.437 -1.437 2.07 -2.614 1.512 -3.692c-.372 -.718 -1.72 -3.017 -4.047 -6.895a6.015 6.015 0 0 0 -.934 -1.208"/>',
-  bucketRoller: '<path d="M5 5a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -2"/><path d="M19 6h1a2 2 0 0 1 2 2a5 5 0 0 1 -5 5l-5 0v2"/><path d="M10 16a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -4"/>',
+  bucketRoller: '<g transform="translate(0.5, -1.5)"><path d="M5 5a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -2"/><path d="M19 6h1a2 2 0 0 1 2 2a5 5 0 0 1 -5 5l-5 0v2"/><path d="M10 16a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -4"/></g>',
   eyedropper: '<path stroke-linecap="round" stroke-linejoin="round" d="m14 13l-5 5l-5 2l2-5l5-5M9 8l7 7m-2-2l1 1l4-4a3.536 3.536 0 0 0-5-5l-4 4l1 1"/>',
   marquee: '<g transform="translate(0, 0) scale(0.75)"><path d="M12 6H8V2H6v4H2v2h4v4h2V8h4zm4 0h4v2h-4zm8 0v2h4v4h2V8a2 2 0 0 0-2-2ZM6 16h2v4H6zm2 12v-4H6v4a2 2 0 0 0 2 2h4v-2Zm20-12h2v4h-2zM16 28h4v2h-4zm12-4v4h-4v2h4a2 2 0 0 0 2-2v-4Z"/></g>',
   lasso: '<path d="M4.028 13.252c-.657 -.972 -1.028 -2.078 -1.028 -3.252c0 -3.866 4.03 -7 9 -7s9 3.134 9 7s-4.03 7 -9 7c-1.913 0 -3.686 -.464 -5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>',
   lassoPoly: '<path d="M4.028 13.252l-1.028 -3.252l2 -7l7 5l8 -3l1 9l-9 3l-5.144 -1.255"/><path d="M3 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17c0 1.42 .316 2.805 1 4"/>',
-  pen: '<path d="m3 21 12-1.5 3.07-7.291-6.279-6.28L4.5 9zm0 0 5.586-5.586M12 14a2 2 0 1 1-4 0 2 2 0 0 1 4 0m.104-7.757 5.657 5.656a2 2 0 0 0 2.829-2.828l-5.657-5.657a2 2 0 0 0-2.829 2.829"/>',
-  penHandle: '<path stroke-linecap="round" stroke-linejoin="round" d="M8.3184 20.5112L3.0341 3.9139C2.8602 3.3677 3.3816 2.8558 3.9268 3.0373L20.5197 8.5617C21.1361 8.7669 21.1671 9.6243 20.5672 9.8732L13.4774 12.8146C13.3157 12.8817 13.1848 13.0065 13.1107 13.1647L9.6254 20.596C9.3541 21.174 8.5121 21.1195 8.3184 20.5112Z"/>',
-  zoom: '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/>',
+  pen: '<g transform="translate(1.5, 2.5)"><g transform="rotate(-90 12 12)"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4L6.81877 13.8657C7.51796 16.3128 9.45494 18 12 18C12.575 18 13.1499 17.8953 13.7037 17.7037L15.5858 19.5858C16.3668 20.3668 17.6332 20.3668 18.4142 19.5858L19.5858 18.4142C20.3668 17.6332 20.3668 16.3668 19.5858 15.5858L17.7083 13.7083C17.8964 13.1601 18 12.5852 18 12C18 9.45494 16.3128 7.51796 13.8657 6.81877L4 4ZM4 4L11.2929 11.2929M11.2929 11.2929C11.1119 11.4739 11 11.7239 11 12C11 12.5523 11.4477 13 12 13C12.5523 13 13 12.5523 13 12C13 11.4477 12.5523 11 12 11C11.7239 11 11.4739 11.1119 11.2929 11.2929Z"/></g></g>',
+  penHandle: '<g transform="rotate(-90 12 12)"><path stroke-linecap="round" stroke-linejoin="round" d="M8.3184 20.5112L3.0341 3.9139C2.8602 3.3677 3.3816 2.8558 3.9268 3.0373L20.5197 8.5617C21.1361 8.7669 21.1671 9.6243 20.5672 9.8732L13.4774 12.8146C13.3157 12.8817 13.1848 13.0065 13.1107 13.1647L9.6254 20.596C9.3541 21.174 8.5121 21.1195 8.3184 20.5112Z"/></g>',
+  zoom: '<g transform="translate(-0.6, -0.6)"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M10 7l0 6"/><path d="M21 21l-6 -6"/></g>',
+  zoomOut: '<g transform="translate(-0.6, -0.6)"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M7 10l6 0"/><path d="M21 21l-6 -6"/></g>',
   grab: '<path d="M8 13v-7.5a1.5 1.5 0 0 1 3 0v6.5"/><path d="M11 5.5v-2a1.5 1.5 0 1 1 3 0v8.5"/><path d="M14 5.5a1.5 1.5 0 0 1 3 0v6.5"/><path d="M17 7.5a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7a69.74 69.74 0 0 1 -.196 -.3c-.312 -.479 -1.407 -2.388 -3.286 -5.728a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.47 1.47"/>',
   grabbing: '<path d="M8 11v-3a1.5 1.5 0 0 1 3 0v2"/><path d="M11 8v-1.5a1.5 1.5 0 0 1 3 0v3.5"/><path d="M14 8.5a1.5 1.5 0 0 1 3 0v3.5"/><path d="M17 10a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7l-2.6 -3.9a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.588 1.342"/>',
   pointer: '<path d="M8 13v-8.5a1.5 1.5 0 0 1 3 0v7.5"/><path d="M11 11.5v-2a1.5 1.5 0 0 1 3 0v2.5"/><path d="M14 12v-1.5a1.5 1.5 0 0 1 3 0v1.5"/><path d="M17 12v-1a1.5 1.5 0 0 1 3 0v4.5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7a69.74 69.74 0 0 1 -.196 -.3c-.312 -.479 -1.407 -2.388 -3.286 -5.728a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.47 1.47"/>',
@@ -178,8 +244,8 @@ export const CURSOR_AIRBRUSH = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, 
 export const CURSOR_AIRBRUSH_BLOCKED = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "not-allowed", notAllowedBadge: { cx: 4.7, cy: 7, r: 3.5, strokeWidth: 1.4, outlineWidth: 4, color: "#fff", fill: "#000" } });
 export const CURSOR_BUCKET = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "crosshair" });
 export const CURSOR_BUCKET_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.9, cy: 18.9, r: 3.5, strokeWidth: 1.4, outlineWidth: 3.3, color: "#fff", fill: "#000" } });
-export const CURSOR_BUCKET_ROLLER = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 4, hotY: 2, fallback: "crosshair" });
-export const CURSOR_BUCKET_ROLLER_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 4, hotY: 2, fallback: "not-allowed", notAllowedBadge: { cx: 16.8, cy: 19.2, r: 3.3, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
+export const CURSOR_BUCKET_ROLLER = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "crosshair" });
+export const CURSOR_BUCKET_ROLLER_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "not-allowed", notAllowedBadge: { cx: 4.5, cy: 13.1, r: 3.3, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_EYEDROPPER = buildSvgCursor(CURSOR_PATHS.eyedropper, { hotX: 3, hotY: 21, fallback: "crosshair" });
 export const CURSOR_MARQUEE = buildSvgCursor(CURSOR_PATHS.marquee, { hotX: 5, hotY: 5, fallback: "crosshair", strokeWidth: 0.9, outlineWidth: 3.3, fill: "#fff" });
 export const CURSOR_LASSO = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair" });
@@ -188,13 +254,15 @@ export const CURSOR_LASSO_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 
 export const CURSOR_LASSO_POLY = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair" });
 export const CURSOR_LASSO_POLY_ADD = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add" });
 export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract" });
-export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
-export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add" });
-export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select" });
-export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract" });
-export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 2, hotY: 22, fallback: "crosshair", fill: "#fff", strokeWidth: 1.5 });
-export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 4, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9 });
+export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
+export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
+export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select", stateBadge: { cx: 5, cy: 5, r: 3.5, outlineWidth: 1.2, color: "#fff" } });
+export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
+export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "close", stateBadge: { cx: 5.5, cy: 5, r: 3.4, strokeWidth: 1.7, outlineWidth: 4, color: "#fff" } });
+export const CURSOR_PEN_MOVE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "move", strokeWidth: 1.8, outlineWidth: 4, badge: "move", stateBadge: { cx: 6, cy: 6, r: 5.5, strokeWidth: 2.1, outlineWidth: 2.2, color: "#fff" } });
+export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 20, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9 });
 export const CURSOR_ZOOM = buildSvgCursor(CURSOR_PATHS.zoom, { hotX: 10, hotY: 10, fallback: "zoom-in", compact: true });
+export const CURSOR_ZOOM_OUT = buildSvgCursor(CURSOR_PATHS.zoomOut, { hotX: 10, hotY: 10, fallback: "zoom-out", compact: true });
 
 export const CURSOR_GRAB = buildSvgCursor(CURSOR_PATHS.grab, { hotX: 12, hotY: 3, fallback: "grab", compact: true, outlineWidth: 4.4, fill: "#000" });
 export const CURSOR_GRABBING = buildSvgCursor(CURSOR_PATHS.grabbing, { hotX: 12, hotY: 8, fallback: "grabbing", compact: true, outlineWidth: 4.4, fill: "#000" });

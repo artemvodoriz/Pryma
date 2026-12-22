@@ -426,20 +426,63 @@ function strokePolylineIntoMask(
   }
 
   // Analytic SDF distance to polyline segments.
+  // For even integer stroke widths on open paths centered on (x + 0.5, y + 0.5),
+  // shift the centerline by +0.5px along the segment normal so the stroke lands
+  // symmetrically between pixel rows/columns instead of inflating to w + 1 pixels.
+  const shiftEven =
+    !closed &&
+    w >= 2 &&
+    Math.abs(w - Math.round(w)) < 1e-4 &&
+    Math.round(w) % 2 === 0;
+  let prevNx = 0;
+  let prevNy = 0;
+
   for (let i = 0; i < segCount; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
+    const rawA = pts[i];
+    const rawB = pts[(i + 1) % pts.length];
+    let ax = rawA.x;
+    let ay = rawA.y;
+    let bx = rawB.x;
+    let by = rawB.y;
+
+    if (shiftEven) {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-6) {
+        let nx = -dy / len;
+        let ny = dx / len;
+        if (i === 0 || (prevNx === 0 && prevNy === 0)) {
+          // Canonical direction: grow down/right regardless of point order.
+          if (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nx < 0)) {
+            nx = -nx;
+            ny = -ny;
+          }
+        } else if (nx * prevNx + ny * prevNy < 0) {
+          // Keep the offset side continuous along curved polylines to avoid seams.
+          nx = -nx;
+          ny = -ny;
+        }
+        prevNx = nx;
+        prevNy = ny;
+        ax += nx * 0.5;
+        ay += ny * 0.5;
+        bx += nx * 0.5;
+        by += ny * 0.5;
+      }
+    }
+
     const pad = halfW + 1.5;
-    const minX = Math.max(0, Math.floor(Math.min(a.x, b.x) - pad));
-    const maxX = Math.min(width - 1, Math.ceil(Math.max(a.x, b.x) + pad));
-    const minY = Math.max(0, Math.floor(Math.min(a.y, b.y) - pad));
-    const maxY = Math.min(height - 1, Math.ceil(Math.max(a.y, b.y) + pad));
+    const minX = Math.max(0, Math.floor(Math.min(ax, bx) - pad));
+    const maxX = Math.min(width - 1, Math.ceil(Math.max(ax, bx) + pad));
+    const minY = Math.max(0, Math.floor(Math.min(ay, by) - pad));
+    const maxY = Math.min(height - 1, Math.ceil(Math.max(ay, by) + pad));
 
     for (let y = minY; y <= maxY; y++) {
       const py = y + 0.5;
       const rowOff = y * width;
       for (let x = minX; x <= maxX; x++) {
-        const { dist } = distanceToSegment(x + 0.5, py, a.x, a.y, b.x, b.y);
+        const { dist } = distanceToSegment(x + 0.5, py, ax, ay, bx, by);
         const cov = antiAliased
           ? Math.max(0, Math.min(1, halfW + 0.5 - dist))
           : dist <= halfW
