@@ -10,6 +10,7 @@ import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
 import { ModuleRegistry, type ModuleConfig } from "./ModuleRegistry";
 import { deleteRecovery } from "./recoveryStore";
 import { SettingsModal } from "./SettingsModal";
+import { hasBlockingModalOpen, initBlockingModalKeyGuard } from "./uiWidgets";
 import {
   setUiColorScheme,
   type DocumentNode,
@@ -75,6 +76,7 @@ export class PrymaHub {
     this.loadColorScheme();
     this.loadHandedness();
     initCursorCssVars();
+    initBlockingModalKeyGuard();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
     this.history = new CommandManager(this.events, this.maxHistorySteps);
@@ -214,7 +216,7 @@ export class PrymaHub {
       this.doc.closeTab(tabId);
       return true;
     }
-    if (this.isConfirmingTabClose) return false;
+    if (this.isConfirmingTabClose || hasBlockingModalOpen()) return false;
     this.isConfirmingTabClose = true;
     try {
       const choice = await showConfirmDialog({
@@ -250,7 +252,8 @@ export class PrymaHub {
    * Prompts for every dirty tab before exiting the application.
    */
   async requestCloseApp(): Promise<void> {
-    if (this.isClosingApp || this.isConfirmingTabClose) return;
+    if (this.isClosingApp || this.isConfirmingTabClose || hasBlockingModalOpen())
+      return;
     this.isClosingApp = true;
     try {
       const dirtyTabs = this.doc.getTabs().filter((t) => t.dirty);

@@ -824,6 +824,8 @@ export interface RightPanelConfig {
   /** Optional centralized icon ID */
   iconId?: import("./icons").IconId;
   element: HTMLElement;
+  /** When true, the panel can be pinned to the permanent far-right dock (defaults to flyout-only) */
+  dockable?: boolean;
   /** Optional callback invoked when the panel becomes visible in the dock or flyout */
   onShow?: () => void;
 }

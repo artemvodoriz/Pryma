@@ -362,6 +362,173 @@ export function isInputFocused(target: EventTarget | null): boolean {
   );
 }
 
+interface BlockingModalEntry {
+  overlay: HTMLElement;
+  modal: HTMLElement;
+  onEscape?: () => void;
+  allowInputKeys: boolean;
+}
+
+const blockingModalStack: BlockingModalEntry[] = [];
+let blockingKeyGuardInstalled = false;
+
+/**
+ * Installs a single top-priority window capture keydown guard for blocking
+ * modal dialogs. Call once during Hub initialization before modules register
+ * their own capture-phase shortcuts.
+ */
+export function initBlockingModalKeyGuard(): void {
+  if (blockingKeyGuardInstalled) return;
+  blockingKeyGuardInstalled = true;
+
+  window.addEventListener(
+    "keydown",
+    (e: KeyboardEvent) => {
+      const top = blockingModalStack[blockingModalStack.length - 1];
+      if (!top) return;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        top.onEscape?.();
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const focusable = Array.from(
+          top.modal.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusable.length === 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        const active = document.activeElement;
+        const idx =
+          active instanceof HTMLElement ? focusable.indexOf(active) : -1;
+        if (e.shiftKey) {
+          if (idx <= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            focusable[focusable.length - 1].focus();
+          }
+        } else if (idx === -1 || idx >= focusable.length - 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          focusable[0].focus();
+        }
+        return;
+      }
+
+      const insideModal =
+        e.target instanceof Node && top.modal.contains(e.target);
+
+      if (top.allowInputKeys && insideModal && isInputFocused(e.target)) {
+        return;
+      }
+
+      if (
+        insideModal &&
+        (e.key === "Enter" || e.key === " ") &&
+        e.target instanceof HTMLElement &&
+        e.target.tagName === "BUTTON" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true
+  );
+}
+
+/**
+ * Returns true if any transparent blocking modal dialog overlay is currently open.
+ */
+export function hasBlockingModalOpen(): boolean {
+  return (
+    blockingModalStack.length > 0 ||
+    document.querySelector(".pryma-modal-overlay.is-blocking") !== null
+  );
+}
+
+/**
+ * Marks a `.pryma-modal-overlay` as blocking (transparent, no dimming), stops
+ * background pointer/wheel/contextmenu interactions, traps Tab focus inside
+ * `modal`, and registers the modal with the global key guard so background
+ * shortcuts cannot fire while it is open.
+ */
+export function attachBlockingModalGuards(
+  overlay: HTMLElement,
+  modal: HTMLElement,
+  options: {
+    onEscape?: () => void;
+    allowInputKeys?: boolean;
+  } = {}
+): () => void {
+  initBlockingModalKeyGuard();
+  overlay.classList.add("is-blocking");
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+
+  const entry: BlockingModalEntry = {
+    overlay,
+    modal,
+    onEscape: options.onEscape,
+    allowInputKeys: Boolean(options.allowInputKeys),
+  };
+  blockingModalStack.push(entry);
+
+  const stopEvent = (e: Event) => {
+    e.stopPropagation();
+  };
+  const onContextMenu = (e: Event) => {
+    e.stopPropagation();
+    if (
+      !(
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      )
+    ) {
+      e.preventDefault();
+    }
+  };
+  const onWheel = (e: Event) => {
+    e.stopPropagation();
+    if (e.target === overlay) {
+      e.preventDefault();
+    }
+  };
+  const stopModalKeyBubble = (e: KeyboardEvent) => {
+    e.stopPropagation();
+  };
+
+  overlay.addEventListener("pointerdown", stopEvent);
+  overlay.addEventListener("contextmenu", onContextMenu);
+  overlay.addEventListener("wheel", onWheel, { passive: false });
+  modal.addEventListener("keydown", stopModalKeyBubble);
+
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    const idx = blockingModalStack.indexOf(entry);
+    if (idx !== -1) {
+      blockingModalStack.splice(idx, 1);
+    }
+    overlay.removeEventListener("pointerdown", stopEvent);
+    overlay.removeEventListener("contextmenu", onContextMenu);
+    overlay.removeEventListener("wheel", onWheel);
+    modal.removeEventListener("keydown", stopModalKeyBubble);
+  };
+}
+
 /**
  * Makes a floating window draggable by `handleEl`, positions it initially
  * (centered by default, or at `initialPos`), and clamps it inside the viewport.

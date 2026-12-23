@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { attachFloatingWindowDrag, setIcon } from "../../core";
+import {
+  attachBlockingModalGuards,
+  attachFloatingWindowDrag,
+  hasBlockingModalOpen,
+  setIcon,
+} from "../../core";
 
 export interface SaveFileModalOptions {
   title: string;
@@ -79,28 +84,25 @@ function stripPrymaExt(name: string): string {
 export async function openSaveFileModal(
   options: SaveFileModalOptions
 ): Promise<string | null> {
+  if (hasBlockingModalOpen()) return null;
   const recentDirs = getRecentSaveDirs();
   let currentDir: string | null = options.initialDir || recentDirs[0] || null;
 
   return new Promise<string | null>((resolve) => {
     let settled = false;
     let pendingOverwritePath: string | null = null;
+    let detachGuards: (() => void) | null = null;
 
     const finish = (result: string | null) => {
       if (settled) return;
       settled = true;
-      window.removeEventListener("keydown", onKeyDown, true);
+      detachGuards?.();
       overlay.remove();
       resolve(result);
     };
 
     const overlay = document.createElement("div");
     overlay.className = "pryma-modal-overlay";
-    overlay.addEventListener("pointerdown", (e) => {
-      if (e.target === overlay) {
-        finish(null);
-      }
-    });
 
     const modal = document.createElement("div");
     modal.className = "pryma-modal pryma-save-modal";
@@ -202,6 +204,10 @@ export async function openSaveFileModal(
     modal.append(titleEl, nameRow, folderRow, recentWrap, overwriteBar, footerEl);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
+    detachGuards = attachBlockingModalGuards(overlay, modal, {
+      onEscape: () => finish(null),
+      allowInputKeys: true,
+    });
     attachFloatingWindowDrag(modal, titleEl, lastSaveWindowPos, (pos) => {
       lastSaveWindowPos = pos;
     });
@@ -338,15 +344,6 @@ export async function openSaveFileModal(
       nameInput.focus();
       nameInput.select();
     });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        finish(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
 
     syncFolderUI();
     nameInput.focus();

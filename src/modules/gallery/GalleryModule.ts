@@ -1,6 +1,8 @@
 import {
+  attachBlockingModalGuards,
   attachFloatingWindowDrag,
   deleteRecovery,
+  hasBlockingModalOpen,
   listRecoveries,
   resolveUiColor,
   saveRecovery,
@@ -548,6 +550,7 @@ export class GalleryModule implements PrymaModule {
   }
 
   private openRemoveConfirmModal(item: GalleryItem, isOpen: boolean): void {
+    if (hasBlockingModalOpen()) return;
     this.closeConfirmModal();
 
     const overlay = document.createElement("div");
@@ -614,6 +617,14 @@ export class GalleryModule implements PrymaModule {
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
+    const detachGuards = attachBlockingModalGuards(overlay, modal, {
+      onEscape: () => {
+        if (!busy) {
+          this.closeConfirmModal();
+        }
+      },
+    });
+
     const detachDrag = attachFloatingWindowDrag(
       modal,
       titleEl,
@@ -623,19 +634,8 @@ export class GalleryModule implements PrymaModule {
       }
     );
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!busy) {
-          this.closeConfirmModal();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-
     this.confirmCleanup = () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      detachGuards();
       detachDrag();
       overlay.remove();
     };

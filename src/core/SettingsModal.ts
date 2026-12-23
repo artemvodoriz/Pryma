@@ -22,6 +22,7 @@ import {
   attachFloatingWindowDrag,
   attachLabelScrub,
   createToggleSwitch,
+  hasBlockingModalOpen,
 } from "./uiWidgets";
 
 export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules";
@@ -70,6 +71,7 @@ export class SettingsModal {
   constructor(private readonly hub: PrymaHub) {}
 
   open(initialTab?: SettingsTabId): void {
+    if (hasBlockingModalOpen()) return;
     if (initialTab) {
       this.activeTab = initialTab;
     }

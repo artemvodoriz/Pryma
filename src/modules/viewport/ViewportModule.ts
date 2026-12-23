@@ -756,8 +756,11 @@ export class ViewportModule implements PrymaModule {
         }
       ),
       this.hub.events.on("symmetry:changed", () => {
-        if (this.symmetryEditMode && this.hasPointerPos) {
-          this.updateSymmetryHoverCursor(this.lastClientX, this.lastClientY);
+        if (this.symmetryEditMode) {
+          if (this.hasPointerPos) {
+            this.updateSymmetryHoverCursor(this.lastClientX, this.lastClientY);
+          }
+          this.updateCursorStyle();
         }
         this.scheduleRender();
       }),
@@ -1549,8 +1552,14 @@ export class ViewportModule implements PrymaModule {
       nextCursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
       nextCursor = this.isAltDown ? CURSOR_ZOOM_OUT : TOOL_CURSORS.zoom!;
-    } else if (this.symmetryEditMode && this.symmetryHoverCursor) {
-      nextCursor = this.symmetryHoverCursor;
+    } else if (this.symmetryEditMode) {
+      const sym = this.hub.doc.hasActiveDocument()
+        ? this.hub.doc.getSymmetryState()
+        : null;
+      const active = sym?.sources.find((s) => s.id === sym.activeSourceId);
+      nextCursor =
+        this.symmetryHoverCursor ??
+        (active?.locked ? CURSOR_NOT_ALLOWED : CURSOR_MOVE);
     } else if (this.activeTool === "eyedropper") {
       nextCursor = TOOL_CURSORS.eyedropper!;
     } else if (this.transformOverlay) {
@@ -1929,6 +1938,7 @@ export class ViewportModule implements PrymaModule {
     } else if (
       !this.isPanning &&
       !this.isSpaceDown &&
+      !this.symmetryEditMode &&
       this.activeTool === "eyedropper" &&
       this.cursorInViewport
     ) {
@@ -1936,6 +1946,7 @@ export class ViewportModule implements PrymaModule {
     } else if (
       !this.isPanning &&
       !this.isSpaceDown &&
+      !this.symmetryEditMode &&
       this.activeTool !== "hand" &&
       !this.isFolderBlockedForTool()
     ) {

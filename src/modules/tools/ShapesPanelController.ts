@@ -63,6 +63,10 @@ export class ShapesPanelController {
     this.panelEl = document.createElement("div");
     this.panelEl.className = "pryma-shapes-panel";
 
+    const panelHeader = document.createElement("div");
+    panelHeader.className = "pryma-panel-header";
+    panelHeader.textContent = "Shapes";
+
     // Empty state
     this.emptyEl = document.createElement("div");
     this.emptyEl.className = "pryma-shapes-empty";
@@ -340,7 +344,7 @@ export class ShapesPanelController {
     footer.append(this.duplicateBtn, this.rasterizeBtn);
 
     this.contentEl.append(header, styleSection, itemsHeader, this.listEl, footer);
-    this.panelEl.append(this.emptyEl, this.contentEl);
+    this.panelEl.append(panelHeader, this.emptyEl, this.contentEl);
 
     this.hub.ui.registerRightPanel({
       id: "shapes",
@@ -368,10 +372,34 @@ export class ShapesPanelController {
       this.hub.registerLayerContextMenuContributor((node) => {
         if (!isShapeLayer(node)) return null;
         const locked = this.hub.doc.isNodeLocked(node);
+        const hasPrimitive = node.shape.items.some((it) => it.kind !== "path");
         return {
           id: "shape-actions",
           label: "Shape",
           items: [
+            {
+              label: node.shape.antiAliased ? "Anti-Aliased (AA)" : "Aliased (PX)",
+              checked: node.shape.antiAliased,
+              disabled: locked,
+              onClick: () => {
+                this.hub.doc.setActiveNode(node.id);
+                this.mutateActiveShape((data) => {
+                  data.antiAliased = !data.antiAliased;
+                }, "Toggle Shape Anti-Aliasing");
+              },
+            },
+            {
+              label: "Convert to Bezier",
+              disabled: locked || !hasPrimitive,
+              onClick: () => {
+                this.hub.doc.setActiveNode(node.id);
+                this.mutateActiveShape((data) => {
+                  data.items = data.items.map((it) =>
+                    it.kind === "path" ? it : primitiveToPathItem(cloneShapeItem(it))
+                  );
+                }, "Convert Shapes to Bezier");
+              },
+            },
             {
               label: "Rasterize Shape Layer",
               disabled: locked,

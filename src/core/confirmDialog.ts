@@ -1,4 +1,8 @@
-import { attachFloatingWindowDrag } from "./uiWidgets";
+import {
+  attachBlockingModalGuards,
+  attachFloatingWindowDrag,
+  hasBlockingModalOpen,
+} from "./uiWidgets";
 
 export interface ConfirmDialogButton<T extends string> {
   id: T;
@@ -23,6 +27,9 @@ let lastDialogPos: { left: number; top: number } | null = null;
 export function showConfirmDialog<T extends string>(
   options: ConfirmDialogOptions<T>
 ): Promise<T> {
+  if (hasBlockingModalOpen()) {
+    return Promise.resolve(options.cancelId);
+  }
   return new Promise<T>((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "pryma-modal-overlay";
@@ -44,22 +51,15 @@ export function showConfirmDialog<T extends string>(
 
     let closed = false;
     let detachDrag: (() => void) | null = null;
+    let detachGuards: (() => void) | null = null;
 
     const close = (result: T) => {
       if (closed) return;
       closed = true;
-      window.removeEventListener("keydown", onKeyDown, true);
+      detachGuards?.();
       detachDrag?.();
       overlay.remove();
       resolve(result);
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        close(options.cancelId);
-      }
     };
 
     let focusBtn: HTMLButtonElement | null = null;
@@ -86,6 +86,10 @@ export function showConfirmDialog<T extends string>(
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
+    detachGuards = attachBlockingModalGuards(overlay, modal, {
+      onEscape: () => close(options.cancelId),
+    });
+
     detachDrag = attachFloatingWindowDrag(
       modal,
       titleEl,
@@ -95,7 +99,6 @@ export function showConfirmDialog<T extends string>(
       }
     );
 
-    window.addEventListener("keydown", onKeyDown, true);
     focusBtn?.focus();
   });
 }

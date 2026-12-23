@@ -2,10 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  attachBlockingModalGuards,
   attachFloatingWindowDrag,
   attachLabelScrub,
   deleteRecovery,
   formatHotkeyCombo,
+  hasBlockingModalOpen,
   loadRecovery,
   packRgba,
   setIcon,
@@ -43,6 +45,9 @@ export class FileModule implements PrymaModule {
   private menuCtrl: MenuDropdownController | null = null;
   private lastNewCanvasPos: { left: number; top: number } | null = null;
   private modalOverlay: HTMLElement | null = null;
+  private detachNewDialogGuards: (() => void) | null = null;
+  private isOpeningFile = false;
+  private isSavingFile = false;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -214,7 +219,7 @@ export class FileModule implements PrymaModule {
   }
 
   private openNewDialog(): void {
-    if (this.modalOverlay) return;
+    if (this.modalOverlay || hasBlockingModalOpen()) return;
 
     const overlay = document.createElement("div");
     overlay.className = "pryma-modal-overlay";
@@ -410,14 +415,8 @@ export class FileModule implements PrymaModule {
     createBtn.addEventListener("click", submit);
     footer.append(cancelBtn, createBtn);
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) this.closeNewDialog();
-    });
-    overlay.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        this.closeNewDialog();
-      } else if (e.key === "Enter") {
+    dialog.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
         submit();
       }
@@ -426,6 +425,10 @@ export class FileModule implements PrymaModule {
     dialog.append(title, form, footer);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
+    this.detachNewDialogGuards = attachBlockingModalGuards(overlay, dialog, {
+      onEscape: () => this.closeNewDialog(),
+      allowInputKeys: true,
+    });
     attachFloatingWindowDrag(dialog, title, this.lastNewCanvasPos, (pos) => {
       this.lastNewCanvasPos = pos;
     });
@@ -435,6 +438,10 @@ export class FileModule implements PrymaModule {
   }
 
   private closeNewDialog(): void {
+    if (this.detachNewDialogGuards) {
+      this.detachNewDialogGuards();
+      this.detachNewDialogGuards = null;
+    }
     if (this.modalOverlay) {
       this.modalOverlay.remove();
       this.modalOverlay = null;
@@ -464,79 +471,92 @@ export class FileModule implements PrymaModule {
     forceSaveAs = false,
     targetTabId?: string
   ): Promise<boolean> {
-    if (targetTabId && this.hub.doc.getActiveTabId() !== targetTabId) {
-      this.hub.doc.switchTab(targetTabId);
-    }
-    if (!this.hub.doc.hasActiveDocument()) return false;
-    this.hub.events.emit("viewport:sync-camera", {});
-    const state = this.hub.doc.getState();
+    if (this.isSavingFile || hasBlockingModalOpen()) return false;
+    this.isSavingFile = true;
+    try {
+      if (targetTabId && this.hub.doc.getActiveTabId() !== targetTabId) {
+        this.hub.doc.switchTab(targetTabId);
+      }
+      if (!this.hub.doc.hasActiveDocument()) return false;
+      this.hub.events.emit("viewport:sync-camera", {});
+      const state = this.hub.doc.getState();
 
-    if (this.isTauriRuntime()) {
-      const existingPath = this.hub.doc.getActiveFilePath();
-      let targetPath = forceSaveAs ? null : existingPath;
-      if (!targetPath) {
-        const selected = await openSaveFileModal({
-          title: forceSaveAs ? "Save As" : "Save Pryma Project",
-          defaultName: state.name,
-          initialDir: existingPath ? getParentDir(existingPath) : null,
+      if (this.isTauriRuntime()) {
+        const existingPath = this.hub.doc.getActiveFilePath();
+        let targetPath = forceSaveAs ? null : existingPath;
+        if (!targetPath) {
+          const selected = await openSaveFileModal({
+            title: forceSaveAs ? "Save As" : "Save Pryma Project",
+            defaultName: state.name,
+            initialDir: existingPath ? getParentDir(existingPath) : null,
+          });
+          if (!selected) return false;
+          targetPath = selected;
+        }
+
+        this.hub.events.emit("file:saving", { documentId: state.id });
+        this.hub.doc.setActiveFilePath(targetPath);
+        const savedHistory = this.hub.saveHistoryInFile
+          ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
+          : undefined;
+        const bytes = await serializePrymaDocument(
+          this.hub.doc.getState(),
+          savedHistory
+        );
+        await invoke("write_pryma_file", bytes, {
+          headers: { "x-pryma-path": encodeURIComponent(targetPath) },
         });
-        if (!selected) return false;
-        targetPath = selected;
+        recordRecentSaveDir(targetPath);
+        this.hub.doc.markActiveSaved();
+        this.hub.events.emit("file:saved", {
+          documentId: state.id,
+          name: this.hub.doc.getState().name,
+          filePath: targetPath,
+        });
+        return true;
       }
 
+      // Web fallback
       this.hub.events.emit("file:saving", { documentId: state.id });
-      this.hub.doc.setActiveFilePath(targetPath);
       const savedHistory = this.hub.saveHistoryInFile
         ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
         : undefined;
-      const bytes = await serializePrymaDocument(
-        this.hub.doc.getState(),
-        savedHistory
-      );
-      await invoke("write_pryma_file", bytes, {
-        headers: { "x-pryma-path": encodeURIComponent(targetPath) },
-      });
-      recordRecentSaveDir(targetPath);
+      const bytes = await serializePrymaDocument(state, savedHistory);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${state.name}.pryma`;
+      link.click();
+      URL.revokeObjectURL(url);
       this.hub.doc.markActiveSaved();
       this.hub.events.emit("file:saved", {
         documentId: state.id,
-        name: this.hub.doc.getState().name,
-        filePath: targetPath,
+        name: state.name,
+        filePath: null,
       });
       return true;
+    } finally {
+      this.isSavingFile = false;
     }
-
-    // Web fallback
-    this.hub.events.emit("file:saving", { documentId: state.id });
-    const savedHistory = this.hub.saveHistoryInFile
-      ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
-      : undefined;
-    const bytes = await serializePrymaDocument(state, savedHistory);
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const blob = new Blob([copy], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${state.name}.pryma`;
-    link.click();
-    URL.revokeObjectURL(url);
-    this.hub.doc.markActiveSaved();
-    this.hub.events.emit("file:saved", {
-      documentId: state.id,
-      name: state.name,
-      filePath: null,
-    });
-    return true;
   }
 
   private async handleOpen(): Promise<void> {
+    if (this.isOpeningFile || hasBlockingModalOpen()) return;
     if (this.isTauriRuntime()) {
-      const selected = await openDialog({
-        title: "Open Pryma Project",
-        multiple: false,
-        filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
-      });
+      this.isOpeningFile = true;
+      let selected: string | string[] | null = null;
+      try {
+        selected = await openDialog({
+          title: "Open Pryma Project",
+          multiple: false,
+          filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
+        });
+      } finally {
+        this.isOpeningFile = false;
+      }
       if (!selected || Array.isArray(selected)) return;
 
       await this.openFileByPath(selected);
@@ -563,39 +583,45 @@ export class FileModule implements PrymaModule {
 
   private async openFileByPath(path: string): Promise<void> {
     if (!this.isTauriRuntime()) return;
+    if (this.isOpeningFile || hasBlockingModalOpen()) return;
     const existingTabId = this.hub.doc.findTabByFilePath(path);
     if (existingTabId) {
       this.hub.doc.switchTab(existingTabId);
       return;
     }
 
-    const recoveryRes = await loadRecovery(path);
-    if (recoveryRes.ok && recoveryRes.value) {
-      const entry = recoveryRes.value;
-      const timeStr = new Date(entry.savedAt).toLocaleString();
-      const choice = await showConfirmDialog({
-        title: "Recover Unsaved Changes",
-        message: `"${entry.name}" has unsaved recovery changes from ${timeStr}. Restore them or open the last saved file?`,
-        buttons: [
-          { id: "saved", label: "Open Saved", variant: "danger" },
-          { id: "cancel", label: "Cancel" },
-          { id: "restore", label: "Restore Recovery", variant: "primary" },
-        ],
-        cancelId: "cancel",
-        focusId: "restore",
-      });
-      if (choice === "cancel") return;
-      if (choice === "restore") {
-        this.hub.doc.loadDocument(entry.state, path, true);
+    this.isOpeningFile = true;
+    try {
+      const recoveryRes = await loadRecovery(path);
+      if (recoveryRes.ok && recoveryRes.value) {
+        const entry = recoveryRes.value;
+        const timeStr = new Date(entry.savedAt).toLocaleString();
+        const choice = await showConfirmDialog({
+          title: "Recover Unsaved Changes",
+          message: `"${entry.name}" has unsaved recovery changes from ${timeStr}. Restore them or open the last saved file?`,
+          buttons: [
+            { id: "saved", label: "Open Saved", variant: "danger" },
+            { id: "cancel", label: "Cancel" },
+            { id: "restore", label: "Restore Recovery", variant: "primary" },
+          ],
+          cancelId: "cancel",
+          focusId: "restore",
+        });
+        if (choice === "cancel") return;
+        if (choice === "restore") {
+          this.hub.doc.loadDocument(entry.state, path, true);
+          this.hub.events.emit("recovery:changed", {});
+          return;
+        }
+        await deleteRecovery(path);
         this.hub.events.emit("recovery:changed", {});
-        return;
       }
-      await deleteRecovery(path);
-      this.hub.events.emit("recovery:changed", {});
-    }
 
-    const raw = await invoke<ArrayBuffer>("read_pryma_file", { path });
-    const docState = await deserializePrymaDocument(new Uint8Array(raw));
-    this.hub.doc.loadDocument(docState, path);
+      const raw = await invoke<ArrayBuffer>("read_pryma_file", { path });
+      const docState = await deserializePrymaDocument(new Uint8Array(raw));
+      this.hub.doc.loadDocument(docState, path);
+    } finally {
+      this.isOpeningFile = false;
+    }
   }
 }

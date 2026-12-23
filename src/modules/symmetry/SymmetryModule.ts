@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   attachLabelScrub,
+  computeNodeAutoContentBounds,
   createSegmentedToggle,
-  createToggleSwitch,
   getIconSvg,
   getUiColors,
   isInputFocused,
@@ -16,7 +16,6 @@ import {
   type SymmetryPreset,
   type SymmetrySource,
   type SymmetryState,
-  type ToggleSwitchHandle,
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "../../core";
@@ -33,11 +32,11 @@ export class SymmetryModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private panelEl!: HTMLElement;
-  private masterToggle!: ToggleSwitchHandle;
-  private editBtn!: HTMLButtonElement;
+  private toggleVisBtn!: HTMLButtonElement;
   private addBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
   private controlsEl!: HTMLElement;
+  private controlsTitleEl!: HTMLElement;
   private xInput!: HTMLInputElement;
   private yInput!: HTMLInputElement;
   private snapCanvasBtn!: HTMLButtonElement;
@@ -46,7 +45,14 @@ export class SymmetryModule implements PrymaModule {
   private clipToggle!: SegmentedToggleHandle<SymmetryClipMode>;
 
   private editMode = false;
+  private activeTool = "pencil";
   private draggingSourceId: string | null = null;
+  private dragStart: {
+    clientX: number;
+    clientY: number;
+    cx: number;
+    cy: number;
+  } | null = null;
   private localHistory: SymmetryState[] = [];
   private localHistoryIndex = -1;
   private lastUndoRedoAt = 0;
@@ -83,32 +89,30 @@ export class SymmetryModule implements PrymaModule {
     header.className = "pryma-panel-header pryma-symmetry-header";
     const title = document.createElement("span");
     title.textContent = "Symmetry";
-    this.masterToggle = createToggleSwitch({
-      label: "",
-      checked: false,
-      title: "Enable or disable active symmetry source",
-      onChange: (checked) => this.setEnabled(checked),
-    });
-    header.append(title, this.masterToggle.row);
 
-    const toolbar = document.createElement("div");
-    toolbar.className = "pryma-symmetry-toolbar";
+    const headerActions = document.createElement("div");
+    headerActions.className = "pryma-panel-actions";
+
+    this.toggleVisBtn = document.createElement("button");
+    this.toggleVisBtn.type = "button";
+    this.toggleVisBtn.className = "pryma-icon-btn pryma-symmetry-header-btn";
+    this.toggleVisBtn.title = "Show or hide symmetry axes on canvas";
+    setIcon(this.toggleVisBtn, "eyeOpen");
+    this.toggleVisBtn.addEventListener("click", () => {
+      if (!this.hub.doc.hasActiveDocument()) return;
+      this.setEditMode(false);
+      this.setEnabled(!this.hub.doc.getSymmetryState().enabled);
+    });
 
     this.addBtn = document.createElement("button");
     this.addBtn.type = "button";
-    this.addBtn.className = "pryma-btn-compact";
-    this.addBtn.textContent = "+ Add Source";
-    this.addBtn.title = "Add a new symmetry source at canvas center";
+    this.addBtn.className = "pryma-icon-btn pryma-symmetry-header-btn";
+    this.addBtn.title = "Add a new symmetry axis at canvas center";
+    setIcon(this.addBtn, "plusSquare");
     this.addBtn.addEventListener("click", () => this.addSource());
 
-    this.editBtn = document.createElement("button");
-    this.editBtn.type = "button";
-    this.editBtn.className = "pryma-btn-compact";
-    this.editBtn.textContent = "Move Axis (S)";
-    this.editBtn.title = "Show and drag symmetry handles on canvas (S)";
-    this.editBtn.addEventListener("click", () => this.toggleEditMode());
-
-    toolbar.append(this.addBtn, this.editBtn);
+    headerActions.append(this.toggleVisBtn, this.addBtn);
+    header.append(title, headerActions);
 
     this.listEl = document.createElement("div");
     this.listEl.className = "pryma-symmetry-list";
@@ -116,37 +120,56 @@ export class SymmetryModule implements PrymaModule {
     this.controlsEl = document.createElement("div");
     this.controlsEl.className = "pryma-symmetry-controls";
 
-    // Center X/Y row (strictly integer grid intersections)
+    this.controlsTitleEl = document.createElement("div");
+    this.controlsTitleEl.className = "pryma-symmetry-inspector-title";
+    this.controlsEl.appendChild(this.controlsTitleEl);
+
+    // Unified card helper matching UI_RULES.md (.pryma-modal-field.is-stacked)
+    const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
+      const block = document.createElement("div");
+      block.className = "pryma-modal-field is-stacked";
+      const header = document.createElement("span");
+      header.textContent = heading;
+      block.append(header, ...children);
+      return block;
+    };
+
+    // Center X/Y block (strictly integer grid intersections)
     const coordsRow = document.createElement("div");
     coordsRow.className = "pryma-symmetry-coords";
 
-    const xGroup = document.createElement("label");
-    xGroup.className = "pryma-option-group";
-    const xLabel = document.createElement("span");
-    xLabel.textContent = "X:";
-    this.xInput = document.createElement("input");
-    this.xInput.type = "number";
-    this.xInput.step = "1";
-    this.xInput.className = "pryma-option-input pryma-symmetry-num";
-    this.xInput.title = "Integer grid intersection X coordinate";
-    this.xInput.addEventListener("change", () => this.applyCoordsFromInputs());
-    attachLabelScrub(xLabel, this.xInput, { dispatchChangeLive: true });
-    xGroup.append(xLabel, this.xInput);
+    const makeCoordField = (
+      labelText: string,
+      titleText: string
+    ): { el: HTMLElement; input: HTMLInputElement } => {
+      const group = document.createElement("label");
+      group.className = "pryma-option-group pryma-symmetry-field";
+      const label = document.createElement("span");
+      label.className = "pryma-symmetry-field-label";
+      label.textContent = labelText;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "1";
+      input.className = "pryma-option-input pryma-symmetry-num";
+      input.title = titleText;
+      input.addEventListener("change", () => this.applyCoordsFromInputs());
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          input.blur();
+        }
+      });
+      attachLabelScrub(label, input, { dispatchChangeLive: true });
+      group.append(label, input);
+      return { el: group, input };
+    };
 
-    const yGroup = document.createElement("label");
-    yGroup.className = "pryma-option-group";
-    const yLabel = document.createElement("span");
-    yLabel.textContent = "Y:";
-    this.yInput = document.createElement("input");
-    this.yInput.type = "number";
-    this.yInput.step = "1";
-    this.yInput.className = "pryma-option-input pryma-symmetry-num";
-    this.yInput.title = "Integer grid intersection Y coordinate";
-    this.yInput.addEventListener("change", () => this.applyCoordsFromInputs());
-    attachLabelScrub(yLabel, this.yInput, { dispatchChangeLive: true });
-    yGroup.append(yLabel, this.yInput);
-
-    coordsRow.append(xGroup, yGroup);
+    const xGroup = makeCoordField("X", "Integer grid intersection X coordinate");
+    this.xInput = xGroup.input;
+    const yGroup = makeCoordField("Y", "Integer grid intersection Y coordinate");
+    this.yInput = yGroup.input;
+    coordsRow.append(xGroup.el, yGroup.el);
 
     // Quick snap buttons
     const snapRow = document.createElement("div");
@@ -162,23 +185,16 @@ export class SymmetryModule implements PrymaModule {
     this.snapSelectionBtn.type = "button";
     this.snapSelectionBtn.className = "pryma-btn-compact";
     this.snapSelectionBtn.textContent = "Center Sel.";
-    this.snapSelectionBtn.title = "Snap active symmetry center to selection center";
+    this.snapSelectionBtn.title =
+      "Snap active symmetry center to pixel selection or selected layer content";
     this.snapSelectionBtn.addEventListener("click", () => this.snapToSelectionCenter());
     snapRow.append(this.snapCanvasBtn, this.snapSelectionBtn);
 
-    // Grouped preset buttons: Mirror (4+3 layout) and Rotate (3-column row)
-    const mirrorLabel = document.createElement("div");
-    mirrorLabel.className = "pryma-symmetry-section-label";
-    mirrorLabel.textContent = "Mirror";
-
+    // Grouped preset blocks: Mirror (4+3 layout) and Rotate (3-column row)
     const mirrorRow1 = document.createElement("div");
     mirrorRow1.className = "pryma-symmetry-preset-grid is-cols-4";
     const mirrorRow2 = document.createElement("div");
     mirrorRow2.className = "pryma-symmetry-preset-grid is-cols-3";
-
-    const rotateLabel = document.createElement("div");
-    rotateLabel.className = "pryma-symmetry-section-label";
-    rotateLabel.textContent = "Rotate";
 
     const rotateRow = document.createElement("div");
     rotateRow.className = "pryma-symmetry-preset-grid is-cols-3";
@@ -207,11 +223,7 @@ export class SymmetryModule implements PrymaModule {
       }
     }
 
-    // Segment behavior toggle
-    const modeLabel = document.createElement("div");
-    modeLabel.className = "pryma-symmetry-section-label";
-    modeLabel.textContent = "Segment Boundary";
-
+    // Segment behavior block
     this.clipToggle = createSegmentedToggle<SymmetryClipMode>({
       options: [
         {
@@ -230,18 +242,13 @@ export class SymmetryModule implements PrymaModule {
     });
 
     this.controlsEl.append(
-      coordsRow,
-      snapRow,
-      mirrorLabel,
-      mirrorRow1,
-      mirrorRow2,
-      rotateLabel,
-      rotateRow,
-      modeLabel,
-      this.clipToggle.element
+      createBlock("Center (px)", coordsRow, snapRow),
+      createBlock("Mirror", mirrorRow1, mirrorRow2),
+      createBlock("Rotate", rotateRow),
+      createBlock("Segment Boundary", this.clipToggle.element)
     );
 
-    this.panelEl.append(header, toolbar, this.listEl, this.controlsEl);
+    this.panelEl.append(header, this.listEl, this.controlsEl);
 
     this.hub.ui.registerRightPanel({
       id: "symmetry",
@@ -314,18 +321,25 @@ export class SymmetryModule implements PrymaModule {
 
     this.unsubscribers.push(
       () => window.removeEventListener("keydown", onKeyDown, true),
+      this.hub.events.on("tool:changed", ({ toolId }) => {
+        this.activeTool = toolId;
+      }),
       this.hub.events.on("symmetry:changed", () => this.render()),
       this.hub.events.on("document:created", () => {
         this.draggingSourceId = null;
+        this.dragStart = null;
         if (this.editMode) this.setEditMode(false);
         this.render();
       }),
       this.hub.events.on("tabs:changed", () => {
         this.draggingSourceId = null;
+        this.dragStart = null;
         if (this.editMode) this.setEditMode(false);
         this.render();
       }),
       this.hub.events.on("selection:changed", () => this.syncSnapButtons()),
+      this.hub.events.on("layer:selected", () => this.syncSnapButtons()),
+      this.hub.events.on("layers:selection-changed", () => this.syncSnapButtons()),
       this.hub.events.on("settings:color-scheme-changed", () => this.render()),
       this.hub.events.on("viewport:transform", (t) => {
         this.viewportTransform = t;
@@ -353,12 +367,15 @@ export class SymmetryModule implements PrymaModule {
       this.localHistoryIndex = this.localHistory.length - 1;
     } else {
       this.draggingSourceId = null;
+      this.dragStart = null;
       this.hub.isGlobalHistoryLocked = false;
       this.localHistory = [];
       this.localHistoryIndex = -1;
     }
-    this.editBtn?.classList.toggle("is-active", active);
     this.hub.events.emit("symmetry:edit-mode", { active });
+    if (this.listEl) {
+      this.render();
+    }
   }
 
   private cloneSymmetryState(state: SymmetryState): SymmetryState {
@@ -566,34 +583,64 @@ export class SymmetryModule implements PrymaModule {
   private snapToSelectionCenter(): void {
     if (!this.hub.doc.hasActiveDocument()) return;
     const doc = this.hub.doc.getState();
-    if (!doc.hasSelection || !doc.selectionBounds) return;
     const active = doc.symmetry.sources.find(
       (s) => s.id === doc.symmetry.activeSourceId
     );
     if (!active || active.locked) return;
-    const b = doc.selectionBounds;
+
+    let bounds: { x: number; y: number; w: number; h: number } | null = null;
+    if (doc.hasSelection && doc.selectionBounds) {
+      bounds = doc.selectionBounds;
+    } else if (doc.activeNodeId) {
+      const node = this.hub.doc.findNode(doc.activeNodeId);
+      if (node) {
+        bounds = computeNodeAutoContentBounds(doc, node);
+      }
+    }
+    if (!bounds) return;
+
     this.updateActiveSource({
-      cx: Math.round(b.x + b.w / 2),
-      cy: Math.round(b.y + b.h / 2),
+      cx: Math.round(bounds.x + bounds.w / 2),
+      cy: Math.round(bounds.y + bounds.h / 2),
     });
   }
 
   private onPointerDown(e: ViewportPointerPayload): void {
-    if (!this.editMode || e.button !== 0 || !this.hub.doc.hasActiveDocument()) {
+    if (
+      !this.editMode ||
+      e.button !== 0 ||
+      this.activeTool === "zoom" ||
+      !this.hub.doc.hasActiveDocument()
+    ) {
       return;
     }
     const sym = this.hub.doc.getSymmetryState();
     const hit = this.findSourceAtClient(e.clientX, e.clientY, sym.sources);
-    if (!hit) return;
+    const target =
+      hit ?? sym.sources.find((s) => s.id === sym.activeSourceId) ?? null;
+    if (!target) return;
 
-    this.selectSource(hit.id);
-    if (!hit.locked) {
-      this.draggingSourceId = hit.id;
+    if (hit && hit.id !== sym.activeSourceId) {
+      this.selectSource(hit.id);
+    }
+    if (!target.locked) {
+      this.draggingSourceId = target.id;
+      this.dragStart = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        cx: target.cx,
+        cy: target.cy,
+      };
     }
   }
 
   private onPointerMove(e: ViewportPointerPayload): void {
-    if (!this.editMode || !this.draggingSourceId || !this.hub.doc.hasActiveDocument()) {
+    if (
+      !this.editMode ||
+      !this.draggingSourceId ||
+      !this.dragStart ||
+      !this.hub.doc.hasActiveDocument()
+    ) {
       return;
     }
     const doc = this.hub.doc.getState();
@@ -601,15 +648,15 @@ export class SymmetryModule implements PrymaModule {
     const source = sym.sources.find((s) => s.id === this.draggingSourceId);
     if (!source || source.locked) {
       this.draggingSourceId = null;
+      this.dragStart = null;
       return;
     }
 
-    const { panX, panY, zoom } = this.viewportTransform;
-    const rect = this.hub.ui.viewport.querySelector("canvas")?.getBoundingClientRect();
-    const localX = rect ? e.clientX - rect.left : e.clientX;
-    const localY = rect ? e.clientY - rect.top : e.clientY;
-    let cx = Math.round((localX - panX) / Math.max(1e-4, zoom));
-    let cy = Math.round((localY - panY) / Math.max(1e-4, zoom));
+    const zoom = Math.max(1e-4, this.viewportTransform.zoom);
+    let cx =
+      this.dragStart.cx + Math.round((e.clientX - this.dragStart.clientX) / zoom);
+    let cy =
+      this.dragStart.cy + Math.round((e.clientY - this.dragStart.clientY) / zoom);
 
     if (e.shiftKey) {
       const snapTol = Math.max(2, Math.round(10 / Math.max(1, zoom)));
@@ -638,6 +685,7 @@ export class SymmetryModule implements PrymaModule {
   private onPointerUp(): void {
     if (this.draggingSourceId) {
       this.draggingSourceId = null;
+      this.dragStart = null;
       this.pushLocalSnapshot();
     }
   }
@@ -669,15 +717,18 @@ export class SymmetryModule implements PrymaModule {
 
   private syncSnapButtons(): void {
     const hasDoc = this.hub.doc.hasActiveDocument();
-    const hasSel = hasDoc && this.hub.doc.getState().hasSelection;
-    const active = hasDoc
-      ? this.hub.doc.getSymmetryState().sources.find(
-          (s) => s.id === this.hub.doc.getSymmetryState().activeSourceId
+    const state = hasDoc ? this.hub.doc.getState() : null;
+    const hasTarget = Boolean(
+      state && (state.hasSelection || state.activeNodeId !== null)
+    );
+    const active = state
+      ? state.symmetry.sources.find(
+          (s) => s.id === state.symmetry.activeSourceId
         )
       : null;
     const disabled = !active || active.locked;
     this.snapCanvasBtn.disabled = disabled;
-    this.snapSelectionBtn.disabled = disabled || !hasSel;
+    this.snapSelectionBtn.disabled = disabled || !hasTarget;
   }
 
   private render(): void {
@@ -686,22 +737,25 @@ export class SymmetryModule implements PrymaModule {
       ? this.hub.doc.getSymmetryState()
       : { enabled: false, activeSourceId: null, sources: [] };
 
-    this.masterToggle.setChecked(sym.enabled);
+    this.toggleVisBtn.disabled = !hasDoc || sym.sources.length === 0;
+    setIcon(this.toggleVisBtn, sym.enabled ? "eyeOpen" : "eyeClosed");
+    this.toggleVisBtn.classList.toggle("is-active", sym.enabled && sym.sources.length > 0);
     this.addBtn.disabled = !hasDoc;
-    this.editBtn.disabled = !hasDoc || sym.sources.length === 0;
-    this.editBtn.classList.toggle("is-active", this.editMode);
 
     this.listEl.innerHTML = "";
     if (sym.sources.length === 0) {
       const empty = document.createElement("div");
       empty.className = "pryma-symmetry-empty";
-      empty.textContent = "No symmetry sources yet. Press + Add Source or S.";
+      empty.textContent = "No symmetry axes yet. Click + or press S.";
       this.listEl.appendChild(empty);
     } else {
       for (const s of sym.sources) {
+        const isEditing = this.editMode && s.id === sym.activeSourceId;
         const row = document.createElement("div");
         row.className = "pryma-symmetry-row";
         if (s.id === sym.activeSourceId) row.classList.add("is-active");
+        if (isEditing) row.classList.add("is-editing");
+        if (!sym.enabled) row.classList.add("is-hidden");
         row.addEventListener("click", () => this.selectSource(s.id));
 
         const dot = document.createElement("button");
@@ -738,21 +792,31 @@ export class SymmetryModule implements PrymaModule {
           input.select();
         });
 
-        const presetDef = SYMMETRY_PRESETS.find((p) => p.id === s.preset);
-        const badge = document.createElement("span");
-        badge.className = "pryma-symmetry-preset-badge";
-        badge.textContent = presetDef?.shortLabel ?? s.preset;
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "pryma-icon-btn pryma-symmetry-row-btn";
+        editBtn.classList.toggle("is-active", isEditing);
+        editBtn.title = isEditing
+          ? "Done editing symmetry axis (Esc / S)"
+          : "Edit symmetry axis on canvas (S)";
+        setIcon(editBtn, "edit");
+        editBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (this.editMode && sym.activeSourceId === s.id) {
+            this.setEditMode(false);
+          } else {
+            this.selectSource(s.id);
+            this.setEditMode(true);
+          }
+        });
 
         const lockBtn = document.createElement("button");
         lockBtn.type = "button";
-        lockBtn.className = "pryma-symmetry-icon-btn";
+        lockBtn.className = "pryma-icon-btn pryma-symmetry-row-btn";
         lockBtn.classList.toggle("is-active", s.locked);
-        if (s.locked) {
-          setIcon(lockBtn, "lock", { size: 12 });
-        } else {
-          lockBtn.textContent = "○";
-        }
-        lockBtn.title = s.locked ? "Unlock source" : "Lock source";
+        lockBtn.classList.toggle("is-unlocked", !s.locked);
+        setIcon(lockBtn, "lock");
+        lockBtn.title = s.locked ? "Unlock axis" : "Lock axis";
         lockBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           this.toggleSourceLock(s.id);
@@ -760,15 +824,15 @@ export class SymmetryModule implements PrymaModule {
 
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "pryma-symmetry-icon-btn";
-        delBtn.textContent = "×";
-        delBtn.title = "Delete symmetry source";
+        delBtn.className = "pryma-icon-btn pryma-symmetry-row-btn is-danger";
+        setIcon(delBtn, "trash");
+        delBtn.title = "Delete symmetry axis";
         delBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           this.removeSource(s.id);
         });
 
-        row.append(dot, nameEl, badge, lockBtn, delBtn);
+        row.append(dot, nameEl, editBtn, lockBtn, delBtn);
         this.listEl.appendChild(row);
       }
     }
@@ -776,6 +840,7 @@ export class SymmetryModule implements PrymaModule {
     const active = sym.sources.find((s) => s.id === sym.activeSourceId) ?? null;
     this.controlsEl.style.display = active ? "flex" : "none";
     if (active) {
+      this.controlsTitleEl.textContent = active.name;
       this.xInput.value = String(active.cx);
       this.yInput.value = String(active.cy);
       this.xInput.disabled = active.locked;

@@ -239,6 +239,7 @@ export class ColorModule implements PrymaModule {
       iconId: "palette",
       iconSvg: getIconSvg("palette"),
       element: this.panelEl,
+      dockable: true,
     });
   }
 

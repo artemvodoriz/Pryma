@@ -130,14 +130,14 @@ export class CropZonesModule implements PrymaModule {
     this.toggleAllBtn.type = "button";
     this.toggleAllBtn.className = "pryma-icon-btn pryma-crop-zones-icon-btn";
     this.toggleAllBtn.title = "Show or hide all crop zones on canvas";
-    setIcon(this.toggleAllBtn, "eyeOpen", { size: 14, strokeWidth: 1.8 });
+    setIcon(this.toggleAllBtn, "eyeOpen");
     this.toggleAllBtn.addEventListener("click", () => this.toggleAllVisibility());
 
     this.addBtn = document.createElement("button");
     this.addBtn.type = "button";
     this.addBtn.className = "pryma-icon-btn pryma-crop-zones-icon-btn";
     this.addBtn.title = "Add crop zone for the selected layer or folder";
-    setIcon(this.addBtn, "plusSquare", { size: 14, strokeWidth: 1.8 });
+    setIcon(this.addBtn, "plusSquare");
     this.addBtn.addEventListener("click", () => this.addZoneForActiveNode());
 
     headerActions.append(this.toggleAllBtn, this.addBtn);
@@ -177,9 +177,10 @@ export class CropZonesModule implements PrymaModule {
       return block;
     };
 
-    // Mode: Auto vs Fixed
-    const modeRow = document.createElement("div");
-    modeRow.className = "pryma-crop-zones-row";
+    // Mode block: Auto/Fixed and Size snap share one grid so all toggle halves match the widest button
+    const modeGrid = document.createElement("div");
+    modeGrid.className = "pryma-crop-zones-mode-grid";
+
     const modeLabel = document.createElement("span");
     modeLabel.className = "pryma-crop-zones-label";
     modeLabel.textContent = "Mode";
@@ -199,11 +200,7 @@ export class CropZonesModule implements PrymaModule {
       value: "auto",
       onChange: (mode) => this.updateSelectedZoneMode(mode),
     });
-    modeRow.append(modeLabel, this.modeToggle.element);
 
-    // Size type: Exact vs Multiple of 4 (Unity-friendly default)
-    const sizeTypeRow = document.createElement("div");
-    sizeTypeRow.className = "pryma-crop-zones-row";
     const sizeTypeLabel = document.createElement("span");
     sizeTypeLabel.className = "pryma-crop-zones-label";
     sizeTypeLabel.textContent = "Size";
@@ -223,9 +220,14 @@ export class CropZonesModule implements PrymaModule {
       value: "multiple-of-4",
       onChange: (sizeSnap) => this.updateSelectedSizeSnap(sizeSnap),
     });
-    sizeTypeRow.append(sizeTypeLabel, this.sizeSnapToggle.element);
 
-    wrap.appendChild(createBlock("Mode", modeRow, sizeTypeRow));
+    modeGrid.append(
+      modeLabel,
+      this.modeToggle.element,
+      sizeTypeLabel,
+      this.sizeSnapToggle.element
+    );
+    wrap.appendChild(createBlock("Mode", modeGrid));
 
     // Anchor 3x3 + static coordinates
     const anchorContent = document.createElement("div");
@@ -494,6 +496,13 @@ export class CropZonesModule implements PrymaModule {
       onCommit(clamped);
     };
     input.addEventListener("change", commit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        input.blur();
+      }
+    });
 
     attachLabelScrub(span, input, {
       pixelsPerStep: 4,
@@ -852,6 +861,7 @@ export class CropZonesModule implements PrymaModule {
   }
 
   private toggleZoneVisibility(nodeId: string): void {
+    this.stopEdit();
     const node = this.hub.doc.findNode(nodeId);
     if (!node || !node.cropZone) return;
     const next = cloneExportCropZone(node.cropZone);
@@ -865,6 +875,7 @@ export class CropZonesModule implements PrymaModule {
   }
 
   private toggleAllVisibility(): void {
+    this.stopEdit();
     if (!this.hub.doc.hasActiveDocument()) return;
     const state = this.hub.doc.getState();
     const nodes = collectNodesWithCropZones(state.nodes);
@@ -1135,10 +1146,7 @@ export class CropZonesModule implements PrymaModule {
 
     this.toggleAllBtn.disabled = nodes.length === 0;
     const anyVisible = nodes.some((n) => n.cropZone?.showOnCanvas);
-    setIcon(this.toggleAllBtn, anyVisible ? "eyeOpen" : "eyeClosed", {
-      size: 14,
-      strokeWidth: 1.8,
-    });
+    setIcon(this.toggleAllBtn, anyVisible ? "eyeOpen" : "eyeClosed");
     this.toggleAllBtn.classList.toggle("is-active", anyVisible);
 
     // Keep selection valid
@@ -1163,7 +1171,6 @@ export class CropZonesModule implements PrymaModule {
 
     for (const node of nodes) {
       const zone = node.cropZone!;
-      const resolved = resolveExportCropZoneRect(state, node, zone);
       const isSelected = node.id === this.selectedNodeId;
       const isEditing = node.id === this.editingNodeId;
       const color = resolveUiColor(node.color ?? DEFAULT_ZONE_COLOR);
@@ -1187,25 +1194,13 @@ export class CropZonesModule implements PrymaModule {
       name.textContent = node.name;
       name.title = `${node.name} (${node.kind})`;
 
-      const size = document.createElement("span");
-      size.className = "pryma-crop-zone-size";
-      size.textContent = `${resolved.w}×${resolved.h}`;
-
-      const badge = document.createElement("span");
-      badge.className = "pryma-crop-zone-badge";
-      badge.textContent = zone.mode === "auto" ? "A" : "F";
-      badge.title = zone.mode === "auto" ? "Auto mode" : "Fixed mode";
-
       const eyeBtn = document.createElement("button");
       eyeBtn.type = "button";
       eyeBtn.className = "pryma-icon-btn pryma-crop-zone-row-btn";
       eyeBtn.title = zone.showOnCanvas
         ? "Hide crop zone overlay on canvas"
         : "Show crop zone overlay on canvas";
-      setIcon(eyeBtn, zone.showOnCanvas ? "eyeOpen" : "eyeClosed", {
-        size: 13,
-        strokeWidth: 1.8,
-      });
+      setIcon(eyeBtn, zone.showOnCanvas ? "eyeOpen" : "eyeClosed");
       eyeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         this.toggleZoneVisibility(node.id);
@@ -1218,7 +1213,7 @@ export class CropZonesModule implements PrymaModule {
       editBtn.title = isEditing
         ? "Done editing crop zone (Enter / Esc)"
         : "Edit crop zone & anchor on canvas";
-      setIcon(editBtn, "edit", { size: 13, strokeWidth: 1.75 });
+      setIcon(editBtn, "edit");
       editBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (this.editingNodeId === node.id) {
@@ -1232,13 +1227,13 @@ export class CropZonesModule implements PrymaModule {
       delBtn.type = "button";
       delBtn.className = "pryma-icon-btn pryma-crop-zone-row-btn is-danger";
       delBtn.title = "Remove crop zone";
-      setIcon(delBtn, "trash", { size: 12, strokeWidth: 1.8 });
+      setIcon(delBtn, "trash");
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         this.removeZone(node.id);
       });
 
-      row.append(dot, name, size, badge, eyeBtn, editBtn, delBtn);
+      row.append(dot, name, eyeBtn, editBtn, delBtn);
       this.listEl.appendChild(row);
     }
 

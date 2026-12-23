@@ -91,12 +91,15 @@ export {
   type UnifiedLayerBuffer,
 } from "./layerOverscan";
 export {
+  attachBlockingModalGuards,
   attachFloatingWindowDrag,
   attachLabelScrub,
   createAnchorPicker,
   createSegmentedToggle,
   createToggleSwitch,
   getViewportBottomRightPos,
+  hasBlockingModalOpen,
+  initBlockingModalKeyGuard,
   isInputFocused,
   lockEwResizeCursor,
   type AnchorPickerHandle,

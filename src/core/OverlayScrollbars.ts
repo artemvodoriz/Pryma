@@ -129,7 +129,11 @@ export function initOverlayScrollbars(): () => void {
       entries.set(el, entry);
     }
 
-    const zIndex = el.closest(".pryma-modal-overlay") ? "1100" : "900";
+    const zIndex = el.closest(".pryma-modal-overlay.is-blocking")
+      ? "1450"
+      : el.closest(".pryma-modal-overlay")
+        ? "1100"
+        : "900";
 
     if (showV) {
       if (!entry.vTrack || !entry.vThumb) {

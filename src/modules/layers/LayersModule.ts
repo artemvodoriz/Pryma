@@ -312,6 +312,7 @@ export class LayersModule implements PrymaModule {
       iconId: "layersPanel",
       iconSvg: getIconSvg("layersPanel"),
       element: this.panelEl,
+      dockable: true,
     });
   }
 
@@ -2972,14 +2973,11 @@ export class LayersModule implements PrymaModule {
       label: string,
       onClick: () => void,
       disabled = false,
-      checked = false,
-      isDanger = false
+      checked = false
     ) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = isDanger
-        ? "pryma-context-item is-danger"
-        : "pryma-context-item";
+      btn.className = "pryma-context-item";
       const labelEl = document.createElement("span");
       labelEl.textContent = label;
       btn.appendChild(labelEl);
@@ -3006,15 +3004,9 @@ export class LayersModule implements PrymaModule {
     if (!node || !nameSpan) {
       addItem("New Layer", () => this.handleAddNode("layer"));
       addItem("New Folder", () => this.handleAddNode("folder"));
-      addDivider();
-      addItem("Paste", () => void this.handlePaste(), false);
     }
 
     if (node && nameSpan) {
-      const submenus = this.hub.getLayerContextSubmenus(node);
-      const shapeSubmenus = submenus.filter((s) => s.id === "shape-actions");
-      const otherSubmenus = submenus.filter((s) => s.id !== "shape-actions");
-
       const secLayers = document.createElement("div");
       secLayers.className = "pryma-context-section-title";
       secLayers.textContent = "Layers";
@@ -3024,23 +3016,30 @@ export class LayersModule implements PrymaModule {
       if (node.kind === "layer") {
         addItem("Clone Layer", () => this.handleCloneLayer(node));
       }
+      addItem("New Layer Above", () =>
+        this.handleInsertAdjacent(node, "layer", "above")
+      );
+      addItem("New Layer Below", () =>
+        this.handleInsertAdjacent(node, "layer", "below")
+      );
+      addItem("New Folder Above", () =>
+        this.handleInsertAdjacent(node, "folder", "above")
+      );
+      addItem("New Folder Below", () =>
+        this.handleInsertAdjacent(node, "folder", "below")
+      );
+
+      addDivider();
       addItem("Copy", () => this.handleCopy());
-      if (node.kind === "folder") {
-        addItem("Paste", () => void this.handlePaste(), false);
-      }
+      addItem("Paste", () => void this.handlePaste(), false);
+      addItem("Duplicate", () => this.handleDuplicate());
+      addDivider();
       addItem(
         this.selectedIds.size > 1
-          ? node.kind === "folder"
-            ? `Group Selected (${this.selectedIds.size})`
-            : `Group Layers (${this.selectedIds.size})`
-          : node.kind === "folder"
-            ? "Group Folder"
-            : "Group Layer",
+          ? `Group Selected (${this.selectedIds.size})`
+          : "Group Layer",
         () => this.handleGroupSelected()
       );
-      if (node.kind === "folder" && node.children.length > 0) {
-        addItem("Ungroup", () => this.handleUngroupFolder(node));
-      }
       if (this.selectedIds.size > 1) {
         addItem(
           "Merge",
@@ -3048,15 +3047,8 @@ export class LayersModule implements PrymaModule {
           !this.canMergeSelected()
         );
       }
-      for (const sub of shapeSubmenus) {
-        for (const item of sub.items) {
-          addItem(
-            item.label,
-            item.onClick,
-            Boolean(item.disabled),
-            Boolean(item.checked)
-          );
-        }
+      if (node.kind === "folder") {
+        addItem("Ungroup", () => this.handleUngroupFolder(node));
       }
 
       addDivider();
@@ -3103,8 +3095,9 @@ export class LayersModule implements PrymaModule {
         Boolean(node.locked)
       );
 
-      if (otherSubmenus.length > 0) {
-        for (const sub of otherSubmenus) {
+      const submenus = this.hub.getLayerContextSubmenus(node);
+      if (submenus.length > 0) {
+        for (const sub of submenus) {
           addDivider();
           const secLabel = document.createElement("div");
           secLabel.className = "pryma-context-section-title";
@@ -3121,6 +3114,8 @@ export class LayersModule implements PrymaModule {
           }
         }
       }
+      addDivider();
+      addItem("Rename", () => this.startInlineRename(nameSpan, node));
 
       addDivider();
       const colorSection = document.createElement("div");
@@ -3158,12 +3153,9 @@ export class LayersModule implements PrymaModule {
       menu.appendChild(colorSection);
 
       addDivider();
-      addItem("Rename", () => this.startInlineRename(nameSpan, node));
       if (node.kind === "layer") {
         addItem("Clear Layer", () => this.handleClearLayer(node));
       }
-
-      addDivider();
       const state = this.hub.doc.getState();
       const canDelete = !(state.nodes.length <= 1 && node.parentId === null);
       addItem(
@@ -3172,9 +3164,7 @@ export class LayersModule implements PrymaModule {
           this.hub.doc.setActiveNode(node.id);
           this.handleDeleteActive();
         },
-        !canDelete,
-        false,
-        true
+        !canDelete
       );
     }
 
@@ -3239,6 +3229,30 @@ export class LayersModule implements PrymaModule {
       return;
     }
     this.handleDuplicateNode(node);
+  }
+
+  private handleInsertAdjacent(
+    refNode: DocumentNode,
+    kind: "layer" | "folder",
+    pos: "above" | "below"
+  ): void {
+    const state = this.hub.doc.getState();
+    const loc = this.findLocation(state.nodes, refNode.id, null);
+    if (!loc) return;
+    const destIndex = pos === "above" ? loc.index + 1 : loc.index;
+    const created =
+      kind === "folder"
+        ? this.hub.doc.createFolderNode(undefined, loc.parentId)
+        : this.hub.doc.createLayerNode(undefined, loc.parentId);
+    this.hub.history.execute(
+      createAddNodeCommand(
+        this.hub.doc,
+        created,
+        loc.parentId,
+        destIndex,
+        state.activeNodeId
+      )
+    );
   }
 
   private handleClearLayer(node: DocumentNode): void {
