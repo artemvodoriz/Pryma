@@ -5,6 +5,7 @@ import type {
   DocumentState,
   ExportCropFrameRange,
   ExportCropPadding,
+  ExportCropSizeSnap,
   ExportCropZone,
   LayerNode,
   Rect,
@@ -64,6 +65,7 @@ export function cloneExportCropZone(zone: ExportCropZone): ExportCropZone {
   return {
     showOnCanvas: zone.showOnCanvas,
     mode: zone.mode,
+    sizeSnap: zone.sizeSnap === "exact" ? "exact" : "multiple-of-4",
     anchor: zone.anchor,
     anchorX: zone.anchorX,
     anchorY: zone.anchorY,
@@ -96,6 +98,8 @@ export function normalizeExportCropZone(
   if (!raw || typeof raw !== "object") return undefined;
   const r = raw as Record<string, unknown>;
   const mode = r.mode === "fixed" ? "fixed" : "auto";
+  const sizeSnap: ExportCropSizeSnap =
+    r.sizeSnap === "exact" ? "exact" : "multiple-of-4";
   const anchorRaw = typeof r.anchor === "string" ? r.anchor : "center";
   const anchor: Anchor3x3 = VALID_ANCHOR_SET.has(anchorRaw)
     ? (anchorRaw as Anchor3x3)
@@ -133,6 +137,7 @@ export function normalizeExportCropZone(
   return {
     showOnCanvas: typeof r.showOnCanvas === "boolean" ? r.showOnCanvas : true,
     mode,
+    sizeSnap,
     anchor,
     anchorX: num(r.anchorX, 0),
     anchorY: num(r.anchorY, 0),
@@ -447,10 +452,43 @@ export function computeNodeAutoContentBounds(
   return computeNodeContentBoundsAtFrame(doc, node, overrides, anc.dx, anc.dy);
 }
 
+function ceilToMultipleOf4(value: number): number {
+  return Math.max(4, Math.ceil(Math.max(1, value) / 4) * 4);
+}
+
+function snapRectToMultipleOf4(rect: Rect, anchor: Anchor3x3): Rect {
+  const targetW = ceilToMultipleOf4(rect.w);
+  const targetH = ceilToMultipleOf4(rect.h);
+  if (targetW === rect.w && targetH === rect.h) {
+    return rect;
+  }
+
+  const { rx, ry } = getAnchorRatios(anchor);
+  const extraW = targetW - rect.w;
+  const extraH = targetH - rect.h;
+
+  let x = rect.x;
+  if (rx === 1) x -= extraW;
+  else if (rx === 0.5) x -= Math.floor(extraW / 2);
+
+  let y = rect.y;
+  if (ry === 1) y -= extraH;
+  else if (ry === 0.5) y -= Math.floor(extraH / 2);
+
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    w: targetW,
+    h: targetH,
+  };
+}
+
 /**
  * Resolves the effective export crop zone rectangle in document pixel space.
  * In "auto" mode, expands symmetrically around the static anchor point to
  * enclose the content bounding box plus padding.
+ * When `sizeSnap === "multiple-of-4"`, rounds dimensions up to a multiple of 4
+ * without clipping content or shifting the anchor.
  */
 export function resolveExportCropZoneRect(
   doc: DocumentState,
@@ -460,23 +498,29 @@ export function resolveExportCropZoneRect(
   if (!zone) {
     return { x: 0, y: 0, w: Math.max(1, doc.width), h: Math.max(1, doc.height) };
   }
+  const snap4 = zone.sizeSnap !== "exact";
+
   if (zone.mode === "fixed") {
-    return {
+    const fixedRect: Rect = {
       x: Math.round(zone.x),
       y: Math.round(zone.y),
       w: Math.max(1, Math.round(zone.width)),
       h: Math.max(1, Math.round(zone.height)),
     };
+    return snap4 ? snapRectToMultipleOf4(fixedRect, zone.anchor) : fixedRect;
   }
 
   const content = computeNodeAutoContentBounds(doc, node, zone.frameRange);
   if (!content) {
-    return {
+    const fallbackRect: Rect = {
       x: Math.round(zone.x),
       y: Math.round(zone.y),
       w: Math.max(1, Math.round(zone.width)),
       h: Math.max(1, Math.round(zone.height)),
     };
+    return snap4
+      ? snapRectToMultipleOf4(fallbackRect, zone.anchor)
+      : fallbackRect;
   }
 
   const minX = content.x - zone.padding.left;
@@ -491,13 +535,18 @@ export function resolveExportCropZoneRect(
   let left: number;
   let right: number;
   if (rx === 0) {
-    left = ax;
-    right = Math.max(ax + 1, maxX);
+    left = ax - zone.padding.left;
+    const rawW = Math.max(1, maxX - left);
+    right = left + (snap4 ? ceilToMultipleOf4(rawW) : rawW);
   } else if (rx === 1) {
-    right = ax;
-    left = Math.min(ax - 1, minX);
+    right = ax + zone.padding.right;
+    const rawW = Math.max(1, right - minX);
+    left = right - (snap4 ? ceilToMultipleOf4(rawW) : rawW);
   } else {
-    const halfW = Math.max(1, Math.ceil(Math.max(ax - minX, maxX - ax)));
+    const rawHalfW = Math.max(1, Math.ceil(Math.max(ax - minX, maxX - ax)));
+    // Rounding half-width up to a multiple of 2 keeps total width a multiple of 4
+    // and strictly symmetric around the static anchorX.
+    const halfW = snap4 ? Math.max(2, Math.ceil(rawHalfW / 2) * 2) : rawHalfW;
     left = ax - halfW;
     right = ax + halfW;
   }
@@ -505,13 +554,16 @@ export function resolveExportCropZoneRect(
   let top: number;
   let bottom: number;
   if (ry === 0) {
-    top = ay;
-    bottom = Math.max(ay + 1, maxY);
+    top = ay - zone.padding.top;
+    const rawH = Math.max(1, maxY - top);
+    bottom = top + (snap4 ? ceilToMultipleOf4(rawH) : rawH);
   } else if (ry === 1) {
-    bottom = ay;
-    top = Math.min(ay - 1, minY);
+    bottom = ay + zone.padding.bottom;
+    const rawH = Math.max(1, bottom - minY);
+    top = bottom - (snap4 ? ceilToMultipleOf4(rawH) : rawH);
   } else {
-    const halfH = Math.max(1, Math.ceil(Math.max(ay - minY, maxY - ay)));
+    const rawHalfH = Math.max(1, Math.ceil(Math.max(ay - minY, maxY - ay)));
+    const halfH = snap4 ? Math.max(2, Math.ceil(rawHalfH / 2) * 2) : rawHalfH;
     top = ay - halfH;
     bottom = ay + halfH;
   }
@@ -543,6 +595,7 @@ export function createDefaultExportCropZone(
   const zone: ExportCropZone = {
     showOnCanvas: true,
     mode: "auto",
+    sizeSnap: "multiple-of-4",
     anchor,
     anchorX,
     anchorY,

@@ -262,6 +262,7 @@ export {
   type BlendMode,
   type ExportCropFrameRange,
   type ExportCropPadding,
+  type ExportCropSizeSnap,
   type ExportCropZone,
   type BrushResizePreview,
   type BrushShape,

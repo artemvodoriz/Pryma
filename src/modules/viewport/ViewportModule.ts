@@ -261,6 +261,8 @@ export class ViewportModule implements PrymaModule {
   private guideHoverCursor: string | null = null;
   private symmetryEditMode = false;
   private selectedCropZoneNodeId: string | null = null;
+  private editingCropZoneNodeId: string | null = null;
+  private cropZoneHoverCursor: string | null = null;
   private cropZoneRectCache = new Map<string, Rect>();
   private cropZoneCacheDirty = true;
   private symmetryHoverCursor: string | null = null;
@@ -761,6 +763,13 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("crop-zones:selected", ({ nodeId }) => {
         this.selectedCropZoneNodeId = nodeId;
+        this.scheduleRender();
+      }),
+      this.hub.events.on("crop-zones:edit-mode", ({ nodeId, cursor }) => {
+        this.editingCropZoneNodeId = nodeId;
+        this.cropZoneHoverCursor = nodeId ? (cursor ?? null) : null;
+        this.cropZoneCacheDirty = true;
+        this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("layer:updated", () => {
@@ -1548,6 +1557,8 @@ export class ViewportModule implements PrymaModule {
       nextCursor = this.transformOverlay.cursor;
     } else if (this.refTransformOverlay) {
       nextCursor = this.refTransformOverlay.cursor;
+    } else if (this.editingCropZoneNodeId && this.cropZoneHoverCursor) {
+      nextCursor = this.cropZoneHoverCursor;
     } else if (this.cropOverlay?.active) {
       nextCursor = this.cropOverlay.cursor;
     } else if (this.isFolderBlockedForTool()) {
@@ -2967,7 +2978,8 @@ export class ViewportModule implements PrymaModule {
 
     for (const node of nodes) {
       const zone = node.cropZone;
-      if (!zone || !zone.showOnCanvas) continue;
+      const isEditing = node.id === this.editingCropZoneNodeId;
+      if (!zone || (!zone.showOnCanvas && !isEditing)) continue;
 
       const rect =
         this.cropZoneRectCache.get(node.id) ??
@@ -2977,21 +2989,41 @@ export class ViewportModule implements PrymaModule {
       const sw = Math.max(1, Math.round(rect.w * z));
       const sh = Math.max(1, Math.round(rect.h * z));
 
-      const isSelected = node.id === this.selectedCropZoneNodeId;
+      const isSelected = node.id === this.selectedCropZoneNodeId || isEditing;
       const color = resolveUiColor(node.color ?? "#649AF2");
 
       // Subtle dark casing for contrast over bright pixels
       ctx.setLineDash([]);
       ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.lineWidth = isSelected ? 3 : 2.5;
+      ctx.lineWidth = isEditing ? 4 : isSelected ? 3 : 2.5;
       ctx.strokeRect(sx, sy, sw, sh);
 
-      // Accent border (solid when selected, dashed otherwise)
+      // Accent border (solid when selected/editing, dashed otherwise)
       ctx.strokeStyle = color;
-      ctx.lineWidth = isSelected ? 1.5 : 1;
+      ctx.lineWidth = isEditing ? 2 : isSelected ? 1.5 : 1;
       ctx.setLineDash(isSelected ? [] : [5, 4]);
       ctx.strokeRect(sx, sy, sw, sh);
       ctx.setLineDash([]);
+
+      // Thin dashed inner padding line inside the final crop zone rect
+      const { top: padT, right: padR, bottom: padB, left: padL } = zone.padding;
+      if (padT > 0 || padR > 0 || padB > 0 || padL > 0) {
+        const innerW = rect.w - padL - padR;
+        const innerH = rect.h - padT - padB;
+        if (innerW > 0 && innerH > 0) {
+          const ix = Math.round(drawX + (rect.x + padL) * z) + 0.5;
+          const iy = Math.round(drawY + (rect.y + padT) * z) + 0.5;
+          const iw = Math.max(1, Math.round(innerW * z));
+          const ih = Math.max(1, Math.round(innerH * z));
+          ctx.save();
+          ctx.globalAlpha = isSelected ? 0.85 : 0.55;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.strokeRect(ix, iy, iw, ih);
+          ctx.restore();
+        }
+      }
 
       // Label pill above top-left corner (or tucked inside when near viewport top)
       const label = `${node.name} · ${rect.w}×${rect.h}`;
@@ -3012,11 +3044,25 @@ export class ViewportModule implements PrymaModule {
       ctx.fillStyle = "#f4f4f5";
       ctx.fillText(label, pillX + padX, pillY + pillH * 0.5 + 0.5);
 
-      // Static anchor crosshair for the currently selected crop zone
+      // Static anchor crosshair (interactive handle ring when editing)
       if (isSelected) {
         const ax = Math.round(drawX + zone.anchorX * z) + 0.5;
         const ay = Math.round(drawY + zone.anchorY * z) + 0.5;
-        const arm = 6;
+        const arm = isEditing ? 8 : 6;
+
+        if (isEditing && zone.mode === "auto") {
+          ctx.beginPath();
+          ctx.arc(ax, ay, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(20, 20, 24, 0.85)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
         ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
         ctx.lineWidth = 3;
         ctx.beginPath();

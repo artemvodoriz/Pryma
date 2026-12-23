@@ -87,9 +87,12 @@ export interface ExportCropFrameRange {
   endFrame?: number;
 }
 
+export type ExportCropSizeSnap = "exact" | "multiple-of-4";
+
 export interface ExportCropZone {
   showOnCanvas: boolean;
   mode: "auto" | "fixed";
+  sizeSnap: ExportCropSizeSnap;
   anchor: Anchor3x3;
   anchorX: number;
   anchorY: number;
@@ -1138,6 +1141,7 @@ export interface CoreEventMap {
   "crop:state": CropOverlayState;
   "crop-zones:focus": { nodeId: string };
   "crop-zones:selected": { nodeId: string | null };
+  "crop-zones:edit-mode": { nodeId: string | null; cursor?: string | null };
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
   "settings:handedness-changed": { handedness: Handedness };
