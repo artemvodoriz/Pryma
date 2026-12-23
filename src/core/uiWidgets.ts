@@ -221,6 +221,7 @@ export function attachLabelScrub(
 export interface ToggleSwitchHandle {
   row: HTMLElement;
   setChecked(checked: boolean): void;
+  setDisabled(disabled: boolean): void;
 }
 
 /**
@@ -233,6 +234,7 @@ export function createToggleSwitch(options: {
   onChange: (checked: boolean) => void;
 }): ToggleSwitchHandle {
   let isChecked = options.checked;
+  let isDisabled = false;
   const row = document.createElement("label");
   row.className = "pryma-switch-row";
   if (options.title) row.title = options.title;
@@ -252,11 +254,14 @@ export function createToggleSwitch(options: {
   const sync = () => {
     btn.setAttribute("aria-checked", String(isChecked));
     btn.classList.toggle("is-on", isChecked);
+    btn.disabled = isDisabled;
+    row.classList.toggle("is-disabled", isDisabled);
   };
   sync();
 
   btn.addEventListener("click", (e) => {
     e.preventDefault();
+    if (isDisabled) return;
     isChecked = !isChecked;
     sync();
     options.onChange(isChecked);
@@ -267,6 +272,10 @@ export function createToggleSwitch(options: {
     row,
     setChecked(checked: boolean) {
       isChecked = checked;
+      sync();
+    },
+    setDisabled(disabled: boolean) {
+      isDisabled = disabled;
       sync();
     },
   };

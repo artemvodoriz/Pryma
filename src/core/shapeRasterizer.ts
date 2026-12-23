@@ -102,19 +102,17 @@ function computeEdt2d(
 }
 
 /**
- * Computes exact coverage of a closed shape item inside a coverage mask (0..255).
+ * Computes exact binary coverage of a closed shape item inside a mask (0 or 255).
  */
 function rasterizeClosedItemMask(
   item: ShapeItem,
   width: number,
-  height: number,
-  antiAliased: boolean
+  height: number
 ): Uint8Array {
   const mask = new Uint8Array(width * height);
 
   // Fast exact unrotated ellipse path using pixel-center-inclusive outer radii (rx + 0.5, ry + 0.5).
   if (
-    !antiAliased &&
     item.kind === "ellipse" &&
     !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
   ) {
@@ -146,7 +144,8 @@ function rasterizeClosedItemMask(
   // Fast exact unrotated rectangle path using pixel-center-inclusive bounds ([x - 0.5, x + w + 0.5]).
   if (
     item.kind === "rect" &&
-    !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
+    !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4) &&
+    !(item.cornerRadii && item.cornerRadii.some((r) => r > 1e-4))
   ) {
     const x0 = item.x - 0.5;
     const y0 = item.y - 0.5;
@@ -159,37 +158,18 @@ function rasterizeClosedItemMask(
     const maxY = Math.min(height - 1, Math.ceil(y1));
 
     for (let y = minY; y <= maxY; y++) {
+      const py = y + 0.5;
+      if (py < y0 || py > y1) continue;
       const rowOff = y * width;
-      if (!antiAliased) {
-        const py = y + 0.5;
-        if (py < y0 || py > y1) continue;
-        for (let x = minX; x <= maxX; x++) {
-          const px = x + 0.5;
-          if (px >= x0 && px <= x1) mask[rowOff + x] = 255;
-        }
-      } else {
-        const cyCov = Math.max(0, Math.min(1, Math.min(y + 1, y1) - Math.max(y, y0)));
-        if (cyCov <= 0) continue;
-        for (let x = minX; x <= maxX; x++) {
-          const cxCov = Math.max(0, Math.min(1, Math.min(x + 1, x1) - Math.max(x, x0)));
-          if (cxCov > 0) {
-            mask[rowOff + x] = Math.round(cxCov * cyCov * 255);
-          }
-        }
+      for (let x = minX; x <= maxX; x++) {
+        const px = x + 0.5;
+        if (px >= x0 && px <= x1) mask[rowOff + x] = 255;
       }
     }
     return mask;
   }
 
-  // For AA unrotated ellipses, inflate radii by +0.5 so node centers align crisply on pixel edges.
-  const effectiveItem: ShapeItem =
-    antiAliased &&
-    item.kind === "ellipse" &&
-    !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4)
-      ? { ...item, rx: item.rx + 0.5, ry: item.ry + 0.5 }
-      : item;
-
-  const flat = flattenShapeItem(effectiveItem, antiAliased ? 0.12 : 0.18);
+  const flat = flattenShapeItem(item, 0.18);
   const pts = flat.points;
   if (!flat.closed || pts.length < 3) return mask;
 
@@ -210,94 +190,33 @@ function rasterizeClosedItemMask(
   const maxY = Math.min(height - 1, Math.ceil(maxYf + 1));
   if (minX > maxX || minY > maxY) return mask;
 
-  if (!antiAliased) {
-    // Crisp even-odd scanline fill evaluated at pixel centers (x + 0.5, y + 0.5).
-    const intersections: number[] = [];
-    for (let y = minY; y <= maxY; y++) {
-      const sy = y + 0.5;
-      intersections.length = 0;
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-        const yi = pts[i].y;
-        const yj = pts[j].y;
-        if (yi > sy !== yj > sy) {
-          const xi = pts[i].x;
-          const xj = pts[j].x;
-          intersections.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
-        }
-      }
-      if (intersections.length < 2) continue;
-      intersections.sort((a, b) => a - b);
-      const rowOff = y * width;
-      for (let k = 0; k + 1 < intersections.length; k += 2) {
-        const sx0 = Math.max(minX, Math.ceil(intersections[k] - 0.5));
-        const sx1 = Math.min(maxX, Math.floor(intersections[k + 1] - 0.5));
-        for (let x = sx0; x <= sx1; x++) {
-          mask[rowOff + x] = 255;
-        }
-      }
-    }
-    // Include the 1px pixel-center boundary so horizontal/vertical/apex edges never drop pixels.
-    strokePolylineIntoMask(pts, true, mask, width, height, 1, false);
-    return mask;
-  }
-
-  // Anti-aliased 4x4 supersampled coverage fill inside bounding box.
-  const SUB = 4;
-  const SUB_INV = 1 / SUB;
-  const SUB_OFF = 0.5 * SUB_INV;
-  const SAMPLES_TO_BYTE = 255 / (SUB * SUB);
+  // Crisp even-odd scanline fill evaluated at pixel centers (x + 0.5, y + 0.5).
   const intersections: number[] = [];
-
   for (let y = minY; y <= maxY; y++) {
+    const sy = y + 0.5;
+    intersections.length = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const yi = pts[i].y;
+      const yj = pts[j].y;
+      if (yi > sy !== yj > sy) {
+        const xi = pts[i].x;
+        const xj = pts[j].x;
+        intersections.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
+      }
+    }
+    if (intersections.length < 2) continue;
+    intersections.sort((a, b) => a - b);
     const rowOff = y * width;
-    // Track hit counts for the current row only (cache friendly).
-    const rowW = maxX - minX + 1;
-    const rowCounts = new Uint8Array(rowW);
-
-    for (let syi = 0; syi < SUB; syi++) {
-      const sy = y + syi * SUB_INV + SUB_OFF;
-      intersections.length = 0;
-      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-        const yi = pts[i].y;
-        const yj = pts[j].y;
-        if (yi > sy !== yj > sy) {
-          const xi = pts[i].x;
-          const xj = pts[j].x;
-          intersections.push(xi + ((sy - yi) * (xj - xi)) / (yj - yi));
-        }
-      }
-      if (intersections.length < 2) continue;
-      intersections.sort((a, b) => a - b);
-
-      for (let k = 0; k + 1 < intersections.length; k += 2) {
-        const xStart = intersections[k];
-        const xEnd = intersections[k + 1];
-        const pxStart = Math.max(minX, Math.floor(xStart));
-        const pxEnd = Math.min(maxX, Math.floor(xEnd));
-        for (let x = pxStart; x <= pxEnd; x++) {
-          let hits = 0;
-          for (let sxi = 0; sxi < SUB; sxi++) {
-            const sx = x + sxi * SUB_INV + SUB_OFF;
-            if (sx >= xStart && sx < xEnd) hits++;
-          }
-          rowCounts[x - minX] += hits;
-        }
-      }
-    }
-
-    for (let i = 0; i < rowW; i++) {
-      const c = rowCounts[i];
-      if (c > 0) {
-        mask[rowOff + minX + i] = Math.round(c * SAMPLES_TO_BYTE);
+    for (let k = 0; k + 1 < intersections.length; k += 2) {
+      const sx0 = Math.max(minX, Math.ceil(intersections[k] - 0.5));
+      const sx1 = Math.min(maxX, Math.floor(intersections[k + 1] - 0.5));
+      for (let x = sx0; x <= sx1; x++) {
+        mask[rowOff + x] = 255;
       }
     }
   }
-
-  // Merge 1px AA boundary for pixel-center polygons/paths (unrotated AA ellipses are already expanded by +0.5).
-  if (effectiveItem === item) {
-    strokePolylineIntoMask(pts, true, mask, width, height, 1, true);
-  }
-
+  // Include the 1px pixel-center boundary so horizontal/vertical/apex edges never drop pixels.
+  strokePolylineIntoMask(pts, true, mask, width, height, 1);
   return mask;
 }
 
@@ -406,16 +325,15 @@ function strokePolylineIntoMask(
   target: Uint8Array,
   width: number,
   height: number,
-  strokeWidth: number,
-  antiAliased: boolean
+  strokeWidth: number
 ): void {
   const segCount = closed ? pts.length : pts.length - 1;
   if (segCount <= 0) return;
   const w = Math.max(1, strokeWidth);
   const halfW = w * 0.5;
 
-  // Fast exact 1px Bresenham for aliased strokes.
-  if (!antiAliased && w <= 1) {
+  // Fast exact 1px Bresenham stroke.
+  if (w <= 1) {
     for (let i = 0; i < segCount; i++) {
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
@@ -482,14 +400,8 @@ function strokePolylineIntoMask(
       const rowOff = y * width;
       for (let x = minX; x <= maxX; x++) {
         const { dist } = distanceToSegment(x + 0.5, py, ax, ay, bx, by);
-        const cov = antiAliased
-          ? Math.max(0, Math.min(1, halfW + 0.5 - dist))
-          : dist <= halfW
-          ? 1
-          : 0;
-        if (cov > 0) {
-          const val = Math.round(cov * 255);
-          if (val > target[rowOff + x]) target[rowOff + x] = val;
+        if (dist <= halfW) {
+          target[rowOff + x] = 255;
         }
       }
     }
@@ -504,10 +416,9 @@ function rasterizeOpenStrokeIntoMask(
   target: Uint8Array,
   width: number,
   height: number,
-  strokeWidth: number,
-  antiAliased: boolean
+  strokeWidth: number
 ): void {
-  const flat = flattenShapeItem(item, antiAliased ? 0.12 : 0.2);
+  const flat = flattenShapeItem(item, 0.2);
   const pts = flat.points;
   if (pts.length === 0) return;
 
@@ -524,38 +435,32 @@ function rasterizeOpenStrokeIntoMask(
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const d = Math.hypot(x + 0.5 - px, y + 0.5 - py);
-        const cov = antiAliased
-          ? Math.max(0, Math.min(1, halfW + 0.5 - d))
-          : d <= halfW
-          ? 1
-          : 0;
-        const val = Math.round(cov * 255);
-        const idx = y * width + x;
-        if (val > target[idx]) target[idx] = val;
+        if (d <= halfW) {
+          target[y * width + x] = 255;
+        }
       }
     }
     return;
   }
 
-  strokePolylineIntoMask(pts, false, target, width, height, strokeWidth, antiAliased);
+  strokePolylineIntoMask(pts, false, target, width, height, strokeWidth);
 }
 
 /**
- * Generates a stroke coverage mask along the boundary of a combined closed silhouette mask.
+ * Generates a crisp stroke mask along the boundary of a combined closed silhouette mask.
  */
 function buildClosedStrokeMask(
   fillMask: Uint8Array,
   width: number,
   height: number,
-  strokeWidth: number,
-  antiAliased: boolean
+  strokeWidth: number
 ): Uint8Array {
   const size = width * height;
   const strokeMask = new Uint8Array(size);
   const w = Math.max(1, strokeWidth);
 
-  // Fast, pixel-exact 1px inside 4-connected outline for aliased shapes (no double-thick L-corners).
-  if (!antiAliased && w <= 1) {
+  // Fast, pixel-exact 1px inside 4-connected outline (no double-thick L-corners).
+  if (w <= 1) {
     for (let y = 0; y < height; y++) {
       const rowOff = y * width;
       for (let x = 0; x < width; x++) {
@@ -606,12 +511,7 @@ function buildClosedStrokeMask(
       ? Math.max(0, distToOutside[i] - 0.5)
       : Math.max(0, distToInside[i] - 0.5);
 
-    if (antiAliased) {
-      const cov = Math.max(0, Math.min(1, halfW + 0.5 - distFromBoundary));
-      if (cov > 0) strokeMask[i] = Math.round(cov * 255);
-    } else {
-      if (distFromBoundary <= halfW) strokeMask[i] = 255;
-    }
+    if (distFromBoundary <= halfW) strokeMask[i] = 255;
   }
 
   return strokeMask;
@@ -688,7 +588,7 @@ export function rasterizeShapeLayerData(
       openItems.push(item);
       continue;
     }
-    const itemMask = rasterizeClosedItemMask(item, width, height, data.antiAliased);
+    const itemMask = rasterizeClosedItemMask(item, width, height);
     applyBooleanOp(closedMask, itemMask, item.boolOp, !hasClosed);
     hasClosed = true;
   }
@@ -699,13 +599,7 @@ export function rasterizeShapeLayerData(
 
   if (needStroke) {
     const strokeMask = hasClosed
-      ? buildClosedStrokeMask(
-          closedMask,
-          width,
-          height,
-          data.stroke.width,
-          data.antiAliased
-        )
+      ? buildClosedStrokeMask(closedMask, width, height, data.stroke.width)
       : new Uint8Array(size);
 
     for (const openItem of openItems) {
@@ -714,8 +608,7 @@ export function rasterizeShapeLayerData(
         strokeMask,
         width,
         height,
-        data.stroke.width,
-        data.antiAliased
+        data.stroke.width
       );
     }
 

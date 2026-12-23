@@ -306,6 +306,34 @@ export const CURSOR_EW_RESIZE = buildSvgCursor(CURSOR_PATHS.ewResize, { hotX: 12
 export const CURSOR_NS_RESIZE = buildSvgCursor(CURSOR_PATHS.nsResize, { hotX: 12, hotY: 12, fallback: "ns-resize" });
 export const CURSOR_NWSE_RESIZE = buildSvgCursor(CURSOR_PATHS.nwseResize, { hotX: 12, hotY: 12, fallback: "nwse-resize" });
 export const CURSOR_NESW_RESIZE = buildSvgCursor(CURSOR_PATHS.neswResize, { hotX: 12, hotY: 12, fallback: "nesw-resize" });
+
+const rotatedResizeCache = new Map<number, string>();
+
+/**
+ * Returns a double-headed resize cursor rotated to the given screen angle in degrees.
+ * Normalizes modulo 180° and caches generated SVG data URLs per integer degree.
+ */
+export function getRotatedResizeCursor(angleDeg: number): string {
+  const norm = ((Math.round(angleDeg) % 180) + 180) % 180;
+  if (norm === 0) return CURSOR_EW_RESIZE;
+  if (norm === 45) return CURSOR_NWSE_RESIZE;
+  if (norm === 90) return CURSOR_NS_RESIZE;
+  if (norm === 135) return CURSOR_NESW_RESIZE;
+  const cached = rotatedResizeCache.get(norm);
+  if (cached) return cached;
+  const paths = `<g transform="rotate(${norm} 12 12)">${CURSOR_PATHS.ewResize}</g>`;
+  const fallback =
+    norm < 23 || norm >= 158
+      ? "ew-resize"
+      : norm < 68
+        ? "nwse-resize"
+        : norm < 113
+          ? "ns-resize"
+          : "nesw-resize";
+  const cursor = buildSvgCursor(paths, { hotX: 12, hotY: 12, fallback });
+  rotatedResizeCache.set(norm, cursor);
+  return cursor;
+}
 export const CURSOR_CROSSHAIR = buildSvgCursor(CURSOR_PATHS.crosshair, { hotX: 12, hotY: 12, fallback: "crosshair" });
 export const CURSOR_ROTATE = buildSvgCursor(CURSOR_PATHS.rotate, { hotX: 12, hotY: 12, fallback: "crosshair", strokeWidth: 2, outlineWidth: 4 });
 export const CURSOR_LAYER_PICK = buildSvgCursor(CURSOR_PATHS.layerPick, { hotX: 10, hotY: 10, fallback: "crosshair" });

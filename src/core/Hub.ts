@@ -62,6 +62,9 @@ export class PrymaHub {
   /** Timestamp until which the pasteboard context menu should be suppressed. */
   suppressPasteboardMenuUntil = 0;
 
+  /** Currently selected sub-items inside a shape layer (synced by ShapesPanelController). */
+  selectedShapeItems: { layerId: string; itemIds: string[] } | null = null;
+
   /** When true, a modal/floating editor (e.g. Levels) owns Cmd+Z / Cmd+Shift+Z locally. */
   isGlobalHistoryLocked = false;
 

@@ -432,6 +432,8 @@ export interface ShapeRectItem {
   w: number;
   h: number;
   rotationDeg?: number;
+  /** Optional per-corner radii in canvas pixels: [topLeft, topRight, bottomRight, bottomLeft] */
+  cornerRadii?: [number, number, number, number];
 }
 
 export interface ShapeEllipseItem {
@@ -511,7 +513,6 @@ export interface ShapeStrokeStyle {
 
 export interface ShapeLayerData {
   version: 1;
-  antiAliased: boolean;
   fill: ShapeFillStyle;
   stroke: ShapeStrokeStyle;
   items: ShapeItem[];
@@ -828,6 +829,8 @@ export interface RightPanelConfig {
   dockable?: boolean;
   /** Optional callback invoked when the panel becomes visible in the dock or flyout */
   onShow?: () => void;
+  /** Optional callback invoked when the panel is hidden from the dock or flyout */
+  onHide?: () => void;
 }
 
 export interface MenuDropdownController {
@@ -999,6 +1002,7 @@ export interface TransformOverlayState {
   anchorRatioX: number;
   anchorRatioY: number;
   cursor: string;
+  hideSkew?: boolean;
 }
 
 /**
@@ -1098,8 +1102,6 @@ export interface CoreEventMap {
     primitive: ShapePrimitiveKind;
     sides: number;
     boolOp: ShapeBoolOp;
-    antiAliased: boolean;
-    pixelSnap: boolean;
     fill: ShapeFillStyle;
     stroke: ShapeStrokeStyle;
   };

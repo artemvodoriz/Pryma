@@ -23,6 +23,7 @@ import {
   setIcon,
   shiftLayerNonDestructive,
   syncUnifiedToLayer,
+  translateShapeItem,
   translateShapeLayerData,
   unpackRgba,
   type AirbrushShape,
@@ -247,6 +248,7 @@ export class ToolsModule implements PrymaModule {
     before: Uint32Array;
     beforeOverscan?: LayerOverscan;
     beforeShape?: ShapeLayerData;
+    selectedItemIds?: string[];
   }> = [];
   private moveFolderTracks: Array<{
     trackId: string;
@@ -3116,6 +3118,16 @@ export class ToolsModule implements PrymaModule {
     }
     if (layers.length === 0) return;
 
+    const activeShapeSel =
+      layers.length === 1 &&
+      layers[0].shape &&
+      this.hub.selectedShapeItems?.layerId === layers[0].id
+        ? layers[0].shape.items
+            .filter((it) => this.hub.selectedShapeItems!.itemIds.includes(it.id))
+            .map((it) => it.id)
+        : [];
+    const selectedShapeIds = activeShapeSel.length > 0 ? activeShapeSel : undefined;
+
     this.isMoving = true;
     this.moveMode = "node";
     this.moveLayers = layers.map((layer) => ({
@@ -3125,6 +3137,7 @@ export class ToolsModule implements PrymaModule {
         ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
         : undefined,
       beforeShape: layer.shape ? cloneShapeLayerData(layer.shape) : undefined,
+      selectedItemIds: selectedShapeIds,
     }));
     const bounds = this.computeLayersBounds(
       layers,
@@ -3252,7 +3265,14 @@ export class ToolsModule implements PrymaModule {
     for (const item of this.moveLayers) {
       if (item.beforeShape) {
         const nextShape = cloneShapeLayerData(item.beforeShape)!;
-        translateShapeLayerData(nextShape, dx, dy);
+        if (item.selectedItemIds && item.selectedItemIds.length > 0) {
+          const selSet = new Set(item.selectedItemIds);
+          for (const shp of nextShape.items) {
+            if (selSet.has(shp.id)) translateShapeItem(shp, dx, dy);
+          }
+        } else {
+          translateShapeLayerData(nextShape, dx, dy);
+        }
         item.layer.shape = nextShape;
         item.layer.pixels = rasterizeShapeLayerData(nextShape, width, height);
         continue;

@@ -55,14 +55,13 @@ export function createDefaultShapeLayerData(
 ): ShapeLayerData {
   return {
     version: 1,
-    antiAliased: false,
     fill: {
       enabled: true,
       color: fillColor >>> 0,
       opacity: 100,
     },
     stroke: {
-      enabled: false,
+      enabled: true,
       color: strokeColor >>> 0,
       width: 1,
       opacity: 100,
@@ -91,6 +90,17 @@ export function cloneShapeItem(item: ShapeItem): ShapeItem {
       anchors: item.anchors.map(cloneShapeAnchor),
     };
   }
+  if (item.kind === "rect" && item.cornerRadii) {
+    return {
+      ...item,
+      cornerRadii: [
+        item.cornerRadii[0],
+        item.cornerRadii[1],
+        item.cornerRadii[2],
+        item.cornerRadii[3],
+      ],
+    };
+  }
   return { ...item };
 }
 
@@ -100,7 +110,6 @@ export function cloneShapeLayerData(
   if (!data) return undefined;
   return {
     version: 1,
-    antiAliased: Boolean(data.antiAliased),
     fill: { ...data.fill },
     stroke: { ...data.stroke },
     items: data.items.map(cloneShapeItem),
@@ -166,6 +175,14 @@ function normalizeShapeItem(raw: unknown): ShapeItem | null {
       h: Math.max(0, o.h),
     };
     if (rotationDeg !== 0) item.rotationDeg = rotationDeg;
+    if (Array.isArray(o.cornerRadii) && o.cornerRadii.length === 4) {
+      const radii = o.cornerRadii.map((r) =>
+        typeof r === "number" && Number.isFinite(r) ? Math.max(0, r) : 0
+      ) as [number, number, number, number];
+      if (radii.some((r) => r > 1e-4)) {
+        item.cornerRadii = radii;
+      }
+    }
     return item;
   }
 
@@ -283,7 +300,6 @@ export function normalizeShapeLayerData(raw: unknown): ShapeLayerData | undefine
       : 1;
   return {
     version: 1,
-    antiAliased: Boolean(o.antiAliased),
     fill: {
       enabled: fillRaw.enabled !== false,
       color: typeof fillRaw.color === "number" ? fillRaw.color >>> 0 : packRgba(0, 0, 0, 255),
@@ -377,6 +393,107 @@ export function getRectVertices(item: ShapeRectItem): ShapeVec2[] {
 }
 
 /**
+ * Returns true if the rectangle has any positive corner radius.
+ */
+export function hasRectCornerRadii(item: ShapeRectItem): boolean {
+  return Boolean(item.cornerRadii && item.cornerRadii.some((r) => r > 1e-4));
+}
+
+/**
+ * Returns clamped corner radii [topLeft, topRight, bottomRight, bottomLeft] so adjacent arcs never overlap.
+ */
+export function getClampedRectCornerRadii(
+  item: ShapeRectItem
+): [number, number, number, number] {
+  const raw = item.cornerRadii;
+  if (!raw) return [0, 0, 0, 0];
+  let tl = Math.max(0, raw[0]);
+  let tr = Math.max(0, raw[1]);
+  let br = Math.max(0, raw[2]);
+  let bl = Math.max(0, raw[3]);
+  const w = Math.max(0, item.w);
+  const h = Math.max(0, item.h);
+  let scale = 1;
+  if (tl + tr > w && tl + tr > 0) scale = Math.min(scale, w / (tl + tr));
+  if (bl + br > w && bl + br > 0) scale = Math.min(scale, w / (bl + br));
+  if (tl + bl > h && tl + bl > 0) scale = Math.min(scale, h / (tl + bl));
+  if (tr + br > h && tr + br > 0) scale = Math.min(scale, h / (tr + br));
+  if (scale < 1) {
+    tl *= scale;
+    tr *= scale;
+    br *= scale;
+    bl *= scale;
+  }
+  return [tl, tr, br, bl];
+}
+
+/**
+ * Builds cubic Bezier anchors for a rectangle (including optional per-corner radii and rotation).
+ */
+function getRectPathAnchors(item: ShapeRectItem): ShapeAnchor[] {
+  const [tl, tr, br, bl] = getClampedRectCornerRadii(item);
+  if (tl <= 1e-4 && tr <= 1e-4 && br <= 1e-4 && bl <= 1e-4) {
+    return getRectVertices(item).map((v) => ({
+      x: v.x,
+      y: v.y,
+      inHandle: null,
+      outHandle: null,
+    }));
+  }
+
+  const x0 = item.x;
+  const y0 = item.y;
+  const x1 = item.x + item.w;
+  const y1 = item.y + item.h;
+  const cx = x0 + item.w / 2;
+  const cy = y0 + item.h / 2;
+  const rot = item.rotationDeg ?? 0;
+  const rp = (x: number, y: number): ShapeVec2 => rotatePoint(x, y, cx, cy, rot);
+
+  const anchors: ShapeAnchor[] = [];
+  const pushCorner = (
+    pIn: ShapeVec2,
+    pOut: ShapeVec2,
+    r: number,
+    hIn: ShapeVec2,
+    hOut: ShapeVec2
+  ) => {
+    if (r <= 1e-4) {
+      anchors.push({ x: rp(pIn.x, pIn.y).x, y: rp(pIn.x, pIn.y).y, inHandle: null, outHandle: null });
+      return;
+    }
+    const a1 = rp(pIn.x, pIn.y);
+    const a2 = rp(pOut.x, pOut.y);
+    anchors.push({ x: a1.x, y: a1.y, inHandle: null, outHandle: rp(hIn.x, hIn.y) });
+    anchors.push({ x: a2.x, y: a2.y, inHandle: rp(hOut.x, hOut.y), outHandle: null });
+  };
+
+  // Top-left (west edge -> north edge)
+  pushCorner({ x: x0, y: y0 + tl }, { x: x0 + tl, y: y0 }, tl, { x: x0, y: y0 + tl * (1 - KAPPA) }, { x: x0 + tl * (1 - KAPPA), y: y0 });
+  // Top-right (north edge -> east edge)
+  pushCorner({ x: x1 - tr, y: y0 }, { x: x1, y: y0 + tr }, tr, { x: x1 - tr * (1 - KAPPA), y: y0 }, { x: x1, y: y0 + tr * (1 - KAPPA) });
+  // Bottom-right (east edge -> south edge)
+  pushCorner({ x: x1, y: y1 - br }, { x: x1 - br, y: y1 }, br, { x: x1, y: y1 - br * (1 - KAPPA) }, { x: x1 - br * (1 - KAPPA), y: y1 });
+  // Bottom-left (south edge -> west edge)
+  pushCorner({ x: x0 + bl, y: y1 }, { x: x0, y: y1 - bl }, bl, { x: x0 + bl * (1 - KAPPA), y: y1 }, { x: x0, y: y1 - bl * (1 - KAPPA) });
+
+  return anchors;
+}
+
+/**
+ * Returns true if the item is a straight 2-point open line (no Bezier handles).
+ */
+export function isLinePrimitiveItem(item: ShapeItem): item is ShapePathItem {
+  return (
+    item.kind === "path" &&
+    !item.closed &&
+    item.anchors.length === 2 &&
+    !hasBezierHandles(item.anchors[0]) &&
+    !hasBezierHandles(item.anchors[1])
+  );
+}
+
+/**
  * Converts any parametric primitive into an editable cubic Bezier ShapePathItem.
  */
 export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
@@ -385,7 +502,6 @@ export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
   }
 
   if (item.kind === "rect") {
-    const verts = getRectVertices(item);
     return {
       id: item.id,
       name: item.name,
@@ -393,12 +509,7 @@ export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
       visible: item.visible,
       boolOp: item.boolOp,
       closed: true,
-      anchors: verts.map((v) => ({
-        x: v.x,
-        y: v.y,
-        inHandle: null,
-        outHandle: null,
-      })),
+      anchors: getRectPathAnchors(item),
     };
   }
 
@@ -543,6 +654,9 @@ export interface FlattenedShape {
  */
 export function flattenShapeItem(item: ShapeItem, tolerance = 0.2): FlattenedShape {
   if (item.kind === "rect") {
+    if (hasRectCornerRadii(item)) {
+      return flattenShapeItem(primitiveToPathItem(item), tolerance);
+    }
     return { points: getRectVertices(item), closed: true };
   }
 

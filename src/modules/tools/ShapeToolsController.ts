@@ -6,7 +6,6 @@ import {
   cloneShapeLayerData,
   closeShapePath,
   createDefaultShapeLayerData,
-  createSegmentedToggle,
   createToggleSwitch,
   deleteShapePathSegment,
   hasBezierHandles,
@@ -21,11 +20,11 @@ import {
   reverseShapePath,
   setIcon,
   shapeLayerDataEqual,
+  showConfirmDialog,
   splitCubicBezier,
   type IconId,
   type LayerNode,
   type PrymaHub,
-  type SegmentedToggleHandle,
   type ShapeAnchor,
   type ShapeBoolOp,
   type ShapeFillStyle,
@@ -59,7 +58,7 @@ const BOOL_OP_DEFS: Array<{
   icon: IconId;
   title: string;
 }> = [
-  { mode: "new", icon: "plusSquare", title: "New Shape Layer" },
+  { mode: "new", icon: "plusSquare", title: "Mode: New Layer" },
   { mode: "union", icon: "boolUnion", title: "Union (add to active shape layer)" },
   { mode: "subtract", icon: "boolSubtract", title: "Subtract (cut from active shape layer)" },
   { mode: "intersect", icon: "boolIntersect", title: "Intersect with active shape layer" },
@@ -138,8 +137,6 @@ export class ShapeToolsController {
   private primitive: ShapePrimitiveKind = "rect";
   private sides = 5;
   private targetMode: ShapeTargetMode = "new";
-  private antiAliased = false;
-  private pixelSnap = true;
   private fill: ShapeFillStyle = {
     enabled: true,
     color: hexToPacked("#5acfed", 255),
@@ -183,19 +180,18 @@ export class ShapeToolsController {
   private readonly sidesInput: HTMLInputElement;
   private readonly boolGroup: HTMLElement;
   private readonly boolButtons = new Map<ShapeTargetMode, HTMLButtonElement>();
-  private readonly aaToggle: SegmentedToggleHandle<"px" | "aa">;
-  private readonly snapSwitch: ToggleSwitchHandle;
 
-  private readonly fillEnableBtn: HTMLButtonElement;
+  private readonly fillSwitch: ToggleSwitchHandle;
   private readonly fillColorBtn: HTMLButtonElement;
   private readonly fillOpacityInput: HTMLInputElement;
 
-  private readonly strokeEnableBtn: HTMLButtonElement;
+  private readonly strokeSwitch: ToggleSwitchHandle;
   private readonly strokeColorBtn: HTMLButtonElement;
   private readonly strokeWidthInput: HTMLInputElement;
   private readonly strokeOpacityInput: HTMLInputElement;
 
   private isSyncingUi = false;
+  private convertPromptOpen = false;
   private lastTabId: string | null = null;
   private anchorMenuEl: HTMLDivElement | null = null;
   private anchorMenuCleanup: (() => void) | null = null;
@@ -273,16 +269,16 @@ export class ShapeToolsController {
     // 4. Fill style controls
     const fillGroup = document.createElement("div");
     fillGroup.className = "pryma-option-group";
-    this.fillEnableBtn = document.createElement("button");
-    this.fillEnableBtn.type = "button";
-    this.fillEnableBtn.className = "pryma-btn-compact";
-    this.fillEnableBtn.textContent = "Fill";
-    this.fillEnableBtn.title = "Toggle shape fill";
-    this.fillEnableBtn.addEventListener("click", () => {
-      this.fill.enabled = !this.fill.enabled;
-      this.applyStyleToActiveShape("Toggle Shape Fill");
-      this.syncUi();
-      this.emitSettings();
+    this.fillSwitch = createToggleSwitch({
+      label: "Fill",
+      checked: this.fill.enabled,
+      title: "Toggle shape fill",
+      onChange: (checked) => {
+        this.fill.enabled = checked;
+        this.applyStyleToActiveShape("Toggle Shape Fill");
+        this.syncUi();
+        this.emitSettings();
+      },
     });
     this.fillColorBtn = document.createElement("button");
     this.fillColorBtn.type = "button";
@@ -344,21 +340,21 @@ export class ShapeToolsController {
       this.emitSettings();
     });
     attachLabelScrub(fillOpLbl, this.fillOpacityInput, { dispatchChangeLive: true });
-    fillGroup.append(this.fillEnableBtn, this.fillColorBtn, fillOpLbl, this.fillOpacityInput);
+    fillGroup.append(this.fillSwitch.row, this.fillColorBtn, fillOpLbl, this.fillOpacityInput);
 
     // 5. Stroke style controls
     const strokeGroup = document.createElement("div");
     strokeGroup.className = "pryma-option-group";
-    this.strokeEnableBtn = document.createElement("button");
-    this.strokeEnableBtn.type = "button";
-    this.strokeEnableBtn.className = "pryma-btn-compact";
-    this.strokeEnableBtn.textContent = "Stroke";
-    this.strokeEnableBtn.title = "Toggle shape stroke";
-    this.strokeEnableBtn.addEventListener("click", () => {
-      this.stroke.enabled = !this.stroke.enabled;
-      this.applyStyleToActiveShape("Toggle Shape Stroke");
-      this.syncUi();
-      this.emitSettings();
+    this.strokeSwitch = createToggleSwitch({
+      label: "Stroke",
+      checked: this.stroke.enabled,
+      title: "Toggle shape stroke",
+      onChange: (checked) => {
+        this.stroke.enabled = checked;
+        this.applyStyleToActiveShape("Toggle Shape Stroke");
+        this.syncUi();
+        this.emitSettings();
+      },
     });
     this.strokeColorBtn = document.createElement("button");
     this.strokeColorBtn.type = "button";
@@ -439,7 +435,7 @@ export class ShapeToolsController {
     });
     attachLabelScrub(strokeOpLbl, this.strokeOpacityInput, { dispatchChangeLive: true });
     strokeGroup.append(
-      this.strokeEnableBtn,
+      this.strokeSwitch.row,
       this.strokeColorBtn,
       strokeWLbl,
       this.strokeWidthInput,
@@ -447,44 +443,12 @@ export class ShapeToolsController {
       this.strokeOpacityInput
     );
 
-    // 6. Aliased / Anti-Aliased segmented toggle
-    this.aaToggle = createSegmentedToggle<"px" | "aa">({
-      options: [
-        { value: "px", label: "PX", title: "Aliased (hard pixel edge)" },
-        { value: "aa", label: "AA", title: "Anti-Aliased (smooth edge)" },
-      ],
-      value: this.antiAliased ? "aa" : "px",
-      title: "Toggle Aliased / Anti-Aliased rasterization",
-      onChange: (val) => {
-        this.antiAliased = val === "aa";
-        this.applyStyleToActiveShape(
-          this.antiAliased
-            ? "Enable Shape Anti-Aliasing"
-            : "Disable Shape Anti-Aliasing"
-        );
-        this.emitSettings();
-      },
-    });
-
-    // 7. Pixel snap toggle
-    this.snapSwitch = createToggleSwitch({
-      label: "Snap",
-      checked: this.pixelSnap,
-      title: "Snap shape coordinates to whole pixels",
-      onChange: (checked) => {
-        this.pixelSnap = checked;
-        this.emitSettings();
-      },
-    });
-
     this.root.append(
       this.primitiveGroup,
       this.sidesGroup,
       this.boolGroup,
       fillGroup,
-      strokeGroup,
-      this.aaToggle.element,
-      this.snapSwitch.row
+      strokeGroup
     );
 
     this.bindEvents();
@@ -1155,12 +1119,8 @@ export class ShapeToolsController {
       const next = cloneShapeLayerData(layer.shape)!;
 
       if (!drag.altMode && drag.group && drag.group.length > 1) {
-        const mx = this.pixelSnap
-          ? Math.round(drag.origAnchor.x + dx) - drag.origAnchor.x
-          : dx;
-        const my = this.pixelSnap
-          ? Math.round(drag.origAnchor.y + dy) - drag.origAnchor.y
-          : dy;
+        const mx = Math.round(drag.origAnchor.x + dx) - drag.origAnchor.x;
+        const my = Math.round(drag.origAnchor.y + dy) - drag.origAnchor.y;
         for (const entry of drag.group) {
           const itemIdx = next.items.findIndex((it) => it.id === entry.itemId);
           if (itemIdx === -1) continue;
@@ -1205,13 +1165,9 @@ export class ShapeToolsController {
         anchor.outHandle = { x: anchor.x + hx, y: anchor.y + hy };
         anchor.inHandle = { x: anchor.x - hx, y: anchor.y - hy };
       } else {
-        // Unified pixel-center convention: snapped anchor nodes always land at (x + 0.5, y + 0.5).
-        const targetX = this.pixelSnap
-          ? Math.round(drag.origAnchor.x + dx - 0.5) + 0.5
-          : drag.origAnchor.x + dx;
-        const targetY = this.pixelSnap
-          ? Math.round(drag.origAnchor.y + dy - 0.5) + 0.5
-          : drag.origAnchor.y + dy;
+        // Unified pixel-center convention: anchor nodes always land at (x + 0.5, y + 0.5).
+        const targetX = Math.round(drag.origAnchor.x + dx - 0.5) + 0.5;
+        const targetY = Math.round(drag.origAnchor.y + dy - 0.5) + 0.5;
         const mx = targetX - drag.origAnchor.x;
         const my = targetY - drag.origAnchor.y;
         anchor.x = targetX;
@@ -1338,12 +1294,8 @@ export class ShapeToolsController {
       if (!a || !b) return true;
 
       // Translate both endpoints and their Bezier handles together to keep the segment shape intact.
-      const mx = this.pixelSnap
-        ? Math.round(drag.origA.x + dx) - drag.origA.x
-        : dx;
-      const my = this.pixelSnap
-        ? Math.round(drag.origA.y + dy) - drag.origA.y
-        : dy;
+      const mx = Math.round(drag.origA.x + dx) - drag.origA.x;
+      const my = Math.round(drag.origA.y + dy) - drag.origA.y;
 
       const translateAnchor = (target: ShapeAnchor, orig: ShapeAnchor): void => {
         target.x = orig.x + mx;
@@ -2232,7 +2184,6 @@ export class ShapeToolsController {
   // ── Shared geometry & document command helpers ─────────────────────────────
 
   private snapCoord(x: number, y: number): ShapeVec2 {
-    if (!this.pixelSnap) return { x, y };
     return { x: Math.floor(x) + 0.5, y: Math.floor(y) + 0.5 };
   }
 
@@ -2249,7 +2200,7 @@ export class ShapeToolsController {
 
     if (this.primitive === "line") {
       let endPt = shiftKey ? this.snapHandleAngle45(start, end) : { x: end.x, y: end.y };
-      if (this.pixelSnap && shiftKey) {
+      if (shiftKey) {
         endPt = {
           x: Math.round(endPt.x - 0.5) + 0.5,
           y: Math.round(endPt.y - 0.5) + 0.5,
@@ -2436,22 +2387,80 @@ export class ShapeToolsController {
     };
   }
 
+  private countConvertedPrimitives(
+    before: ShapeLayerData,
+    after: ShapeLayerData
+  ): number {
+    let count = 0;
+    const beforeById = new Map(before.items.map((it) => [it.id, it]));
+    for (const item of after.items) {
+      const prev = beforeById.get(item.id);
+      if (prev && prev.kind !== "path" && item.kind === "path") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private commitShapeLayerEdit(
     layerId: string,
     before: ShapeLayerData,
     after: ShapeLayerData,
     label: string
   ): void {
-    this.hub.history.execute({
-      id: crypto.randomUUID(),
-      label,
-      execute: () => {
-        this.hub.doc.setLayerShape(layerId, after, false);
-      },
-      undo: () => {
-        this.hub.doc.setLayerShape(layerId, before, false);
-      },
-    });
+    const convertedCount = this.countConvertedPrimitives(before, after);
+    const executeCommit = () => {
+      this.hub.history.execute({
+        id: crypto.randomUUID(),
+        label,
+        execute: () => {
+          this.hub.doc.setLayerShape(layerId, after, false);
+        },
+        undo: () => {
+          this.hub.doc.setLayerShape(layerId, before, false);
+        },
+      });
+    };
+
+    if (convertedCount === 0) {
+      executeCommit();
+      return;
+    }
+
+    if (this.convertPromptOpen) return;
+    this.convertPromptOpen = true;
+    void (async () => {
+      try {
+        const choice = await showConfirmDialog<"convert" | "cancel">({
+          title:
+            convertedCount === 1
+              ? "Convert Primitive to Shape?"
+              : "Convert Primitives to Shapes?",
+          message:
+            convertedCount === 1
+              ? "Editing this primitive will permanently convert it into a shape and remove its primitive properties."
+              : `Editing these items will permanently convert ${convertedCount} primitives into shapes and remove their primitive properties.`,
+          buttons: [
+            { id: "cancel", label: "Cancel", variant: "default" },
+            { id: "convert", label: "Convert", variant: "primary" },
+          ],
+          cancelId: "cancel",
+          focusId: "convert",
+        });
+
+        if (choice === "convert") {
+          executeCommit();
+        } else {
+          // Restore the untouched primitive state if the user cancels.
+          this.hub.doc.setLayerShape(layerId, before, false);
+        }
+        this.pruneStaleSelection();
+        this.syncUi();
+        this.emitPreview();
+      } finally {
+        this.convertPromptOpen = false;
+      }
+    })();
   }
 
   private commitShapeItem(item: ShapeItem): void {
@@ -2473,6 +2482,9 @@ export class ShapeToolsController {
       const layerId = activeNode.id;
       const before = cloneShapeLayerData(activeNode.shape)!;
       const after = cloneShapeLayerData(activeNode.shape)!;
+      if (item.kind === "path" && !item.closed && !after.stroke.enabled) {
+        after.stroke.enabled = true;
+      }
       for (const it of itemsToAdd) {
         after.items.push(cloneShapeItem(it));
       }
@@ -2486,7 +2498,6 @@ export class ShapeToolsController {
     }
 
     const shapeData = createDefaultShapeLayerData(this.fill.color, this.stroke.color);
-    shapeData.antiAliased = this.antiAliased;
     shapeData.fill = { ...this.fill };
     shapeData.stroke = { ...this.stroke };
     // Ensure open paths always show a visible stroke even if user had stroke turned off.
@@ -2546,7 +2557,6 @@ export class ShapeToolsController {
     const layer = this.getActiveEditableShapeLayer();
     if (!layer) return;
     const next = cloneShapeLayerData(layer.shape)!;
-    next.antiAliased = this.antiAliased;
     next.fill = { ...this.fill };
     next.stroke = { ...this.stroke };
     this.isSyncingUi = true;
@@ -2559,11 +2569,9 @@ export class ShapeToolsController {
     if (!layer) return;
     const before = cloneShapeLayerData(layer.shape)!;
     const after = cloneShapeLayerData(layer.shape)!;
-    after.antiAliased = this.antiAliased;
     after.fill = { ...this.fill };
     after.stroke = { ...this.stroke };
     if (
-      before.antiAliased === after.antiAliased &&
       before.fill.enabled === after.fill.enabled &&
       before.fill.color === after.fill.color &&
       before.fill.opacity === after.fill.opacity &&
@@ -2631,10 +2639,10 @@ export class ShapeToolsController {
     if (!this.hub.doc.hasActiveDocument()) return;
     const node = this.hub.doc.getActiveNode();
     if (!node || !isShapeLayer(node)) return;
-    this.antiAliased = node.shape.antiAliased;
     this.fill = { ...node.shape.fill };
     this.stroke = { ...node.shape.stroke };
     this.syncUi();
+    this.emitSettings();
   }
 
   private syncUi(): void {
@@ -2649,17 +2657,14 @@ export class ShapeToolsController {
       btn.classList.toggle("is-active", mode === this.targetMode);
     }
 
-    this.fillEnableBtn.classList.toggle("is-active", this.fill.enabled);
+    this.fillSwitch.setChecked(this.fill.enabled);
     this.fillColorBtn.style.backgroundColor = packedToHex(this.fill.color);
     this.fillOpacityInput.value = String(this.fill.opacity);
 
-    this.strokeEnableBtn.classList.toggle("is-active", this.stroke.enabled);
+    this.strokeSwitch.setChecked(this.stroke.enabled);
     this.strokeColorBtn.style.backgroundColor = packedToHex(this.stroke.color);
     this.strokeWidthInput.value = String(this.stroke.width);
     this.strokeOpacityInput.value = String(this.stroke.opacity);
-
-    this.aaToggle.setValue(this.antiAliased ? "aa" : "px");
-    this.snapSwitch.setChecked(this.pixelSnap);
   }
 
   private emitSettings(): void {
@@ -2667,8 +2672,6 @@ export class ShapeToolsController {
       primitive: this.primitive,
       sides: this.sides,
       boolOp: this.targetMode === "new" ? "union" : this.targetMode,
-      antiAliased: this.antiAliased,
-      pixelSnap: this.pixelSnap,
       fill: { ...this.fill },
       stroke: { ...this.stroke },
     });

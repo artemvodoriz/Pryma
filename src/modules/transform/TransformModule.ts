@@ -6,14 +6,11 @@ import {
   cloneShapeItem,
   cloneShapeLayerData,
   CURSOR_CROSSHAIR,
-  CURSOR_EW_RESIZE,
   CURSOR_MOVE,
-  CURSOR_NESW_RESIZE,
-  CURSOR_NS_RESIZE,
-  CURSOR_NWSE_RESIZE,
   CURSOR_ROTATE,
   ensureUnifiedBounds,
   extractWindowFromUnified,
+  getRotatedResizeCursor,
   getShapeItemBounds,
   getSymmetrySectorIndex,
   getSymmetryTransforms,
@@ -81,6 +78,8 @@ interface TransformLayerTarget {
   beforeOverscan: LayerOverscan | undefined;
   /** Present when transforming a non-destructive vector shape layer directly */
   beforeShape?: ShapeLayerData;
+  /** When set, only these shape item IDs inside the shape layer are transformed */
+  selectedItemIds?: string[];
   baseUnified: UnifiedLayerBuffer;
   /** Branch 0 is always the primary sector; additional branches hold each mirrored sector's own pixels */
   branches: TransformBranch[];
@@ -107,6 +106,10 @@ interface ActiveTransform {
   flipY: boolean;
   anchorRatioX: number;
   anchorRatioY: number;
+  /** True when transforming a single primitive in its own local rotated axes (skew disabled). */
+  skewDisabled: boolean;
+  /** Set when transforming a single primitive so move/rotate/scale/flip stay lossless. */
+  singlePrimitiveItemId: string | null;
 }
 
 interface TransformSnapshot {
@@ -133,6 +136,7 @@ export class TransformModule implements PrymaModule {
   private hub!: PrymaHub;
   private active: ActiveTransform | null = null;
   private shapePromptOpen = false;
+  private commitPromptOpen = false;
   private drag: DragMode | null = null;
   private localHistory: TransformSnapshot[] = [];
   private localHistoryIndex = -1;
@@ -163,6 +167,8 @@ export class TransformModule implements PrymaModule {
   private widthInput!: HTMLInputElement;
   private heightInput!: HTMLInputElement;
   private angleInput!: HTMLInputElement;
+  private sxGroupEl!: HTMLElement;
+  private syGroupEl!: HTMLElement;
   private skewXInput!: HTMLInputElement;
   private skewYInput!: HTMLInputElement;
   private flipXBtn!: HTMLButtonElement;
@@ -287,6 +293,7 @@ export class TransformModule implements PrymaModule {
 
     const sxGroup = document.createElement("label");
     sxGroup.className = "pryma-option-group";
+    this.sxGroupEl = sxGroup;
     const sxLbl = document.createElement("span");
     sxLbl.textContent = "SX:";
     this.skewXInput = document.createElement("input");
@@ -308,6 +315,7 @@ export class TransformModule implements PrymaModule {
 
     const syGroup = document.createElement("label");
     syGroup.className = "pryma-option-group";
+    this.syGroupEl = syGroup;
     const syLbl = document.createElement("span");
     syLbl.textContent = "SY:";
     this.skewYInput = document.createElement("input");
@@ -750,7 +758,61 @@ export class TransformModule implements PrymaModule {
     let maxX = -Infinity;
     let maxY = -Infinity;
 
-    if (state.hasSelection && state.selectionBounds) {
+    const activeShapeSelection =
+      !state.hasSelection &&
+      layers.length === 1 &&
+      layers[0].shape &&
+      this.hub.selectedShapeItems?.layerId === layers[0].id
+        ? layers[0].shape.items
+            .filter(
+              (it) =>
+                it.visible &&
+                this.hub.selectedShapeItems!.itemIds.includes(it.id)
+            )
+            .map((it) => it.id)
+        : [];
+    const selectedShapeItemSet =
+      activeShapeSelection.length > 0 ? new Set(activeShapeSelection) : null;
+
+    // Single-primitive transform: align frame to the primitive's own local axes and disable skew
+    // so move, rotate, scale, and flip stay 100% non-destructive.
+    let singlePrimitive: Exclude<ShapeItem, { kind: "path" }> | null = null;
+    if (!state.hasSelection && layers.length === 1 && layers[0].shape) {
+      const visibleItems = layers[0].shape.items.filter(
+        (it) => it.visible && (!selectedShapeItemSet || selectedShapeItemSet.has(it.id))
+      );
+      if (visibleItems.length === 1 && visibleItems[0].kind !== "path") {
+        singlePrimitive = visibleItems[0];
+      }
+    }
+
+    let initialAngleDeg = 0;
+    let primW = 0;
+    let primH = 0;
+
+    if (singlePrimitive) {
+      initialAngleDeg = singlePrimitive.rotationDeg ?? 0;
+      const origCx =
+        singlePrimitive.kind === "rect"
+          ? singlePrimitive.x + singlePrimitive.w / 2
+          : singlePrimitive.cx;
+      const origCy =
+        singlePrimitive.kind === "rect"
+          ? singlePrimitive.y + singlePrimitive.h / 2
+          : singlePrimitive.cy;
+      primW = Math.max(
+        1,
+        singlePrimitive.kind === "rect" ? singlePrimitive.w : singlePrimitive.rx * 2
+      );
+      primH = Math.max(
+        1,
+        singlePrimitive.kind === "rect" ? singlePrimitive.h : singlePrimitive.ry * 2
+      );
+      minX = origCx - primW / 2;
+      minY = origCy - primH / 2;
+      maxX = origCx + primW / 2;
+      maxY = origCy + primH / 2;
+    } else if (state.hasSelection && state.selectionBounds) {
       for (const layer of layers) {
         for (let y = 0; y < docH; y++) {
           for (let x = 0; x < docW; x++) {
@@ -793,6 +855,7 @@ export class TransformModule implements PrymaModule {
         if (layer.shape && layer.shape.items.length > 0) {
           for (const item of layer.shape.items) {
             if (!item.visible) continue;
+            if (selectedShapeItemSet && !selectedShapeItemSet.has(item.id)) continue;
             const b = getShapeItemBounds(item);
             if (!b) continue;
             if (b.minX < minX) minX = Math.floor(b.minX);
@@ -821,8 +884,8 @@ export class TransformModule implements PrymaModule {
 
     if (maxX < minX || maxY < minY) return;
 
-    const srcW = maxX - minX + 1;
-    const srcH = maxY - minY + 1;
+    const srcW = singlePrimitive ? primW : maxX - minX + 1;
+    const srcH = singlePrimitive ? primH : maxY - minY + 1;
     const targets: TransformLayerTarget[] = [];
 
     for (const layer of layers) {
@@ -891,6 +954,10 @@ export class TransformModule implements PrymaModule {
           !state.hasSelection && layer.shape
             ? cloneShapeLayerData(layer.shape)
             : undefined,
+        selectedItemIds:
+          selectedShapeItemSet && layer.id === layers[0].id
+            ? activeShapeSelection
+            : undefined,
         baseUnified,
         branches,
       });
@@ -914,15 +981,19 @@ export class TransformModule implements PrymaModule {
       y: minY,
       width: srcW,
       height: srcH,
-      angleDeg: 0,
+      angleDeg: initialAngleDeg,
       skewXDeg: 0,
       skewYDeg: 0,
       flipX: false,
       flipY: false,
       anchorRatioX: 0.5,
       anchorRatioY: 0.5,
+      skewDisabled: Boolean(singlePrimitive),
+      singlePrimitiveItemId: singlePrimitive ? singlePrimitive.id : null,
     };
 
+    this.sxGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
+    this.syGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
     this.localHistory = [];
     this.localHistoryIndex = -1;
     this.lastInsideClickAt = 0;
@@ -932,9 +1003,38 @@ export class TransformModule implements PrymaModule {
     this.pushLocalSnapshot();
   }
 
-  private commitTransform(): void {
-    if (!this.active) return;
+  private async commitTransform(): Promise<void> {
+    if (!this.active || this.commitPromptOpen) return;
     const tr = this.active;
+
+    const convertedCount = this.countConvertedPrimitives(tr);
+    if (convertedCount > 0) {
+      this.commitPromptOpen = true;
+      try {
+        const choice = await showConfirmDialog<"convert" | "cancel">({
+          title:
+            convertedCount === 1
+              ? "Convert Primitive to Shape?"
+              : "Convert Primitives to Shapes?",
+          message:
+            convertedCount === 1
+              ? "Non-uniform scaling or skewing will permanently convert 1 nested primitive into a shape and remove its primitive properties."
+              : `Non-uniform scaling or skewing will permanently convert ${convertedCount} nested primitives into shapes and remove their primitive properties.`,
+          buttons: [
+            { id: "cancel", label: "Cancel", variant: "default" },
+            { id: "convert", label: "Convert & Apply", variant: "primary" },
+          ],
+          cancelId: "cancel",
+          focusId: "convert",
+        });
+        if (choice !== "convert" || this.active !== tr) {
+          return;
+        }
+      } finally {
+        this.commitPromptOpen = false;
+      }
+    }
+
     const canvasRect = { x: 0, y: 0, w: tr.docW, h: tr.docH };
     const snaps: Array<{
       layerId: string;
@@ -1477,58 +1577,7 @@ export class TransformModule implements PrymaModule {
 
       // Lossless vector transform for non-destructive shape layers.
       if (target.beforeShape) {
-        const safeSrcW = Math.max(1e-6, tr.srcW);
-        const safeSrcH = Math.max(1e-6, tr.srcH);
-        const mapPoint = (p: ShapeVec2): ShapeVec2 => {
-          const u = (p.x - tr.origMinX) / safeSrcW;
-          const v = (p.y - tr.origMinY) / safeSrcH;
-          const lx = (tr.flipX ? 1 - u : u) * tr.width;
-          const ly = (tr.flipY ? 1 - v : v) * tr.height;
-          return this.localToWorld(tr, lx, ly);
-        };
-        const isPureScaleTranslate =
-          Math.abs(tr.angleDeg % 360) < 1e-4 &&
-          Math.abs(tr.skewXDeg) < 1e-4 &&
-          Math.abs(tr.skewYDeg) < 1e-4;
-
-        const nextShape = cloneShapeLayerData(target.beforeShape)!;
-        nextShape.items = nextShape.items.map((item): ShapeItem => {
-          const canKeepPrimitive =
-            isPureScaleTranslate &&
-            item.kind !== "path" &&
-            !(item.rotationDeg && Math.abs(item.rotationDeg) > 1e-4) &&
-            (item.kind === "rect" ||
-              item.kind === "ellipse" ||
-              (!tr.flipX && !tr.flipY));
-          if (canKeepPrimitive) {
-            if (item.kind === "rect") {
-              const p0 = mapPoint({ x: item.x, y: item.y });
-              const p1 = mapPoint({ x: item.x + item.w, y: item.y + item.h });
-              return {
-                ...cloneShapeItem(item),
-                kind: "rect",
-                x: Math.min(p0.x, p1.x),
-                y: Math.min(p0.y, p1.y),
-                w: Math.abs(p1.x - p0.x),
-                h: Math.abs(p1.y - p0.y),
-              };
-            }
-            const pc = mapPoint({ x: item.cx, y: item.cy });
-            const pxEdge = mapPoint({ x: item.cx + item.rx, y: item.cy });
-            const pyEdge = mapPoint({ x: item.cx, y: item.cy + item.ry });
-            const nextRx = Math.abs(pxEdge.x - pc.x);
-            const nextRy = Math.abs(pyEdge.y - pc.y);
-            if (item.kind === "ellipse") {
-              return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
-            }
-            if (item.kind === "triangle") {
-              return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
-            }
-            return { ...item, cx: pc.x, cy: pc.y, rx: nextRx, ry: nextRy };
-          }
-          return transformShapeItem(item, mapPoint);
-        });
-
+        const { nextShape } = this.buildTransformedShapeData(tr, target);
         node.shape = nextShape;
         node.pixels = rasterizeShapeLayerData(nextShape, tr.docW, tr.docH);
         node.overscan = undefined;
@@ -1731,36 +1780,44 @@ export class TransformModule implements PrymaModule {
     // Skew handles: bottom-center (horizontal shear) & right-center (vertical shear)
     const badgeTol = 14 / zoom;
     const badgeDist = 28 / zoom;
-    const bottomCenter = this.localToWorld(tr, tr.width / 2, tr.height);
-    const bottomOuter = this.localToWorld(tr, tr.width / 2, tr.height + 1);
-    const bLen = Math.hypot(bottomOuter.x - bottomCenter.x, bottomOuter.y - bottomCenter.y) || 1;
-    const skewBottomX = bottomCenter.x + ((bottomOuter.x - bottomCenter.x) / bLen) * badgeDist;
-    const skewBottomY = bottomCenter.y + ((bottomOuter.y - bottomCenter.y) / bLen) * badgeDist;
-    if (Math.hypot(rawX - skewBottomX, rawY - skewBottomY) <= badgeTol) {
-      return {
-        handle: null,
-        skewAxis: "x",
-        isRotateHandle: false,
-        isAnchor: false,
-        inside: false,
-        cursor: CURSOR_EW_RESIZE,
-      };
-    }
+    if (!tr.skewDisabled) {
+      const bottomCenter = this.localToWorld(tr, tr.width / 2, tr.height);
+      const bottomOuter = this.localToWorld(tr, tr.width / 2, tr.height + 1);
+      const bLen = Math.hypot(bottomOuter.x - bottomCenter.x, bottomOuter.y - bottomCenter.y) || 1;
+      const skewBottomX = bottomCenter.x + ((bottomOuter.x - bottomCenter.x) / bLen) * badgeDist;
+      const skewBottomY = bottomCenter.y + ((bottomOuter.y - bottomCenter.y) / bLen) * badgeDist;
+      if (Math.hypot(rawX - skewBottomX, rawY - skewBottomY) <= badgeTol) {
+        const bStart = this.localToWorld(tr, 0, tr.height);
+        const bEnd = this.localToWorld(tr, tr.width, tr.height);
+        const bDeg = (Math.atan2(bEnd.y - bStart.y, bEnd.x - bStart.x) * 180) / Math.PI;
+        return {
+          handle: null,
+          skewAxis: "x",
+          isRotateHandle: false,
+          isAnchor: false,
+          inside: false,
+          cursor: getRotatedResizeCursor(bDeg),
+        };
+      }
 
-    const rightCenter = this.localToWorld(tr, tr.width, tr.height / 2);
-    const rightOuter = this.localToWorld(tr, tr.width + 1, tr.height / 2);
-    const rLen = Math.hypot(rightOuter.x - rightCenter.x, rightOuter.y - rightCenter.y) || 1;
-    const skewRightX = rightCenter.x + ((rightOuter.x - rightCenter.x) / rLen) * badgeDist;
-    const skewRightY = rightCenter.y + ((rightOuter.y - rightCenter.y) / rLen) * badgeDist;
-    if (Math.hypot(rawX - skewRightX, rawY - skewRightY) <= badgeTol) {
-      return {
-        handle: null,
-        skewAxis: "y",
-        isRotateHandle: false,
-        isAnchor: false,
-        inside: false,
-        cursor: CURSOR_NS_RESIZE,
-      };
+      const rightCenter = this.localToWorld(tr, tr.width, tr.height / 2);
+      const rightOuter = this.localToWorld(tr, tr.width + 1, tr.height / 2);
+      const rLen = Math.hypot(rightOuter.x - rightCenter.x, rightOuter.y - rightCenter.y) || 1;
+      const skewRightX = rightCenter.x + ((rightOuter.x - rightCenter.x) / rLen) * badgeDist;
+      const skewRightY = rightCenter.y + ((rightOuter.y - rightCenter.y) / rLen) * badgeDist;
+      if (Math.hypot(rawX - skewRightX, rawY - skewRightY) <= badgeTol) {
+        const rStart = this.localToWorld(tr, tr.width, 0);
+        const rEnd = this.localToWorld(tr, tr.width, tr.height);
+        const rDeg = (Math.atan2(rEnd.y - rStart.y, rEnd.x - rStart.x) * 180) / Math.PI;
+        return {
+          handle: null,
+          skewAxis: "y",
+          isRotateHandle: false,
+          isAnchor: false,
+          inside: false,
+          cursor: getRotatedResizeCursor(rDeg),
+        };
+      }
     }
 
     const topCenter = this.localToWorld(tr, tr.width / 2, 0);
@@ -1779,16 +1836,41 @@ export class TransformModule implements PrymaModule {
       };
     }
 
-    const handles: Array<{ id: HandleId; x: number; y: number; cursor: string }> = [
-      { id: "nw", x: 0, y: 0, cursor: CURSOR_NWSE_RESIZE },
-      { id: "n", x: tr.width / 2, y: 0, cursor: CURSOR_NS_RESIZE },
-      { id: "ne", x: tr.width, y: 0, cursor: CURSOR_NESW_RESIZE },
-      { id: "e", x: tr.width, y: tr.height / 2, cursor: CURSOR_EW_RESIZE },
-      { id: "se", x: tr.width, y: tr.height, cursor: CURSOR_NWSE_RESIZE },
-      { id: "s", x: tr.width / 2, y: tr.height, cursor: CURSOR_NS_RESIZE },
-      { id: "sw", x: 0, y: tr.height, cursor: CURSOR_NESW_RESIZE },
-      { id: "w", x: 0, y: tr.height / 2, cursor: CURSOR_EW_RESIZE },
+    const handles: Array<{ id: HandleId; x: number; y: number }> = [
+      { id: "nw", x: 0, y: 0 },
+      { id: "n", x: tr.width / 2, y: 0 },
+      { id: "ne", x: tr.width, y: 0 },
+      { id: "e", x: tr.width, y: tr.height / 2 },
+      { id: "se", x: tr.width, y: tr.height },
+      { id: "s", x: tr.width / 2, y: tr.height },
+      { id: "sw", x: 0, y: tr.height },
+      { id: "w", x: 0, y: tr.height / 2 },
     ];
+
+    const centerW = this.localToWorld(tr, tr.width / 2, tr.height / 2);
+    const getHandleCursor = (h: { id: HandleId; x: number; y: number }, hw: { x: number; y: number }): string => {
+      if (h.id === "n" || h.id === "s") {
+        // Compute vector strictly perpendicular to the top/bottom edge in screen space.
+        const eStart = this.localToWorld(tr, 0, h.y);
+        const eEnd = this.localToWorld(tr, tr.width, h.y);
+        const tx = eEnd.x - eStart.x;
+        const ty = eEnd.y - eStart.y;
+        const normalDeg = (Math.atan2(tx, -ty) * 180) / Math.PI;
+        return getRotatedResizeCursor(normalDeg);
+      }
+      if (h.id === "e" || h.id === "w") {
+        // Compute vector strictly perpendicular to the left/right edge in screen space.
+        const eStart = this.localToWorld(tr, h.x, 0);
+        const eEnd = this.localToWorld(tr, h.x, tr.height);
+        const tx = eEnd.x - eStart.x;
+        const ty = eEnd.y - eStart.y;
+        const normalDeg = (Math.atan2(tx, -ty) * 180) / Math.PI;
+        return getRotatedResizeCursor(normalDeg);
+      }
+      // Corner handle: orient along the diagonal from box center to corner in screen space.
+      const diagDeg = (Math.atan2(hw.y - centerW.y, hw.x - centerW.x) * 180) / Math.PI;
+      return getRotatedResizeCursor(diagDeg);
+    };
 
     for (const h of handles) {
       const hw = this.localToWorld(tr, h.x, h.y);
@@ -1799,7 +1881,7 @@ export class TransformModule implements PrymaModule {
           isRotateHandle: false,
           isAnchor: false,
           inside: true,
-          cursor: h.cursor,
+          cursor: getHandleCursor(h, hw),
         };
       }
     }
@@ -1964,12 +2046,16 @@ export class TransformModule implements PrymaModule {
 
     if (isAlt && !isMod) {
       if (e.key === "ArrowLeft") {
+        if (this.active.skewDisabled) return;
         tr.skewXDeg = Math.max(-75, Math.min(75, tr.skewXDeg - step));
       } else if (e.key === "ArrowRight") {
+        if (this.active.skewDisabled) return;
         tr.skewXDeg = Math.max(-75, Math.min(75, tr.skewXDeg + step));
       } else if (e.key === "ArrowUp") {
+        if (this.active.skewDisabled) return;
         tr.skewYDeg = Math.max(-75, Math.min(75, tr.skewYDeg - step));
       } else if (e.key === "ArrowDown") {
+        if (this.active.skewDisabled) return;
         tr.skewYDeg = Math.max(-75, Math.min(75, tr.skewYDeg + step));
       }
     } else if (isMod && !isAlt) {
@@ -2090,8 +2176,185 @@ export class TransformModule implements PrymaModule {
       anchorRatioX: this.active.anchorRatioX,
       anchorRatioY: this.active.anchorRatioY,
       cursor: this.currentCursor,
+      hideSkew: this.active.skewDisabled,
     };
     this.hub.events.emit("transform:state", { active: true, overlay });
+  }
+
+  private flipRectCornerRadii(
+    radii: [number, number, number, number] | undefined,
+    flipX: boolean,
+    flipY: boolean
+  ): [number, number, number, number] | undefined {
+    if (!radii) return undefined;
+    let next: [number, number, number, number] = [
+      radii[0],
+      radii[1],
+      radii[2],
+      radii[3],
+    ];
+    if (flipX) next = [next[1], next[0], next[3], next[2]];
+    if (flipY) next = [next[3], next[2], next[1], next[0]];
+    return next;
+  }
+
+  private normalizeOptionalAngle(deg: number): number | undefined {
+    const a = this.normalizeAngle(deg);
+    return Math.abs(a) < 1e-4 ? undefined : a;
+  }
+
+  private countConvertedPrimitives(tr: ActiveTransform): number {
+    let total = 0;
+    for (const target of tr.targets) {
+      if (!target.beforeShape) continue;
+      total += this.buildTransformedShapeData(tr, target).convertedCount;
+    }
+    return total;
+  }
+
+  private buildTransformedShapeData(
+    tr: ActiveTransform,
+    target: TransformLayerTarget
+  ): { nextShape: ShapeLayerData; convertedCount: number } {
+    const selectedSet = target.selectedItemIds
+      ? new Set(target.selectedItemIds)
+      : null;
+    const safeSrcW = Math.max(1e-6, tr.srcW);
+    const safeSrcH = Math.max(1e-6, tr.srcH);
+    const scaleX = tr.width / safeSrcW;
+    const scaleY = tr.height / safeSrcH;
+    const hasSkew =
+      Math.abs(tr.skewXDeg) > 1e-4 || Math.abs(tr.skewYDeg) > 1e-4;
+    const isUniformScale =
+      Math.abs(scaleX - scaleY) <= 1e-3 * Math.max(1, scaleX, scaleY);
+    const mapPoint = (p: ShapeVec2): ShapeVec2 => {
+      const u = (p.x - tr.origMinX) / safeSrcW;
+      const v = (p.y - tr.origMinY) / safeSrcH;
+      const lx = (tr.flipX ? 1 - u : u) * tr.width;
+      const ly = (tr.flipY ? 1 - v : v) * tr.height;
+      return this.localToWorld(tr, lx, ly);
+    };
+
+    let convertedCount = 0;
+    const nextShape = cloneShapeLayerData(target.beforeShape)!;
+    nextShape.items = nextShape.items.map((item): ShapeItem => {
+      if (selectedSet && !selectedSet.has(item.id)) return item;
+
+      // Single-primitive local-axis transform is always 100% lossless.
+      if (
+        tr.singlePrimitiveItemId &&
+        item.id === tr.singlePrimitiveItemId &&
+        item.kind !== "path"
+      ) {
+        const newCx = tr.x + tr.width / 2;
+        const newCy = tr.y + tr.height / 2;
+        if (item.kind === "rect") {
+          const radii = this.flipRectCornerRadii(
+            item.cornerRadii,
+            tr.flipX,
+            tr.flipY
+          );
+          const rot = this.normalizeOptionalAngle(tr.angleDeg);
+          const out: ShapeItem = {
+            ...cloneShapeItem(item),
+            kind: "rect",
+            x: newCx - tr.width / 2,
+            y: newCy - tr.height / 2,
+            w: tr.width,
+            h: tr.height,
+          };
+          if (rot !== undefined) out.rotationDeg = rot;
+          else delete out.rotationDeg;
+          if (radii) out.cornerRadii = radii;
+          else delete out.cornerRadii;
+          return out;
+        }
+        const flipOddV =
+          tr.flipY &&
+          (item.kind === "triangle" ||
+            (item.kind === "polygon" && item.sides % 2 === 1));
+        const rot = this.normalizeOptionalAngle(
+          flipOddV ? tr.angleDeg + 180 : tr.angleDeg
+        );
+        const out = {
+          ...item,
+          cx: newCx,
+          cy: newCy,
+          rx: tr.width / 2,
+          ry: tr.height / 2,
+        };
+        if (rot !== undefined) out.rotationDeg = rot;
+        else delete out.rotationDeg;
+        return out;
+      }
+
+      if (item.kind === "path") {
+        return transformShapeItem(item, mapPoint);
+      }
+
+      const itemRot = item.rotationDeg ?? 0;
+      const snappedRight = Math.round(itemRot / 90) * 90;
+      const isAxisAligned = Math.abs(itemRot - snappedRight) < 1e-3;
+      const canKeep = !hasSkew && (isUniformScale || isAxisAligned);
+
+      if (!canKeep) {
+        convertedCount += 1;
+        return transformShapeItem(item, mapPoint);
+      }
+
+      const normRight = ((snappedRight % 360) + 360) % 360;
+      const swapped = isAxisAligned && (normRight === 90 || normRight === 270);
+      const localScaleX = swapped ? scaleY : scaleX;
+      const localScaleY = swapped ? scaleX : scaleY;
+      const localFlipX = swapped ? tr.flipY : tr.flipX;
+      const localFlipY = swapped ? tr.flipX : tr.flipY;
+      const mirrored = tr.flipX !== tr.flipY;
+      const baseRot = (mirrored ? -itemRot : itemRot) + tr.angleDeg;
+
+      if (item.kind === "rect") {
+        const pc = mapPoint({ x: item.x + item.w / 2, y: item.y + item.h / 2 });
+        const nextW = Math.max(0.5, item.w * localScaleX);
+        const nextH = Math.max(0.5, item.h * localScaleY);
+        const radii = this.flipRectCornerRadii(
+          item.cornerRadii,
+          localFlipX,
+          localFlipY
+        );
+        const rot = this.normalizeOptionalAngle(baseRot);
+        const out: ShapeItem = {
+          ...cloneShapeItem(item),
+          kind: "rect",
+          x: pc.x - nextW / 2,
+          y: pc.y - nextH / 2,
+          w: nextW,
+          h: nextH,
+        };
+        if (rot !== undefined) out.rotationDeg = rot;
+        else delete out.rotationDeg;
+        if (radii) out.cornerRadii = radii;
+        else delete out.cornerRadii;
+        return out;
+      }
+
+      const pc = mapPoint({ x: item.cx, y: item.cy });
+      const flipOddV =
+        localFlipY &&
+        (item.kind === "triangle" ||
+          (item.kind === "polygon" && item.sides % 2 === 1));
+      const rot = this.normalizeOptionalAngle(flipOddV ? baseRot + 180 : baseRot);
+      const out = {
+        ...item,
+        cx: pc.x,
+        cy: pc.y,
+        rx: Math.max(0.25, item.rx * localScaleX),
+        ry: Math.max(0.25, item.ry * localScaleY),
+      };
+      if (rot !== undefined) out.rotationDeg = rot;
+      else delete out.rotationDeg;
+      return out;
+    });
+
+    return { nextShape, convertedCount };
   }
 
   private pushLocalSnapshot(): void {

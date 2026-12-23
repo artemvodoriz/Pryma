@@ -254,7 +254,7 @@ export class DebugModule implements PrymaModule {
       const node = this.hub.doc.findNode(layerId);
       if (!node || !isShapeLayer(node)) return `layer=${layerId.slice(0, 6)} (non-shape)`;
       const items = node.shape.items.map(summarizeShapeItem).join(" | ");
-      return `${node.name} aa=${node.shape.antiAliased ? 1 : 0} fill=${node.shape.fill.enabled ? 1 : 0} str=${node.shape.stroke.enabled ? node.shape.stroke.width : 0} items=[${items}]`;
+      return `${node.name} fill=${node.shape.fill.enabled ? 1 : 0} str=${node.shape.stroke.enabled ? node.shape.stroke.width : 0} items=[${items}]`;
     }
 
     if (event === "shapes:preview") {

@@ -164,7 +164,6 @@ export class ViewportModule implements PrymaModule {
   private selectedShapeItemLayerId: string | null = null;
   private selectedShapeItemIds = new Set<string>();
   private shapeToolStyle: {
-    antiAliased: boolean;
     fill: ShapeFillStyle;
     stroke: ShapeStrokeStyle;
   } | null = null;
@@ -823,7 +822,6 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("shapes:tool-settings", (settings) => {
         this.shapeToolStyle = {
-          antiAliased: settings.antiAliased,
           fill: { ...settings.fill },
           stroke: { ...settings.stroke },
         };
@@ -2731,13 +2729,17 @@ export class ViewportModule implements PrymaModule {
         ? state.symmetry.sources.find((s) => s.id === state.symmetry.activeSourceId) ?? null
         : null;
       const previewItems = mirrorShapeItemWithSymmetry(liveRasterItem, symSource);
+      // Only force stroke preview for the open Line primitive; Pen paths respect the layer's real stroke flag
+      // so closing a path when Stroke is off never shows a fake stroke that vanishes on commit.
       const previewStroke =
-        liveRasterItem.kind === "path" && !liveRasterItem.closed && !this.shapeToolStyle.stroke.enabled
+        this.activeTool === "shapes" &&
+        liveRasterItem.kind === "path" &&
+        !liveRasterItem.closed &&
+        !this.shapeToolStyle.stroke.enabled
           ? { ...this.shapeToolStyle.stroke, enabled: true }
           : this.shapeToolStyle.stroke;
       const previewData: ShapeLayerData = {
         version: 1,
-        antiAliased: this.shapeToolStyle.antiAliased,
         fill: this.shapeToolStyle.fill,
         stroke: previewStroke,
         items: previewItems,
@@ -4450,23 +4452,25 @@ export class ViewportModule implements PrymaModule {
       ctx.stroke();
     };
 
-    const skewBottomPt = outwardHandle(s, 0.5, 1.2, badgeDist);
-    ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(s[0], s[1]);
-    ctx.lineTo(skewBottomPt[0], skewBottomPt[1]);
-    ctx.stroke();
-    drawSkewBadge(skewBottomPt, "x");
+    if (!tr.hideSkew) {
+      const skewBottomPt = outwardHandle(s, 0.5, 1.2, badgeDist);
+      ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(s[0], s[1]);
+      ctx.lineTo(skewBottomPt[0], skewBottomPt[1]);
+      ctx.stroke();
+      drawSkewBadge(skewBottomPt, "x");
 
-    const skewRightPt = outwardHandle(e, 1.2, 0.5, badgeDist);
-    ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(e[0], e[1]);
-    ctx.lineTo(skewRightPt[0], skewRightPt[1]);
-    ctx.stroke();
-    drawSkewBadge(skewRightPt, "y");
+      const skewRightPt = outwardHandle(e, 1.2, 0.5, badgeDist);
+      ctx.strokeStyle = "rgba(234, 179, 8, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(e[0], e[1]);
+      ctx.lineTo(skewRightPt[0], skewRightPt[1]);
+      ctx.stroke();
+      drawSkewBadge(skewRightPt, "y");
+    }
 
     // Draggable anchor / pivot point
     ctx.fillStyle = "rgba(30, 30, 35, 0.85)";

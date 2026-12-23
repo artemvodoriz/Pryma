@@ -29,6 +29,7 @@ const MAX_DOCK_WIDTH = 520;
  */
 export class RightDockManager {
   private readonly panels = new Map<string, RegisteredPanel>();
+  private readonly visiblePanelIds = new Set<string>();
   private iconOrder: string[] = [];
   private pinnedOrder: string[] = [];
   private openFlyoutId: string | null = null;
@@ -605,22 +606,36 @@ export class RightDockManager {
     this.iconDockEl.appendChild(this.iconInsertLineEl);
     this.iconDockWrap.hidden = this.iconOrder.length === 0;
 
-    // 2. Render flyout if an icon panel is open and canvas is active
-    this.flyoutEl.innerHTML = "";
-    if (
+    const nextVisibleIds = new Set<string>();
+    const activeFlyout =
       this.canvasActive &&
       this.openFlyoutId &&
       this.iconOrder.includes(this.openFlyoutId)
-    ) {
-      const entry = this.panels.get(this.openFlyoutId);
-      if (entry) {
-        this.flyoutEl.append(this.flyoutResizeEl, entry.config.element);
-        this.flyoutEl.hidden = false;
-        entry.config.onShow?.();
-        requestAnimationFrame(() => this.positionFlyout());
-      } else {
-        this.flyoutEl.hidden = true;
+        ? this.panels.get(this.openFlyoutId)
+        : undefined;
+    if (activeFlyout) nextVisibleIds.add(activeFlyout.config.id);
+    for (const id of this.pinnedOrder) {
+      if (this.panels.has(id)) nextVisibleIds.add(id);
+    }
+
+    // Notify panels that are no longer visible
+    for (const id of this.visiblePanelIds) {
+      if (!nextVisibleIds.has(id)) {
+        this.panels.get(id)?.config.onHide?.();
       }
+    }
+
+    // 2. Render flyout if an icon panel is open and canvas is active
+    this.flyoutEl.innerHTML = "";
+    if (activeFlyout) {
+      this.flyoutEl.append(this.flyoutResizeEl, activeFlyout.config.element);
+      this.flyoutEl.hidden = false;
+      this.positionFlyout();
+      activeFlyout.config.onShow?.();
+      requestAnimationFrame(() => {
+        this.positionFlyout();
+        activeFlyout.config.onShow?.();
+      });
     } else {
       this.flyoutEl.hidden = true;
     }
@@ -638,6 +653,9 @@ export class RightDockManager {
       this.pinnedDockEl.appendChild(entry.config.element);
       entry.config.onShow?.();
     }
+
+    this.visiblePanelIds.clear();
+    for (const id of nextVisibleIds) this.visiblePanelIds.add(id);
     this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
     this.pinnedDockEl.hidden = !hasPinned;
   }
