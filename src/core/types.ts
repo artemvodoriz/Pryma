@@ -1088,6 +1088,7 @@ export interface CoreEventMap {
   "symmetry:changed": { state: SymmetryState };
   "symmetry:edit-mode": { active: boolean };
   "shapes:changed": { layerId: string | null };
+  "shapes:select-items": { layerId: string | null; itemIds: string[] };
   "shapes:tool-settings": {
     primitive: ShapePrimitiveKind;
     sides: number;
@@ -1105,6 +1106,7 @@ export interface CoreEventMap {
     selectedAnchors: Array<{ itemId: string; index: number }>;
     hoveredItemId: string | null;
     hoveredAnchorIndex: number | null;
+    hoveredSegment: { itemId: string; segmentIndex: number } | null;
     selectBox: { x0: number; y0: number; x1: number; y1: number } | null;
     draftPath: ShapePathItem | null;
     draftCursor: ShapeVec2 | null;

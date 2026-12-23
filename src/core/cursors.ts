@@ -27,7 +27,7 @@ export interface SvgCursorOptions {
   strokeWidth?: number;
   outlineWidth?: number;
   fill?: string;
-  badge?: "add" | "subtract" | "select" | "close" | "move" | "notAllowed";
+  badge?: "add" | "subtract" | "select" | "marquee" | "close" | "move" | "notAllowed";
   stateBadge?: StateBadgeOptions;
   notAllowedBadge?: NotAllowedBadgeOptions;
 }
@@ -95,6 +95,39 @@ export function buildSvgCursor(
     const colorBadge = sb?.color ?? "#fff";
     const size = (r * 2).toFixed(2);
     badgeGroup = `<rect x="${(cx - r).toFixed(2)}" y="${(cy - r).toFixed(2)}" width="${size}" height="${size}" fill="${colorBadge}" stroke="#000" stroke-width="${owBadge}" stroke-linejoin="miter"/>`;
+  } else if (opts.badge === "marquee") {
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 5.5;
+    const cy = sb?.cy ?? 5;
+    const hw = sb?.r ?? 4.5;
+    const hh = Number((hw * 0.78).toFixed(2));
+    const swBadge = sb?.strokeWidth ?? 1.25;
+    const owBadge = sb?.outlineWidth ?? 3.2;
+    const colorBadge = sb?.color ?? "#fff";
+    const f = (n: number) => Number(n.toFixed(2));
+    const x0 = f(cx - hw);
+    const x1 = f(cx + hw);
+    const y0 = f(cy - hh);
+    const y1 = f(cy + hh);
+    const w = f(hw * 2);
+    const h = f(hh * 2);
+    // Corner L-brackets plus centered horizontal dashes keep corners razor-sharp
+    // and ensure dark outline gaps stay legible over light canvas areas.
+    const ch = f(w * 0.22);
+    const cv = f(h * 0.31);
+    const mh = f(w * 0.1);
+    const dashPath =
+      `M${x0} ${f(y0 + cv)}V${y0}H${f(x0 + ch)}` +
+      `M${f(cx - mh)} ${y0}H${f(cx + mh)}` +
+      `M${f(x1 - ch)} ${y0}H${x1}V${f(y0 + cv)}` +
+      `M${x1} ${f(y1 - cv)}V${y1}H${f(x1 - ch)}` +
+      `M${f(cx + mh)} ${y1}H${f(cx - mh)}` +
+      `M${f(x0 + ch)} ${y1}H${x0}V${f(y1 - cv)}`;
+    badgeGroup =
+      (owBadge > 0
+        ? `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="none" stroke="#000" stroke-width="${owBadge}" stroke-linejoin="miter"/>`
+        : "") +
+      `<path d="${dashPath}" fill="none" stroke="${colorBadge}" stroke-width="${swBadge}" stroke-linecap="butt" stroke-linejoin="miter"/>`;
   } else if (opts.badge === "close") {
     const sb = opts.stateBadge;
     const cx = sb?.cx ?? 2.9;
@@ -257,6 +290,7 @@ export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly,
 export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
 export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
 export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select", stateBadge: { cx: 5, cy: 5, r: 3.5, outlineWidth: 1.2, color: "#fff" } });
+export const CURSOR_PEN_MARQUEE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "marquee", stateBadge: { cx: 5.5, cy: 5, r: 4.5, strokeWidth: 1.25, outlineWidth: 3.2, color: "#fff" } });
 export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
 export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "close", stateBadge: { cx: 5.5, cy: 5, r: 3.4, strokeWidth: 1.7, outlineWidth: 4, color: "#fff" } });
 export const CURSOR_PEN_MOVE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "move", strokeWidth: 1.8, outlineWidth: 4, badge: "move", stateBadge: { cx: 6, cy: 6, r: 5.5, strokeWidth: 2.1, outlineWidth: 2.2, color: "#fff" } });

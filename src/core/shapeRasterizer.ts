@@ -312,9 +312,8 @@ function applyBooleanOp(
 ): void {
   const len = acc.length;
   if (isFirst) {
-    if (op === "union" || op === "exclude") {
-      acc.set(src);
-    }
+    // The bottom-most visible closed shape is always the base of the boolean stack.
+    acc.set(src);
     return;
   }
 

@@ -356,6 +356,7 @@ export class DocumentStore {
 
   private emitDocumentActivated(): void {
     this.isActivatingDocument = true;
+    this.selectedNodeIds = this.state.activeNodeId ? [this.state.activeNodeId] : [];
     try {
       this.events.emit("document:created", {
         documentId: this.state.id,
@@ -718,6 +719,18 @@ export class DocumentStore {
 
     const { list, index, node, parentId } = located;
     list.splice(index, 1);
+
+    const removedIds = new Set<string>([nodeId]);
+    if (node.kind === "folder") {
+      const collect = (folder: FolderNode) => {
+        for (const child of folder.children) {
+          removedIds.add(child.id);
+          if (child.kind === "folder") collect(child);
+        }
+      };
+      collect(node);
+    }
+    this.selectedNodeIds = this.selectedNodeIds.filter((id) => !removedIds.has(id));
 
     if (
       this.state.activeNodeId === nodeId ||

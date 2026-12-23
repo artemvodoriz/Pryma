@@ -2,7 +2,9 @@ import {
   attachLabelScrub,
   cloneShapeLayerData,
   createAnchorPicker,
+  CURSOR_CROSSHAIR,
   CURSOR_EW_RESIZE,
+  CURSOR_MOVE,
   CURSOR_NESW_RESIZE,
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
@@ -192,7 +194,7 @@ export class CropModule implements PrymaModule {
       }),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
-      this.hub.events.on("viewport:pointerup", () => this.onPointerUp())
+      this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e))
     );
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -231,7 +233,7 @@ export class CropModule implements PrymaModule {
           this.drag = null;
           this.pushLocalHistory();
           this.syncOptionsUI();
-          this.emitState("crosshair");
+          this.emitState(CURSOR_CROSSHAIR);
         } else {
           this.cancelAndExit();
         }
@@ -253,7 +255,7 @@ export class CropModule implements PrymaModule {
     this.localHistoryIndex = 0;
     this.optionsEl.style.display = "flex";
     this.syncOptionsUI();
-    this.emitState();
+    this.emitState(CURSOR_CROSSHAIR);
   }
 
   private deactivate(switchTool: boolean): void {
@@ -336,7 +338,7 @@ export class CropModule implements PrymaModule {
       this.drag = { kind: "draw", startX: px, startY: py };
       this.rect = { x: px, y: py, w: 1, h: 1 };
       this.syncOptionsUI();
-      this.emitState("crosshair");
+      this.emitState(CURSOR_CROSSHAIR);
       return;
     }
 
@@ -358,7 +360,7 @@ export class CropModule implements PrymaModule {
         startY: py,
         origRect: { ...this.rect },
       };
-      this.emitState("move");
+      this.emitState(CURSOR_MOVE);
       return;
     }
 
@@ -366,7 +368,7 @@ export class CropModule implements PrymaModule {
     this.drag = { kind: "draw", startX: px, startY: py };
     this.rect = { x: px, y: py, w: 1, h: 1 };
     this.syncOptionsUI();
-    this.emitState("crosshair");
+    this.emitState(CURSOR_CROSSHAIR);
   }
 
   private onPointerMove(e: ViewportPointerPayload): void {
@@ -374,16 +376,16 @@ export class CropModule implements PrymaModule {
 
     if (!this.drag) {
       if (!this.rect) {
-        this.emitState("crosshair");
+        this.emitState(CURSOR_CROSSHAIR);
         return;
       }
       const handle = this.hitTestHandle(e.clientX, e.clientY, this.rect);
       if (handle) {
         this.emitState(this.cursorForHandle(handle));
       } else if (this.isInsideRect(e.x, e.y, this.rect)) {
-        this.emitState("move");
+        this.emitState(CURSOR_MOVE);
       } else {
-        this.emitState("crosshair");
+        this.emitState(CURSOR_CROSSHAIR);
       }
       return;
     }
@@ -403,7 +405,7 @@ export class CropModule implements PrymaModule {
         h: Math.max(1, y1 - y0),
       };
       this.syncOptionsUI();
-      this.emitState("crosshair");
+      this.emitState(CURSOR_CROSSHAIR);
       return;
     }
 
@@ -416,7 +418,7 @@ export class CropModule implements PrymaModule {
         y: this.drag.origRect.y + dy,
       };
       this.syncOptionsUI();
-      this.emitState("move");
+      this.emitState(CURSOR_MOVE);
       return;
     }
 
@@ -448,11 +450,22 @@ export class CropModule implements PrymaModule {
     }
   }
 
-  private onPointerUp(): void {
+  private onPointerUp(e: ViewportPointerPayload): void {
     if (!this.active || !this.drag) return;
     this.drag = null;
     this.pushLocalHistory();
-    this.emitState();
+    if (!this.rect) {
+      this.emitState(CURSOR_CROSSHAIR);
+      return;
+    }
+    const handle = this.hitTestHandle(e.clientX, e.clientY, this.rect);
+    if (handle) {
+      this.emitState(this.cursorForHandle(handle));
+    } else if (this.isInsideRect(e.x, e.y, this.rect)) {
+      this.emitState(CURSOR_MOVE);
+    } else {
+      this.emitState(CURSOR_CROSSHAIR);
+    }
   }
 
   private pushLocalHistory(): void {
@@ -479,7 +492,7 @@ export class CropModule implements PrymaModule {
     const snap = this.localHistory[this.localHistoryIndex];
     this.rect = snap ? { ...snap } : null;
     this.syncOptionsUI();
-    this.emitState();
+    this.emitState(CURSOR_CROSSHAIR);
   }
 
   private redoLocal(): void {
@@ -488,7 +501,7 @@ export class CropModule implements PrymaModule {
     const snap = this.localHistory[this.localHistoryIndex];
     this.rect = snap ? { ...snap } : null;
     this.syncOptionsUI();
-    this.emitState();
+    this.emitState(CURSOR_CROSSHAIR);
   }
 
   private commitCrop(): void {

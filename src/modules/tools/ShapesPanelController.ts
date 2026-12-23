@@ -6,6 +6,7 @@ import {
   createSegmentedToggle,
   getIconSvg,
   isShapeLayer,
+  mergeShapeItemsToPaths,
   packedToHex,
   primitiveToPathItem,
   setIcon,
@@ -47,9 +48,12 @@ export class ShapesPanelController {
   private readonly strokeOpacityInput: HTMLInputElement;
 
   private readonly listEl: HTMLElement;
+  private readonly mergeItemsBtn: HTMLButtonElement;
   private readonly rasterizeBtn: HTMLButtonElement;
   private readonly duplicateBtn: HTMLButtonElement;
 
+  private selectedItemIds = new Set<string>();
+  private lastSelectedLayerId: string | null = null;
   private isInternalEdit = false;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -300,9 +304,19 @@ export class ShapesPanelController {
     styleSection.append(styleLabel, fillRow, strokeRow);
 
     // Items / boolean stack section
+    const itemsHeader = document.createElement("div");
+    itemsHeader.className = "pryma-shapes-items-header";
     const itemsLabel = document.createElement("div");
-    itemsLabel.className = "pryma-symmetry-section-label pryma-shapes-items-header";
-    itemsLabel.textContent = "Boolean Stack (Top → Bottom)";
+    itemsLabel.className = "pryma-symmetry-section-label";
+    itemsLabel.textContent = "Boolean Stack (Top cuts ↓)";
+    this.mergeItemsBtn = document.createElement("button");
+    this.mergeItemsBtn.type = "button";
+    this.mergeItemsBtn.className = "pryma-btn-compact pryma-shapes-merge-btn";
+    this.mergeItemsBtn.textContent = "Merge";
+    this.mergeItemsBtn.title = "Select 2 or more closed sub-shapes to merge into one path";
+    this.mergeItemsBtn.disabled = true;
+    this.mergeItemsBtn.addEventListener("click", () => this.mergeSelectedItems());
+    itemsHeader.append(itemsLabel, this.mergeItemsBtn);
 
     this.listEl = document.createElement("div");
     this.listEl.className = "pryma-shapes-list";
@@ -325,7 +339,7 @@ export class ShapesPanelController {
     this.rasterizeBtn.addEventListener("click", () => this.rasterizeActiveShapeLayer());
     footer.append(this.duplicateBtn, this.rasterizeBtn);
 
-    this.contentEl.append(header, styleSection, itemsLabel, this.listEl, footer);
+    this.contentEl.append(header, styleSection, itemsHeader, this.listEl, footer);
     this.panelEl.append(this.emptyEl, this.contentEl);
 
     this.hub.ui.registerRightPanel({
@@ -348,7 +362,7 @@ export class ShapesPanelController {
         const badge = document.createElement("span");
         badge.className = "pryma-layer-shape-badge";
         badge.title = `Vector Shape (${node.shape.antiAliased ? "AA" : "PX"})`;
-        setIcon(badge, "shapePanel", { size: 12, strokeWidth: 1.9 });
+        setIcon(badge, "shapePanel", { size: 18, strokeWidth: 1.9 });
         return badge;
       }),
       this.hub.registerLayerContextMenuContributor((node) => {
@@ -537,12 +551,77 @@ export class ShapesPanelController {
     });
   }
 
+  private mergeSelectedItems(): void {
+    const layer = this.getActiveShapeLayer();
+    if (!layer || this.hub.doc.isNodeLocked(layer)) return;
+
+    const selectedIndices: number[] = [];
+    const selectedItems: ShapeItem[] = [];
+    layer.shape.items.forEach((it, idx) => {
+      if (this.selectedItemIds.has(it.id)) {
+        const isClosed = it.kind === "path" ? it.closed && it.anchors.length >= 2 : true;
+        if (isClosed) {
+          selectedIndices.push(idx);
+          selectedItems.push(it);
+        }
+      }
+    });
+    if (selectedItems.length < 2) return;
+
+    const merged = mergeShapeItemsToPaths(selectedItems);
+    if (merged.length === 0) return;
+
+    const insertAt = selectedIndices[0];
+    const removeIds = new Set(selectedItems.map((it) => it.id));
+
+    this.selectedItemIds.clear();
+    for (const m of merged) {
+      this.selectedItemIds.add(m.id);
+    }
+
+    this.mutateActiveShape((data) => {
+      const kept = data.items.filter((it) => !removeIds.has(it.id));
+      const clampedAt = Math.min(insertAt, kept.length);
+      kept.splice(clampedAt, 0, ...merged);
+      data.items = kept;
+    }, `Merge ${selectedItems.length} Sub-Shapes`);
+    this.emitItemSelection(layer.id);
+  }
+
+  private emitItemSelection(layerId: string | null): void {
+    this.hub.events.emit("shapes:select-items", {
+      layerId,
+      itemIds: Array.from(this.selectedItemIds),
+    });
+  }
+
   private render(): void {
     const layer = this.getActiveShapeLayer();
     if (!layer) {
+      if (this.selectedItemIds.size > 0 || this.lastSelectedLayerId !== null) {
+        this.selectedItemIds.clear();
+        this.lastSelectedLayerId = null;
+        this.emitItemSelection(null);
+      }
       this.emptyEl.style.display = "flex";
       this.contentEl.style.display = "none";
       return;
+    }
+
+    if (this.lastSelectedLayerId !== layer.id) {
+      this.selectedItemIds.clear();
+      this.lastSelectedLayerId = layer.id;
+      this.emitItemSelection(layer.id);
+    } else {
+      const validIds = new Set(layer.shape.items.map((it) => it.id));
+      let pruned = false;
+      for (const id of Array.from(this.selectedItemIds)) {
+        if (!validIds.has(id)) {
+          this.selectedItemIds.delete(id);
+          pruned = true;
+        }
+      }
+      if (pruned) this.emitItemSelection(layer.id);
     }
 
     this.emptyEl.style.display = "none";
@@ -550,6 +629,19 @@ export class ShapesPanelController {
 
     const locked = this.hub.doc.isNodeLocked(layer);
     const data = layer.shape;
+
+    const selectedClosedCount = data.items.filter(
+      (it) =>
+        this.selectedItemIds.has(it.id) &&
+        (it.kind === "path" ? it.closed && it.anchors.length >= 2 : true)
+    ).length;
+    this.mergeItemsBtn.disabled = locked || selectedClosedCount < 2;
+    this.mergeItemsBtn.title =
+      selectedClosedCount >= 2
+        ? `Merge ${selectedClosedCount} selected sub-shapes into one path`
+        : "Select 2 or more closed sub-shapes (Cmd/Ctrl+Click)";
+    this.mergeItemsBtn.textContent =
+      selectedClosedCount >= 2 ? `Merge (${selectedClosedCount})` : "Merge";
 
     this.layerNameEl.textContent = layer.name;
     this.aaToggle.setValue(data.antiAliased ? "aa" : "px");
@@ -582,22 +674,54 @@ export class ShapesPanelController {
       return;
     }
 
-    data.items.forEach((item, index) => {
+    // Find bottom-most visible closed item (always acts as the base of the boolean stack).
+    const baseItemIndex = data.items.findIndex(
+      (it) => it.visible && (it.kind !== "path" || it.closed)
+    );
+
+    // Render top-to-bottom (matching Layers panel): higher items sit on top and cut downward.
+    for (let index = data.items.length - 1; index >= 0; index--) {
       this.listEl.appendChild(
-        this.buildItemRow(item, index, data.items.length, locked)
+        this.buildItemRow(
+          data.items[index],
+          index,
+          data.items.length,
+          locked,
+          index === baseItemIndex
+        )
       );
-    });
+    }
   }
 
   private buildItemRow(
     item: ShapeItem,
     index: number,
     total: number,
-    locked: boolean
+    locked: boolean,
+    isBase: boolean
   ): HTMLElement {
     const row = document.createElement("div");
     row.className = "pryma-shapes-item";
+    const isSelected = this.selectedItemIds.has(item.id);
     if (!item.visible) row.classList.add("is-hidden");
+    if (isSelected) row.classList.add("is-selected");
+    row.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("button, input, label")) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey) {
+        if (this.selectedItemIds.has(item.id)) {
+          this.selectedItemIds.delete(item.id);
+        } else {
+          this.selectedItemIds.add(item.id);
+        }
+      } else if (this.selectedItemIds.size === 1 && this.selectedItemIds.has(item.id)) {
+        this.selectedItemIds.clear();
+      } else {
+        this.selectedItemIds.clear();
+        this.selectedItemIds.add(item.id);
+      }
+      this.emitItemSelection(this.lastSelectedLayerId);
+      this.render();
+    });
 
     const top = document.createElement("div");
     top.className = "pryma-shapes-item-top";
@@ -633,13 +757,13 @@ export class ShapesPanelController {
     upBtn.type = "button";
     upBtn.className = "pryma-shapes-mini-btn";
     upBtn.textContent = "↑";
-    upBtn.title = "Move earlier in boolean stack";
-    upBtn.disabled = locked || index === 0;
+    upBtn.title = "Move up (cuts into shapes below)";
+    upBtn.disabled = locked || index >= total - 1;
     upBtn.addEventListener("click", () => {
       this.mutateActiveShape((data) => {
-        if (index <= 0) return;
+        if (index >= data.items.length - 1) return;
         const [moved] = data.items.splice(index, 1);
-        data.items.splice(index - 1, 0, moved);
+        data.items.splice(index + 1, 0, moved);
       }, "Reorder Sub-Shape Up");
     });
 
@@ -647,13 +771,13 @@ export class ShapesPanelController {
     downBtn.type = "button";
     downBtn.className = "pryma-shapes-mini-btn";
     downBtn.textContent = "↓";
-    downBtn.title = "Move later in boolean stack";
-    downBtn.disabled = locked || index >= total - 1;
+    downBtn.title = "Move down (closer to base)";
+    downBtn.disabled = locked || index === 0;
     downBtn.addEventListener("click", () => {
       this.mutateActiveShape((data) => {
-        if (index >= data.items.length - 1) return;
+        if (index <= 0) return;
         const [moved] = data.items.splice(index, 1);
-        data.items.splice(index + 1, 0, moved);
+        data.items.splice(index - 1, 0, moved);
       }, "Reorder Sub-Shape Down");
     });
 
@@ -676,24 +800,32 @@ export class ShapesPanelController {
     const bottom = document.createElement("div");
     bottom.className = "pryma-shapes-item-bottom";
 
-    const boolWrap = document.createElement("div");
-    boolWrap.className = "pryma-shapes-bool-row";
-    for (const def of BOOL_BUTTONS) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-shapes-mini-btn pryma-shapes-bool-btn";
-      if (item.boolOp === def.op) btn.classList.add("is-active");
-      btn.title = def.title;
-      btn.disabled = locked;
-      setIcon(btn, def.icon, { size: 12, strokeWidth: 1.9 });
-      btn.addEventListener("click", () => {
-        this.mutateActiveShape((data) => {
-          if (data.items[index]) data.items[index].boolOp = def.op;
-        }, `Set Boolean Op: ${def.title}`);
-      });
-      boolWrap.appendChild(btn);
+    if (isBase) {
+      const baseBadge = document.createElement("span");
+      baseBadge.className = "pryma-shapes-base-badge";
+      baseBadge.textContent = "Base";
+      baseBadge.title = "Bottom-most closed shape — forms the base for shapes above it";
+      bottom.appendChild(baseBadge);
+    } else {
+      const boolWrap = document.createElement("div");
+      boolWrap.className = "pryma-shapes-bool-row";
+      for (const def of BOOL_BUTTONS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pryma-shapes-mini-btn pryma-shapes-bool-btn";
+        if (item.boolOp === def.op) btn.classList.add("is-active");
+        btn.title = def.title;
+        btn.disabled = locked;
+        setIcon(btn, def.icon, { size: 18, strokeWidth: 1.75 });
+        btn.addEventListener("click", () => {
+          this.mutateActiveShape((data) => {
+            if (data.items[index]) data.items[index].boolOp = def.op;
+          }, `Set Boolean Op: ${def.title}`);
+        });
+        boolWrap.appendChild(btn);
+      }
+      bottom.appendChild(boolWrap);
     }
-    bottom.appendChild(boolWrap);
 
     if (item.kind === "polygon") {
       const sidesWrap = document.createElement("label");

@@ -298,8 +298,8 @@ input[type="number"]::-webkit-outer-spin-button {
 
 .pryma-save-indicator {
   position: absolute;
-  right: 58px;
-  bottom: 14px;
+  top: 10px;
+  left: 50px;
   z-index: 25;
   width: 30px;
   height: 30px;
@@ -314,6 +314,11 @@ input[type="number"]::-webkit-outer-spin-button {
   pointer-events: none;
   opacity: 0;
   transform: scale(0.92);
+}
+
+.pryma-viewport-host.pryma-has-rulers .pryma-save-indicator {
+  top: 28px;
+  left: 68px;
 }
 
 .pryma-save-indicator.is-visible {
@@ -1216,8 +1221,8 @@ input[type="number"]::-webkit-outer-spin-button {
 
 /* Layers panel */
 .pryma-layer-state-badge {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: 3px;
@@ -1230,8 +1235,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-state-badge svg {
-  width: 13px;
-  height: 13px;
+  width: 18px;
+  height: 18px;
   pointer-events: none;
 }
 
@@ -1267,43 +1272,6 @@ input[type="number"]::-webkit-outer-spin-button {
   cursor: var(--cursor-pointer);
   opacity: 0;
   pointer-events: none;
-}
-
-.pryma-layer-row:hover .pryma-layer-state-badge {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  cursor: var(--cursor-pointer);
-  flex-shrink: 0;
-}
-
-.pryma-layer-state-badge svg {
-  width: 13px;
-  height: 13px;
-  pointer-events: none;
-}
-
-.pryma-layer-state-badge.is-alpha-lock {
-  color: #60a5fa;
-}
-
-.pryma-layer-state-badge.is-lock {
-  color: #fbbf24;
-}
-
-.pryma-layer-state-badge.is-inherited {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.pryma-layer-state-badge:hover:not(.is-inherited) {
-  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .pryma-layer-opacity-btn {
@@ -1360,8 +1328,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-mask-arrow {
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1378,14 +1346,14 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-mask-arrow svg {
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   stroke-width: 2;
   pointer-events: none;
 }
 
 .pryma-layer-fx-indicator {
-  height: 16px;
+  height: 20px;
   padding: 0 5px;
   display: inline-flex;
   align-items: center;
@@ -1394,7 +1362,7 @@ input[type="number"]::-webkit-outer-spin-button {
   border-radius: 3px;
   background-color: rgba(79, 143, 247, 0.16);
   color: #93c5fd;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   font-style: italic;
   letter-spacing: 0.03em;
@@ -1403,8 +1371,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-mask-indicator {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1414,8 +1382,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-mask-indicator svg {
-  width: 13px;
-  height: 13px;
+  width: 18px;
+  height: 18px;
   stroke-width: 1.9;
   pointer-events: none;
 }
@@ -1433,8 +1401,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-fx-warning {
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1443,8 +1411,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-fx-warning svg {
-  width: 13px;
-  height: 13px;
+  width: 18px;
+  height: 18px;
   stroke-width: 2;
   pointer-events: none;
 }
@@ -1597,7 +1565,8 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #38bdf8 !important;
 }
 
-.pryma-layer-row.is-hidden .pryma-layer-name {
+.pryma-layer-row.is-hidden .pryma-layer-name,
+.pryma-layer-row.is-hidden .pryma-layer-vis {
   opacity: 0.45;
 }
 
@@ -4672,8 +4641,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-anim-badge {
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4682,8 +4651,8 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-layer-anim-badge svg {
-  width: 13px;
-  height: 13px;
+  width: 18px;
+  height: 18px;
 }
 
 .pryma-layer-role-badge {
@@ -5361,6 +5330,17 @@ body.pryma-cursor-grabbing * {
 
 .pryma-shapes-items-header {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-shapes-merge-btn {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+  flex-shrink: 0;
 }
 
 .pryma-shapes-list {
@@ -5380,10 +5360,16 @@ body.pryma-cursor-grabbing * {
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 4px;
   background-color: rgba(255, 255, 255, 0.03);
+  cursor: var(--cursor-pointer);
 }
 
 .pryma-shapes-item.is-hidden {
   opacity: 0.45;
+}
+
+.pryma-shapes-item.is-selected {
+  border-color: var(--accent);
+  background-color: rgba(100, 154, 242, 0.14);
 }
 
 .pryma-shapes-item-top,
@@ -5407,7 +5393,33 @@ body.pryma-cursor-grabbing * {
 .pryma-shapes-bool-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+}
+
+.pryma-shapes-bool-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.pryma-shapes-bool-btn svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.pryma-shapes-base-badge {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .pryma-shapes-mini-btn {
@@ -5471,6 +5483,8 @@ body.pryma-cursor-grabbing * {
 }
 
 .pryma-layer-shape-badge {
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5478,6 +5492,12 @@ body.pryma-cursor-grabbing * {
   opacity: 0.9;
   flex-shrink: 0;
   margin-left: 2px;
+}
+
+.pryma-layer-shape-badge svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
 }
 
 /* Debug Event Logger Panel */

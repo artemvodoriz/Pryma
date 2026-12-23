@@ -153,7 +153,7 @@ export class TransformModule implements PrymaModule {
   };
   private guides: GuideLine[] = [];
   private guidesVisible = true;
-  private currentCursor = "move";
+  private currentCursor = CURSOR_MOVE;
 
   private hudEl!: HTMLElement;
   private anchorTriggerBtn!: HTMLButtonElement;

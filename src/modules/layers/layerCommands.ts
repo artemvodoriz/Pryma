@@ -298,6 +298,7 @@ export function createGroupNodesCommand(
       for (let i = 0; i < entries.length; i++) {
         doc.moveNode(entries[i].id, folder.id, i);
       }
+      doc.setSelectedNodeIds([folder.id]);
       doc.setActiveNode(folder.id);
     },
     undo(): void {
@@ -308,6 +309,7 @@ export function createGroupNodesCommand(
       doc.removeNode(folder.id);
       restoreTimelineRoles(doc, beforeRoles);
       doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
+      doc.setSelectedNodeIds(entries.map((e) => e.id));
       doc.setActiveNode(prevActiveId);
     },
   };
@@ -365,7 +367,8 @@ export function createMergeNodesCommand(
   mergedLayer: LayerNode,
   targetParentId: string | null,
   targetIndex: number,
-  prevActiveId: string | null
+  prevActiveId: string | null,
+  label = "Merge Layers"
 ): Command {
   const beforeTl = cloneTimelineSnapshot(doc.getState().timeline);
   const beforeRoles = captureTimelineRoles(doc);
@@ -377,7 +380,7 @@ export function createMergeNodesCommand(
 
   return {
     id: crypto.randomUUID(),
-    label: "Merge Layers",
+    label,
     execute(): void {
       doc.insertNode(mergedLayer, targetParentId, targetIndex);
       const snapshots: Array<{
@@ -394,6 +397,7 @@ export function createMergeNodesCommand(
       if (removedSnapshots.length === 0) {
         removedSnapshots = snapshots;
       }
+      doc.setSelectedNodeIds([mergedLayer.id]);
       doc.setActiveNode(mergedLayer.id);
     },
     undo(): void {
@@ -404,6 +408,7 @@ export function createMergeNodesCommand(
       }
       restoreTimelineRoles(doc, beforeRoles);
       doc.setTimelineData(cloneTimelineSnapshot(beforeTl), true);
+      doc.setSelectedNodeIds(removedSnapshots.map((s) => s.node.id));
       doc.setActiveNode(prevActiveId);
     },
   };

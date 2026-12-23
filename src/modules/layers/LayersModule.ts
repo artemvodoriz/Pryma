@@ -5,6 +5,8 @@ import {
   buildUnifiedLayerBuffer,
   cloneExportCropZone,
   cloneLayerOverscan,
+  cloneShapeItem,
+  cloneShapeLayerData,
   compositeNodeTree,
   createDefaultEaseSide,
   evaluateOpacityAtFrame,
@@ -15,7 +17,9 @@ import {
   isDefaultHsb,
   isDefaultLevels,
   isInputFocused,
+  isShapeLayer,
   MASK_MODE_LABELS,
+  nextShapeItemId,
   resolveUiColor,
   setIcon,
   type BlendMode,
@@ -1455,6 +1459,7 @@ export class LayersModule implements PrymaModule {
       }
       this.isSyncingMultiSelection = true;
       try {
+        this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
         this.hub.doc.setActiveNode(source.id);
       } finally {
         this.isSyncingMultiSelection = false;
@@ -2284,6 +2289,7 @@ export class LayersModule implements PrymaModule {
         for (let i = lo; i <= hi; i++) {
           this.selectedIds.add(this.visibleNodeOrder[i]);
         }
+        this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
         this.hub.doc.setActiveNode(nodeId);
         this.updateSelectionClasses();
         return;
@@ -2295,12 +2301,14 @@ export class LayersModule implements PrymaModule {
         if (this.selectedIds.size > 1) {
           this.selectedIds.delete(nodeId);
           const next = Array.from(this.selectedIds)[0];
+          this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
           if (this.hub.doc.getState().activeNodeId === nodeId && next) {
             this.hub.doc.setActiveNode(next);
           }
         }
       } else {
         this.selectedIds.add(nodeId);
+        this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
         this.hub.doc.setActiveNode(nodeId);
       }
       this.lastClickedId = nodeId;
@@ -2311,6 +2319,7 @@ export class LayersModule implements PrymaModule {
     this.selectedIds.clear();
     this.selectedIds.add(nodeId);
     this.lastClickedId = nodeId;
+    this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
     this.hub.doc.setActiveNode(nodeId);
     this.updateSelectionClasses();
   }
@@ -2827,22 +2836,59 @@ export class LayersModule implements PrymaModule {
     const topmost = entries[entries.length - 1];
     const targetParentId = topmost.parentId;
     const targetIndex = topmost.index + 1;
-    const mergedLayer = this.hub.doc.createLayerNode(
-      topmost.node.name,
-      targetParentId
+    const allShapeLayers = entries.every(
+      (entry) => entry.node.kind === "layer" && isShapeLayer(entry.node)
     );
-    if (topmost.node.color) {
-      mergedLayer.color = topmost.node.color;
-    }
 
-    const selectedNodes = entries.map((entry) => entry.node);
-    compositeNodeTree(
-      selectedNodes,
-      mergedLayer.pixels,
-      state.width,
-      state.height,
-      1
-    );
+    let mergedLayer: LayerNode;
+    let mergeLabel = "Merge Layers";
+
+    if (allShapeLayers && isShapeLayer(topmost.node)) {
+      // Keep vector shapes editable when merging multiple shape layers together.
+      const mergedShape = cloneShapeLayerData(topmost.node.shape)!;
+      const seenItemIds = new Set<string>();
+      const combinedItems: typeof mergedShape.items = [];
+      for (const entry of entries) {
+        if (!isShapeLayer(entry.node)) continue;
+        for (const it of entry.node.shape.items) {
+          const cloned = cloneShapeItem(it);
+          if (seenItemIds.has(cloned.id)) {
+            cloned.id = nextShapeItemId(cloned.kind);
+          }
+          seenItemIds.add(cloned.id);
+          combinedItems.push(cloned);
+        }
+      }
+      mergedShape.items = combinedItems;
+      mergedLayer = this.hub.doc.createShapeLayerNode(
+        mergedShape,
+        topmost.node.name,
+        targetParentId
+      );
+      mergedLayer.opacity = topmost.node.opacity;
+      mergedLayer.blendMode = topmost.node.blendMode;
+      mergedLayer.maskMode = topmost.node.maskMode;
+      if (topmost.node.color) {
+        mergedLayer.color = topmost.node.color;
+      }
+      mergeLabel = "Merge Shape Layers";
+    } else {
+      mergedLayer = this.hub.doc.createLayerNode(
+        topmost.node.name,
+        targetParentId
+      );
+      if (topmost.node.color) {
+        mergedLayer.color = topmost.node.color;
+      }
+      const selectedNodes = entries.map((entry) => entry.node);
+      compositeNodeTree(
+        selectedNodes,
+        mergedLayer.pixels,
+        state.width,
+        state.height,
+        1
+      );
+    }
 
     this.hub.history.execute(
       createMergeNodesCommand(
@@ -2851,7 +2897,8 @@ export class LayersModule implements PrymaModule {
         mergedLayer,
         targetParentId,
         targetIndex,
-        state.activeNodeId
+        state.activeNodeId,
+        mergeLabel
       )
     );
 
@@ -2860,6 +2907,7 @@ export class LayersModule implements PrymaModule {
     this.lastClickedId = mergedLayer.id;
     this.hub.doc.setSelectedNodeIds([mergedLayer.id]);
     this.renderTree();
+    this.emitSelectionChanged();
   }
 
   private handleGroupSelected(): void {
@@ -2888,7 +2936,9 @@ export class LayersModule implements PrymaModule {
     this.selectedIds.clear();
     this.selectedIds.add(folder.id);
     this.lastClickedId = folder.id;
+    this.hub.doc.setSelectedNodeIds([folder.id]);
     this.renderTree();
+    this.emitSelectionChanged();
   }
 
   private handleUngroupFolder(folder: FolderNode): void {

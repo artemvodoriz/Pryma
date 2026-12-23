@@ -837,6 +837,534 @@ export interface ShapeSegmentHit {
 }
 
 /**
+ * Returns true if the anchor has at least one Bezier handle.
+ */
+export function hasBezierHandles(anchor: ShapeAnchor): boolean {
+  return anchor.inHandle !== null || anchor.outHandle !== null;
+}
+
+/**
+ * Returns true if an open path can be closed into a valid shape.
+ * Requires 3+ anchors, or 2 anchors when at least one has a Bezier handle.
+ */
+export function canCloseShapePath(path: ShapePathItem): boolean {
+  if (path.closed) return false;
+  if (path.anchors.length >= 3) return true;
+  if (path.anchors.length === 2) {
+    return path.anchors.some(hasBezierHandles);
+  }
+  return false;
+}
+
+function polygonArea(points: ShapeVec2[]): number {
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+/**
+ * Closes a path and, for a 2-point Bezier path whose handles lie flat along
+ * the chord (zero enclosed area), offsets existing handles perpendicular to
+ * the chord so closing forms a visible curved shape instead of a flat line.
+ */
+export function closeShapePath(path: ShapePathItem): void {
+  path.closed = true;
+  if (path.anchors.length !== 2) return;
+
+  const [a, b] = path.anchors;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const chordLen = Math.hypot(dx, dy);
+  if (chordLen < 1) return;
+
+  const flat = flattenShapeItem(path, 0.5);
+  const minArea = Math.max(0.5, chordLen * 0.15);
+  if (flat.points.length >= 3 && polygonArea(flat.points) >= minArea) {
+    return;
+  }
+
+  const nx = -dy / chordLen;
+  const ny = dx / chordLen;
+  const bow = Math.max(4, chordLen * 0.25);
+
+  const nudgeAnchor = (anchor: ShapeAnchor, sideSign: 1 | -1): void => {
+    if (!hasBezierHandles(anchor)) return;
+
+    // Always place both symmetric perpendicular handles so both the original
+    // segment and the newly added closing segment get their own Bezier handle.
+    // Flip normal sign on anchor `b` so `a.outHandle`/`b.inHandle` arch together
+    // on one side and `b.outHandle`/`a.inHandle` arch together on the opposite side.
+    const outX = nx * bow * sideSign;
+    const outY = ny * bow * sideSign;
+    anchor.outHandle = { x: anchor.x + outX, y: anchor.y + outY };
+    anchor.inHandle = { x: anchor.x - outX, y: anchor.y - outY };
+  };
+
+  nudgeAnchor(a, 1);
+  nudgeAnchor(b, -1);
+}
+
+/**
+ * Reverses an open path's anchor order and swaps each anchor's in/out handles
+ * so new points appended to the end continue from the original start node.
+ */
+export function reverseShapePath(path: ShapePathItem): void {
+  path.anchors.reverse();
+  for (const a of path.anchors) {
+    const prevIn = a.inHandle;
+    a.inHandle = a.outHandle;
+    a.outHandle = prevIn;
+  }
+}
+
+/**
+ * Deletes a single segment (`anchors[segmentIndex]` -> `anchors[(segmentIndex + 1) % n]`).
+ * - Closed paths open at the deleted segment (preserving the rest as one open path).
+ * - Open paths split into 0, 1, or 2 open paths (discarding fragments with < 2 anchors).
+ */
+export function deleteShapePathSegment(
+  path: ShapePathItem,
+  segmentIndex: number
+): ShapePathItem[] {
+  const n = path.anchors.length;
+  if (n < 2) return [];
+
+  if (path.closed) {
+    const start = (segmentIndex + 1) % n;
+    const reordered: ShapeAnchor[] = [];
+    for (let i = 0; i < n; i++) {
+      reordered.push(cloneShapeAnchor(path.anchors[(start + i) % n]));
+    }
+    reordered[0].inHandle = null;
+    reordered[reordered.length - 1].outHandle = null;
+    return [
+      {
+        ...path,
+        closed: false,
+        anchors: reordered,
+      },
+    ];
+  }
+
+  if (segmentIndex < 0 || segmentIndex >= n - 1) return [path];
+
+  const leftAnchors = path.anchors
+    .slice(0, segmentIndex + 1)
+    .map((a) => cloneShapeAnchor(a));
+  const rightAnchors = path.anchors
+    .slice(segmentIndex + 1)
+    .map((a) => cloneShapeAnchor(a));
+
+  if (leftAnchors.length > 0) {
+    leftAnchors[leftAnchors.length - 1].outHandle = null;
+  }
+  if (rightAnchors.length > 0) {
+    rightAnchors[0].inHandle = null;
+  }
+
+  const result: ShapePathItem[] = [];
+  if (leftAnchors.length >= 2) {
+    result.push({
+      ...path,
+      closed: false,
+      anchors: leftAnchors,
+    });
+  }
+  if (rightAnchors.length >= 2) {
+    result.push({
+      ...path,
+      id: result.length === 0 ? path.id : nextShapeItemId("path"),
+      closed: false,
+      anchors: rightAnchors,
+    });
+  }
+  return result;
+}
+
+function cleanClosedPolygon(points: ShapeVec2[]): ShapeVec2[] {
+  const out: ShapeVec2[] = [];
+  for (const p of points) {
+    if (
+      out.length === 0 ||
+      Math.hypot(p.x - out[out.length - 1].x, p.y - out[out.length - 1].y) > 1e-4
+    ) {
+      out.push({ x: p.x, y: p.y });
+    }
+  }
+  while (
+    out.length > 1 &&
+    Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 1e-4
+  ) {
+    out.pop();
+  }
+  return out;
+}
+
+function shapeItemHasCurves(item: ShapeItem): boolean {
+  if (item.kind === "ellipse") return true;
+  if (item.kind === "path") {
+    return item.anchors.some((a) => a.inHandle !== null || a.outHandle !== null);
+  }
+  return false;
+}
+
+function quantizePointKey(p: ShapeVec2): string {
+  return `${Math.round(p.x * 1000)},${Math.round(p.y * 1000)}`;
+}
+
+function perpendicularDistance(
+  p: ShapeVec2,
+  a: ShapeVec2,
+  b: ShapeVec2
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= 1e-9) return Math.hypot(p.x - a.x, p.y - a.y);
+  return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+}
+
+function simplifyPolylineRdp(points: ShapeVec2[], eps: number): ShapeVec2[] {
+  if (points.length <= 2) return points;
+  let maxDist = -1;
+  let splitIdx = 0;
+  const first = points[0];
+  const last = points[points.length - 1];
+  for (let i = 1; i < points.length - 1; i++) {
+    const d = perpendicularDistance(points[i], first, last);
+    if (d > maxDist) {
+      maxDist = d;
+      splitIdx = i;
+    }
+  }
+  if (maxDist <= eps) return [first, last];
+  const left = simplifyPolylineRdp(points.slice(0, splitIdx + 1), eps);
+  const right = simplifyPolylineRdp(points.slice(splitIdx), eps);
+  return [...left.slice(0, -1), ...right];
+}
+
+function simplifyClosedLoop(points: ShapeVec2[], eps: number): ShapeVec2[] {
+  let pts = cleanClosedPolygon(points);
+  if (pts.length <= 3) return pts;
+
+  // Pass 1: remove strictly collinear vertices around the closed ring.
+  let changed = true;
+  while (changed && pts.length > 3) {
+    changed = false;
+    const next: ShapeVec2[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i - 1 + pts.length) % pts.length];
+      const curr = pts[i];
+      const nxt = pts[(i + 1) % pts.length];
+      if (perpendicularDistance(curr, prev, nxt) <= 1e-3) {
+        changed = true;
+      } else {
+        next.push(curr);
+      }
+    }
+    pts = next;
+  }
+
+  // Pass 2: gentle RDP simplification for merged curved contours.
+  if (eps > 0.02 && pts.length > 4) {
+    // Split ring at the two farthest vertices so RDP preserves overall silhouette.
+    let idxA = 0;
+    let idxB = 0;
+    let bestD = -1;
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        const d = Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y);
+        if (d > bestD) {
+          bestD = d;
+          idxA = i;
+          idxB = j;
+        }
+      }
+    }
+    const chain1: ShapeVec2[] = [];
+    for (let i = idxA; ; i = (i + 1) % pts.length) {
+      chain1.push(pts[i]);
+      if (i === idxB) break;
+    }
+    const chain2: ShapeVec2[] = [];
+    for (let i = idxB; ; i = (i + 1) % pts.length) {
+      chain2.push(pts[i]);
+      if (i === idxA) break;
+    }
+    const s1 = simplifyPolylineRdp(chain1, eps);
+    const s2 = simplifyPolylineRdp(chain2, eps);
+    pts = cleanClosedPolygon([...s1.slice(0, -1), ...s2.slice(0, -1)]);
+  }
+
+  return pts;
+}
+
+/**
+ * Merges 2+ closed shape items into unified vector `ShapePathItem` contour(s)
+ * by evaluating their boolean stack (`boolOp`: union / subtract / intersect / exclude).
+ * Exact segment-splitting + boundary-walk handles overlaps, collinear edges, holes,
+ * and nested shapes without external dependencies.
+ */
+export function mergeShapeItemsToPaths(items: ShapeItem[]): ShapePathItem[] {
+  const closedItems = items.filter((it) =>
+    it.kind === "path" ? it.closed && it.anchors.length >= 2 : true
+  );
+  if (closedItems.length < 2) return [];
+
+  const hasCurves = closedItems.some(shapeItemHasCurves);
+  const flatTol = hasCurves ? 0.25 : 0.5;
+  const polys: Array<{ pts: ShapeVec2[]; boolOp: ShapeBoolOp }> = [];
+  for (const item of closedItems) {
+    const flat = flattenShapeItem(item, flatTol);
+    const cleaned = cleanClosedPolygon(flat.points);
+    if (flat.closed && cleaned.length >= 3) {
+      polys.push({ pts: cleaned, boolOp: item.boolOp });
+    }
+  }
+  if (polys.length < 2) return [];
+
+  const evalCombined = (x: number, y: number): boolean => {
+    let inside = false;
+    for (let i = 0; i < polys.length; i++) {
+      const hit = pointInPolygonEvenOdd(x, y, polys[i].pts);
+      if (i === 0) {
+        inside = hit;
+      } else {
+        switch (polys[i].boolOp) {
+          case "union":
+            inside = inside || hit;
+            break;
+          case "subtract":
+            inside = inside && !hit;
+            break;
+          case "intersect":
+            inside = inside && hit;
+            break;
+          case "exclude":
+            inside = inside !== hit;
+            break;
+        }
+      }
+    }
+    return inside;
+  };
+
+  interface RawEdge {
+    a: ShapeVec2;
+    b: ShapeVec2;
+    polyIndex: number;
+    splits: number[];
+  }
+  const edges: RawEdge[] = [];
+  for (let pIdx = 0; pIdx < polys.length; pIdx++) {
+    const pts = polys[pIdx].pts;
+    for (let i = 0; i < pts.length; i++) {
+      edges.push({
+        a: pts[i],
+        b: pts[(i + 1) % pts.length],
+        polyIndex: pIdx,
+        splits: [0, 1],
+      });
+    }
+  }
+
+  // Pairwise segment intersection (including collinear overlaps).
+  const addSplit = (arr: number[], t: number) => {
+    if (t <= 1e-7 || t >= 1 - 1e-7) return;
+    for (const existing of arr) {
+      if (Math.abs(existing - t) <= 1e-6) return;
+    }
+    arr.push(t);
+  };
+
+  for (let i = 0; i < edges.length; i++) {
+    const e1 = edges[i];
+    const d1x = e1.b.x - e1.a.x;
+    const d1y = e1.b.y - e1.a.y;
+    const len1Sq = d1x * d1x + d1y * d1y;
+    if (len1Sq <= 1e-12) continue;
+
+    for (let j = i + 1; j < edges.length; j++) {
+      const e2 = edges[j];
+      if (e1.polyIndex === e2.polyIndex) continue;
+      const d2x = e2.b.x - e2.a.x;
+      const d2y = e2.b.y - e2.a.y;
+      const len2Sq = d2x * d2x + d2y * d2y;
+      if (len2Sq <= 1e-12) continue;
+
+      const cross = d1x * d2y - d1y * d2x;
+      const acx = e2.a.x - e1.a.x;
+      const acy = e2.a.y - e1.a.y;
+
+      if (Math.abs(cross) > 1e-9) {
+        const t = (acx * d2y - acy * d2x) / cross;
+        const u = (acx * d1y - acy * d1x) / cross;
+        if (t >= -1e-7 && t <= 1 + 1e-7 && u >= -1e-7 && u <= 1 + 1e-7) {
+          addSplit(e1.splits, t);
+          addSplit(e2.splits, u);
+        }
+      } else {
+        // Collinear overlap check
+        const area = Math.abs(acx * d1y - acy * d1x);
+        if (area <= 1e-6 * Math.sqrt(len1Sq)) {
+          addSplit(e1.splits, (acx * d1x + acy * d1y) / len1Sq);
+          addSplit(
+            e1.splits,
+            ((e2.b.x - e1.a.x) * d1x + (e2.b.y - e1.a.y) * d1y) / len1Sq
+          );
+          addSplit(e2.splits, (-acx * d2x - acy * d2y) / len2Sq);
+          addSplit(
+            e2.splits,
+            ((e1.b.x - e2.a.x) * d2x + (e1.b.y - e2.a.y) * d2y) / len2Sq
+          );
+        }
+      }
+    }
+  }
+
+  // Build deduplicated atomic boundary segments oriented with interior on the left.
+  interface DirEdge {
+    a: ShapeVec2;
+    b: ShapeVec2;
+    ak: string;
+    bk: string;
+    used: boolean;
+  }
+  const seenUndirected = new Set<string>();
+  const boundary: DirEdge[] = [];
+
+  for (const e of edges) {
+    e.splits.sort((x, y) => x - y);
+    for (let k = 0; k < e.splits.length - 1; k++) {
+      const t0 = e.splits[k];
+      const t1 = e.splits[k + 1];
+      if (t1 - t0 <= 1e-7) continue;
+      const p: ShapeVec2 = {
+        x: e.a.x + (e.b.x - e.a.x) * t0,
+        y: e.a.y + (e.b.y - e.a.y) * t0,
+      };
+      const q: ShapeVec2 = {
+        x: e.a.x + (e.b.x - e.a.x) * t1,
+        y: e.a.y + (e.b.y - e.a.y) * t1,
+      };
+      const pk = quantizePointKey(p);
+      const qk = quantizePointKey(q);
+      if (pk === qk) continue;
+      const undirKey = pk < qk ? `${pk}|${qk}` : `${qk}|${pk}`;
+      if (seenUndirected.has(undirKey)) continue;
+      seenUndirected.add(undirKey);
+
+      const dx = q.x - p.x;
+      const dy = q.y - p.y;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-6) continue;
+      const mx = (p.x + q.x) * 0.5;
+      const my = (p.y + q.y) * 0.5;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const eps = Math.min(1e-3, len * 0.25);
+
+      const inLeft = evalCombined(mx + nx * eps, my + ny * eps);
+      const inRight = evalCombined(mx - nx * eps, my - ny * eps);
+      if (inLeft === inRight) continue;
+
+      if (inLeft) {
+        boundary.push({ a: p, b: q, ak: pk, bk: qk, used: false });
+      } else {
+        boundary.push({ a: q, b: p, ak: qk, bk: pk, used: false });
+      }
+    }
+  }
+
+  // Stitch directed boundary edges into closed loops.
+  const outgoing = new Map<string, DirEdge[]>();
+  for (const e of boundary) {
+    let arr = outgoing.get(e.ak);
+    if (!arr) {
+      arr = [];
+      outgoing.set(e.ak, arr);
+    }
+    arr.push(e);
+  }
+
+  const loops: ShapeVec2[][] = [];
+  for (const startEdge of boundary) {
+    if (startEdge.used) continue;
+    startEdge.used = true;
+    const pts: ShapeVec2[] = [startEdge.a];
+    let cur = startEdge;
+    let guard = 0;
+
+    while (guard++ <= boundary.length + 2) {
+      if (cur.bk === startEdge.ak) break;
+      pts.push(cur.b);
+      const candidates = (outgoing.get(cur.bk) ?? []).filter((c) => !c.used);
+      if (candidates.length === 0) break;
+
+      let chosen = candidates[0];
+      if (candidates.length > 1) {
+        // Choose sharpest left turn so touching corners never cross into figure-8s.
+        const inAngle = Math.atan2(cur.b.y - cur.a.y, cur.b.x - cur.a.x);
+        let bestTurn = Infinity;
+        for (const c of candidates) {
+          const outAngle = Math.atan2(c.b.y - c.a.y, c.b.x - c.a.x);
+          let turn = outAngle - inAngle;
+          while (turn <= -Math.PI) turn += Math.PI * 2;
+          while (turn > Math.PI) turn -= Math.PI * 2;
+          if (turn < bestTurn) {
+            bestTurn = turn;
+            chosen = c;
+          }
+        }
+      }
+      chosen.used = true;
+      cur = chosen;
+    }
+
+    const simplified = simplifyClosedLoop(pts, hasCurves ? 0.3 : 0.01);
+    if (simplified.length >= 3) {
+      loops.push(simplified);
+    }
+  }
+
+  const signedArea = (pts: ShapeVec2[]): number => {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      sum += a.x * b.y - b.x * a.y;
+    }
+    return sum * 0.5;
+  };
+
+  // Place outer contours (positive signed area) before holes (negative signed area)
+  // so hole loops subtract cleanly from their enclosing outer contour.
+  const ranked = loops
+    .map((pts) => ({ pts, area: signedArea(pts) }))
+    .sort((a, b) => b.area - a.area);
+
+  const baseOp = closedItems[0].boolOp;
+  return ranked.map((entry, idx) => ({
+    id: nextShapeItemId("path"),
+    name: ranked.length > 1 ? `Merged Path ${idx + 1}` : "Merged Shape",
+    kind: "path",
+    visible: true,
+    boolOp: entry.area < 0 ? "subtract" : idx === 0 ? baseOp : "union",
+    closed: true,
+    anchors: entry.pts.map((p) => ({
+      x: p.x,
+      y: p.y,
+      inHandle: null,
+      outHandle: null,
+    })),
+  }));
+}
+
+/**
  * Hit-tests the visible outline segments of shape items (including primitives
  * evaluated via `primitiveToPathItem`, matching the rendered Pen overlay).
  */

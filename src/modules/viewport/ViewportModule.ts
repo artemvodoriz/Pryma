@@ -34,13 +34,17 @@ import {
   CURSOR_PEN_ADD,
   CURSOR_PEN_CLOSE,
   CURSOR_PEN_HANDLE,
+  CURSOR_PEN_MARQUEE,
   CURSOR_PEN_MOVE,
   CURSOR_PEN_SELECT,
+  CURSOR_PEN_SUBTRACT,
   CURSOR_PENCIL,
   CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
   CURSOR_ZOOM_OUT,
   DEFAULT_GUIDE_COLOR,
+  canCloseShapePath,
+  evalCubicBezier,
   evaluateTimelineOverrides,
   hitTestShapeSegment,
   findGuideAtViewportPoint,
@@ -52,6 +56,7 @@ import {
   getSymmetryAxesFlags,
   GUIDE_FLAG_FONT,
   isAngledGuide,
+  isShapeLayer,
   mirrorShapeItemWithSymmetry,
   normalizeGridGuidelineDiag,
   resolveExportCropZoneRect,
@@ -156,6 +161,8 @@ export class ViewportModule implements PrymaModule {
   private onionRange: OnionSkinRange = getOnionSkinPrefs().range;
   private onionColors: OnionSkinColorPreset = getOnionSkinPrefs().colors;
   private shapePreview: CoreEventMap["shapes:preview"] = null;
+  private selectedShapeItemLayerId: string | null = null;
+  private selectedShapeItemIds = new Set<string>();
   private shapeToolStyle: {
     antiAliased: boolean;
     fill: ShapeFillStyle;
@@ -224,6 +231,9 @@ export class ViewportModule implements PrymaModule {
   private cursorInViewport = false;
   private mouseViewX = 0;
   private mouseViewY = 0;
+  private lastClientX = -1;
+  private lastClientY = -1;
+  private hasPointerPos = false;
   private eyedropperSide: "left" | "right" = "left";
   private eyedropperMode: EyedropperSampleMode = "composite";
   private isTemporaryTool = false;
@@ -248,6 +258,7 @@ export class ViewportModule implements PrymaModule {
   private guidePreviewCursor: { x: number; y: number } | null = null;
   private guidesVisible = true;
   private hoveredGuideId: string | null = null;
+  private guideHoverCursor: string | null = null;
   private symmetryEditMode = false;
   private selectedCropZoneNodeId: string | null = null;
   private cropZoneRectCache = new Map<string, Rect>();
@@ -523,6 +534,7 @@ export class ViewportModule implements PrymaModule {
       } else {
         this.fitToViewport();
       }
+      this.updateCursorStyle();
       this.scheduleRender();
     };
 
@@ -574,6 +586,7 @@ export class ViewportModule implements PrymaModule {
         this.isTemporaryTool = temporary;
         if (toolId !== "move") {
           this.hoveredGuideId = null;
+          this.guideHoverCursor = null;
         }
         if (toolId !== "pen") {
           this.penHoverCursor = null;
@@ -584,10 +597,29 @@ export class ViewportModule implements PrymaModule {
           this.zoomGroup.style.display = isZoom ? "flex" : "none";
           this.fitButton.style.display = isZoom ? "inline-block" : "none";
         }
+        if (this.hasPointerPos) {
+          if (toolId === "move") {
+            this.updateGuideHoverCursor(this.lastClientX, this.lastClientY);
+          } else if (toolId === "pen") {
+            this.updatePenHoverCursor(this.lastClientX, this.lastClientY);
+          }
+        }
         this.updateCursorStyle();
         this.scheduleRender();
       }),
+      this.hub.events.on("tabs:changed", () => {
+        this.hoveredGuideId = null;
+        this.guideHoverCursor = null;
+        this.symmetryHoverCursor = null;
+        this.penHoverCursor = null;
+        this.penDragCursorLock = null;
+        this.updateCursorStyle();
+      }),
       this.hub.events.on("layer:selected", () => {
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layers:selection-changed", () => {
         this.updateCursorStyle();
         this.scheduleRender();
       }),
@@ -711,11 +743,20 @@ export class ViewportModule implements PrymaModule {
               !guides.some((g) => g.id === this.hoveredGuideId))
           ) {
             this.hoveredGuideId = null;
+            this.guideHoverCursor = null;
+          }
+          if (this.hasPointerPos && this.activeTool === "move") {
+            this.updateGuideHoverCursor(this.lastClientX, this.lastClientY);
+          } else {
+            this.updateCursorStyle();
           }
           this.scheduleRender();
         }
       ),
       this.hub.events.on("symmetry:changed", () => {
+        if (this.symmetryEditMode && this.hasPointerPos) {
+          this.updateSymmetryHoverCursor(this.lastClientX, this.lastClientY);
+        }
         this.scheduleRender();
       }),
       this.hub.events.on("crop-zones:selected", ({ nodeId }) => {
@@ -724,26 +765,48 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("layer:updated", () => {
         this.cropZoneCacheDirty = true;
+        this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("layer:added", () => {
         this.cropZoneCacheDirty = true;
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("layer:reordered", () => {
+        this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("layer:removed", () => {
         this.cropZoneCacheDirty = true;
+        this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("symmetry:edit-mode", ({ active }) => {
         this.symmetryEditMode = active;
         if (!active) {
           this.symmetryHoverCursor = null;
+        } else if (this.hasPointerPos) {
+          this.updateSymmetryHoverCursor(this.lastClientX, this.lastClientY);
         }
         this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("shapes:preview", (preview) => {
         this.shapePreview = preview;
+        if (this.activeTool === "pen") {
+          if (this.hasPointerPos) {
+            this.updatePenHoverCursor(this.lastClientX, this.lastClientY);
+          } else {
+            this.penHoverCursor = null;
+          }
+          this.updateCursorStyle();
+        }
+        this.scheduleRender();
+      }),
+      this.hub.events.on("shapes:select-items", ({ layerId, itemIds }) => {
+        this.selectedShapeItemLayerId = layerId;
+        this.selectedShapeItemIds = new Set(itemIds);
         this.scheduleRender();
       }),
       this.hub.events.on("shapes:tool-settings", (settings) => {
@@ -793,7 +856,14 @@ export class ViewportModule implements PrymaModule {
       }
 
       this.updateEyedropperSideFromEvent(e);
-      if (e.button === 0 && this.activeTool === "pen" && this.penHoverCursor) {
+      if (
+        e.button === 0 &&
+        this.activeTool === "pen" &&
+        this.penHoverCursor &&
+        !this.isCmdDown &&
+        !this.isShiftDown &&
+        !(this.isAltDown && !this.shapePreview?.draftPath)
+      ) {
         this.penDragCursorLock = this.penHoverCursor;
         this.updateCursorStyle();
       }
@@ -823,12 +893,29 @@ export class ViewportModule implements PrymaModule {
         return;
       }
 
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
+      this.hasPointerPos = true;
       this.updateCursorCoords(e.clientX, e.clientY);
       this.updateEyedropperSideFromEvent(e);
+      const nextCmdDown = e.metaKey || e.ctrlKey;
+      const modChanged =
+        this.isShiftDown !== e.shiftKey ||
+        this.isAltDown !== e.altKey ||
+        this.isMetaDown !== e.metaKey ||
+        this.isCtrlDown !== e.ctrlKey ||
+        this.isCmdDown !== nextCmdDown;
       this.isShiftDown = e.shiftKey;
+      this.isAltDown = e.altKey;
+      this.isMetaDown = e.metaKey;
+      this.isCtrlDown = e.ctrlKey;
+      this.isCmdDown = nextCmdDown;
       this.updateGuideHoverCursor(e.clientX, e.clientY);
       this.updateSymmetryHoverCursor(e.clientX, e.clientY);
       this.updatePenHoverCursor(e.clientX, e.clientY);
+      if (modChanged) {
+        this.updateCursorStyle();
+      }
       const rect = this.canvas.getBoundingClientRect();
       this.mouseViewX = e.clientX - rect.left;
       this.mouseViewY = e.clientY - rect.top;
@@ -860,6 +947,12 @@ export class ViewportModule implements PrymaModule {
       if (this.isPanning) {
         this.isPanning = false;
         document.body.classList.remove("pryma-cursor-grabbing");
+        this.lastClientX = e.clientX;
+        this.lastClientY = e.clientY;
+        this.hasPointerPos = true;
+        this.updateGuideHoverCursor(e.clientX, e.clientY);
+        this.updateSymmetryHoverCursor(e.clientX, e.clientY);
+        this.updatePenHoverCursor(e.clientX, e.clientY);
         this.updateCursorStyle();
         return;
       }
@@ -888,7 +981,20 @@ export class ViewportModule implements PrymaModule {
     };
 
     const onPointerLeave = () => {
+      this.hasPointerPos = false;
       this.clearGuideHover();
+      let hoverChanged = false;
+      if (this.symmetryHoverCursor !== null) {
+        this.symmetryHoverCursor = null;
+        hoverChanged = true;
+      }
+      if (this.penHoverCursor !== null) {
+        this.penHoverCursor = null;
+        hoverChanged = true;
+      }
+      if (hoverChanged) {
+        this.updateCursorStyle();
+      }
       if (this.cursorInViewport || this.cursorInside) {
         this.cursorInViewport = false;
         this.cursorInside = false;
@@ -922,7 +1028,13 @@ export class ViewportModule implements PrymaModule {
       this.setZoom(nextZoom);
       this.panX = Math.round(mouseX - docX * this.zoom);
       this.panY = Math.round(mouseY - docY * this.zoom);
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
+      this.hasPointerPos = true;
       this.updateCursorCoords(e.clientX, e.clientY);
+      this.updateGuideHoverCursor(e.clientX, e.clientY);
+      this.updateSymmetryHoverCursor(e.clientX, e.clientY);
+      this.updatePenHoverCursor(e.clientX, e.clientY);
       this.scheduleRender();
     };
 
@@ -954,7 +1066,7 @@ export class ViewportModule implements PrymaModule {
       e.preventDefault();
       if (!this.isSpaceDown) {
         this.isSpaceDown = true;
-        this.hoveredGuideId = null;
+        this.clearGuideHover();
         this.spacePressTime = performance.now();
         this.spaceUsedPan = false;
         this.updateCursorStyle();
@@ -1201,11 +1313,11 @@ export class ViewportModule implements PrymaModule {
     const { exactX, exactY } = this.clientToDocCoords(clientX, clientY);
     const hitR = 10 / Math.max(0.25, this.zoom);
 
-    // When drafting a path with 3+ anchors, show close cursor over anchor #0.
+    // When drafting a path that can close, show close cursor over anchor #0.
     if (this.shapePreview.draftPath) {
       const draft = this.shapePreview.draftPath;
       let nextCursor: string | null = null;
-      if (draft.anchors.length >= 3) {
+      if (canCloseShapePath(draft)) {
         const first = draft.anchors[0];
         if (Math.hypot(exactX - first.x, exactY - first.y) <= hitR) {
           nextCursor = CURSOR_PEN_CLOSE;
@@ -1263,9 +1375,16 @@ export class ViewportModule implements PrymaModule {
   }
 
   private clearGuideHover(): void {
+    const hadHover = this.hoveredGuideId !== null || this.guideHoverCursor !== null;
     if (this.hoveredGuideId !== null) {
       this.hoveredGuideId = null;
       this.scheduleRender();
+    }
+    if (this.guideHoverCursor !== null) {
+      this.guideHoverCursor = null;
+    }
+    if (hadHover) {
+      this.updateCursorStyle();
     }
   }
 
@@ -1314,18 +1433,18 @@ export class ViewportModule implements PrymaModule {
       this.scheduleRender();
     }
 
-    if (hit) {
-      if (isAngledGuide(hit.guide)) {
-        this.setCanvasCursor(CURSOR_MOVE);
-      } else if (hit.guide.axis === "x") {
-        this.setCanvasCursor(CURSOR_EW_RESIZE);
-      } else {
-        this.setCanvasCursor(CURSOR_NS_RESIZE);
-      }
-      return;
-    }
+    const nextGuideCursor = hit
+      ? isAngledGuide(hit.guide)
+        ? CURSOR_MOVE
+        : hit.guide.axis === "x"
+          ? CURSOR_EW_RESIZE
+          : CURSOR_NS_RESIZE
+      : null;
 
-    this.updateCursorStyle();
+    if (nextGuideCursor !== this.guideHoverCursor) {
+      this.guideHoverCursor = nextGuideCursor;
+      this.updateCursorStyle();
+    }
   }
 
   private isFolderBlockedForTool(): boolean {
@@ -1454,6 +1573,8 @@ export class ViewportModule implements PrymaModule {
       nextCursor = CURSOR_NWSE_RESIZE;
     } else if (this.activeTool === "move" && this.moveAxisLock === "nesw") {
       nextCursor = CURSOR_NESW_RESIZE;
+    } else if (this.activeTool === "move" && this.guideHoverCursor) {
+      nextCursor = this.guideHoverCursor;
     } else if (this.activeTool === "lasso") {
       const poly = this.lassoPolygonal !== this.isCmdDown;
       const effectiveMode = this.isShiftDown
@@ -1472,9 +1593,11 @@ export class ViewportModule implements PrymaModule {
       if (this.penDragCursorLock) {
         nextCursor = this.penDragCursorLock;
       } else if (this.isCmdDown) {
-        nextCursor = CURSOR_MARQUEE;
+        nextCursor = CURSOR_PEN_MARQUEE;
       } else if (this.isShiftDown) {
         nextCursor = CURSOR_PEN_SELECT;
+      } else if (this.isAltDown && !this.shapePreview?.draftPath) {
+        nextCursor = CURSOR_PEN_SUBTRACT;
       } else if (this.penHoverCursor) {
         nextCursor = this.penHoverCursor;
       } else {
@@ -1753,6 +1876,8 @@ export class ViewportModule implements PrymaModule {
     // 6.7. Vector Shapes / Pen live preview and handle overlay
     if (this.shapePreview) {
       this.renderShapeOverlay(ctx, state, drawX, drawY, drawW, drawH);
+    } else if (!this.transformOverlay && !this.cropOverlay?.active) {
+      this.renderSelectedShapeLayerOverlay(ctx, drawX, drawY);
     }
 
     // 7. Transform bounding box OR Crop frame OR live brush resize preview OR active pixel cursor
@@ -2476,6 +2601,91 @@ export class ViewportModule implements PrymaModule {
     }
   }
 
+  private renderSelectedShapeLayerOverlay(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number
+  ): void {
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+    const activeId = this.hub.doc.getState().activeNodeId;
+    const ids = selectedIds.length > 0 ? selectedIds : activeId ? [activeId] : [];
+    if (ids.length === 0) return;
+
+    const toScreenX = (x: number) => drawX + x * this.zoom;
+    const toScreenY = (y: number) => drawY + y * this.zoom;
+
+    for (const id of ids) {
+      const node = this.hub.doc.findNode(id);
+      if (
+        !node ||
+        !isShapeLayer(node) ||
+        !node.visible ||
+        this.hub.doc.isHiddenByAncestor(node)
+      ) {
+        continue;
+      }
+
+      for (const item of node.shape.items) {
+        if (!item.visible) continue;
+        const isItemSelected =
+          this.selectedShapeItemLayerId === node.id &&
+          this.selectedShapeItemIds.has(item.id);
+        const flat = flattenShapeItem(item, 0.25);
+        if (flat.points.length >= 2) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(toScreenX(flat.points[0].x), toScreenY(flat.points[0].y));
+          for (let i = 1; i < flat.points.length; i++) {
+            ctx.lineTo(toScreenX(flat.points[i].x), toScreenY(flat.points[i].y));
+          }
+          if (flat.closed) ctx.closePath();
+
+          if (item.boolOp === "subtract") {
+            ctx.strokeStyle = "#f87171";
+            ctx.setLineDash([4, 3]);
+          } else if (item.boolOp === "exclude") {
+            ctx.strokeStyle = "#c084fc";
+            ctx.setLineDash([4, 3]);
+          } else if (item.boolOp === "intersect") {
+            ctx.strokeStyle = "#fbbf24";
+            ctx.setLineDash([3, 2]);
+          } else {
+            ctx.strokeStyle = isItemSelected
+              ? "#38bdf8"
+              : "rgba(79, 143, 247, 0.85)";
+          }
+          ctx.lineWidth = isItemSelected ? 2 : 1;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
+        ctx.save();
+        ctx.fillStyle = isItemSelected ? "#38bdf8" : "#ffffff";
+        ctx.strokeStyle = isItemSelected ? "#0f172a" : "#2563eb";
+        ctx.lineWidth = 1.25;
+        for (const a of pathItem.anchors) {
+          const ax = toScreenX(a.x);
+          const ay = toScreenY(a.y);
+          const isSmooth = Boolean(a.inHandle || a.outHandle);
+          if (isSmooth) {
+            ctx.beginPath();
+            ctx.arc(ax, ay, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            const r = 3.2;
+            ctx.beginPath();
+            ctx.rect(ax - r, ay - r, r * 2, r * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+  }
+
   private renderShapeOverlay(
     ctx: CanvasRenderingContext2D,
     state: DocumentState,
@@ -2602,8 +2812,8 @@ export class ViewportModule implements PrymaModule {
           ctx.stroke();
         }
 
-        // Highlight ring when hovering first anchor to close draft path (requires 3+ anchors).
-        if (isDraft && i === 0 && pathItem.anchors.length >= 3 && isHovered) {
+        // Highlight ring when hovering first anchor to close draft path.
+        if (isDraft && i === 0 && canCloseShapePath(pathItem) && isHovered) {
           ctx.beginPath();
           ctx.arc(ax, ay, 7.5, 0, Math.PI * 2);
           ctx.strokeStyle = "#38bdf8";
@@ -2639,7 +2849,47 @@ export class ViewportModule implements PrymaModule {
       if (!item.visible) continue;
       const isAct = item.id === preview.activeItemId;
       strokeItemOutline(item, isAct);
-      if (this.activeTool === "pen") {
+    }
+    if (this.activeTool === "pen" && preview.hoveredSegment) {
+      const seg = preview.hoveredSegment;
+      const rawItem = preview.items.find((it) => it.id === seg.itemId && it.visible);
+      if (rawItem) {
+        const pathItem = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
+        const segCount = pathItem.closed
+          ? pathItem.anchors.length
+          : pathItem.anchors.length - 1;
+        if (seg.segmentIndex >= 0 && seg.segmentIndex < segCount) {
+          const a = pathItem.anchors[seg.segmentIndex];
+          const b = pathItem.anchors[(seg.segmentIndex + 1) % pathItem.anchors.length];
+          const steps = a.outHandle || b.inHandle ? 24 : 1;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(toScreenX(a.x), toScreenY(a.y));
+          if (steps === 1) {
+            ctx.lineTo(toScreenX(b.x), toScreenY(b.y));
+          } else {
+            const p0 = { x: a.x, y: a.y };
+            const p1 = a.outHandle ?? p0;
+            const p3 = { x: b.x, y: b.y };
+            const p2 = b.inHandle ?? p3;
+            for (let k = 1; k <= steps; k++) {
+              const pt = evalCubicBezier(p0, p1, p2, p3, k / steps);
+              ctx.lineTo(toScreenX(pt.x), toScreenY(pt.y));
+            }
+          }
+          ctx.strokeStyle = "#38bdf8";
+          ctx.globalAlpha = 0.85;
+          ctx.lineWidth = 2.5;
+          ctx.lineCap = "round";
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    for (const item of preview.items) {
+      if (!item.visible) continue;
+      const isAct = item.id === preview.activeItemId;
+      if (this.activeTool === "pen" || this.activeTool === "shapes") {
         drawPathControls(item, false, isAct, item.id === preview.hoveredItemId);
       }
     }
