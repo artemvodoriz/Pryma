@@ -1,0 +1,1240 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  attachLabelScrub,
+  cloneExportCropZone,
+  cloneExportZoneSettings,
+  createDefaultExportSettings,
+  createSegmentedToggle,
+  createToggleSwitch,
+  getIconSvg,
+  normalizeExportSubfolder,
+  renderExportFrames,
+  resolveExportFrameRange,
+  resolveExportTargetRect,
+  resolveUiColor,
+  sanitizeExportPathSegment,
+  setIcon,
+  suggestExportSubfolder,
+  type DocumentNode,
+  type DocumentState,
+  type ExportFormat,
+  type ExportFrameSource,
+  type ExportGifLoopMode,
+  type ExportSpriteLayoutMode,
+  type ExportZoneSettings,
+  type PrymaHub,
+  type PrymaModule,
+  type SegmentedToggleHandle,
+  type ToggleSwitchHandle,
+} from "../../core";
+import { encodeGif } from "./gifEncoder";
+import { encodeFramePng, formatSequenceFileName } from "./pngSequence";
+import { encodeSpriteSheetPng, resolveSpriteSheetGrid } from "./spritesheetEncoder";
+
+const FULL_CANVAS_ID = "__full_canvas__";
+const DEFAULT_ZONE_COLOR = "#649AF2";
+
+interface ExportTreeEntry {
+  node: DocumentNode;
+  depth: number;
+  hasOwnZone: boolean;
+  /** IDs of all crop-zone nodes contained in this subtree (including self if `hasOwnZone`). */
+  descendantZoneIds: string[];
+  children: ExportTreeEntry[];
+}
+
+function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function getParentDirectory(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  if (idx <= 0) return filePath;
+  return filePath.slice(0, idx);
+}
+
+function joinExportPath(baseDir: string, subfolder: string, fileName: string): string {
+  const sep = baseDir.includes("\\") ? "\\" : "/";
+  const trimmedBase = baseDir.replace(/[\\/]+$/, "");
+  const cleanSub = normalizeExportSubfolder(subfolder);
+  if (!cleanSub) {
+    return `${trimmedBase}${sep}${fileName}`;
+  }
+  const subParts = cleanSub.split("/").join(sep);
+  return `${trimmedBase}${sep}${subParts}${sep}${fileName}`;
+}
+
+function triggerBrowserDownload(bytes: Uint8Array, fileName: string, mime: string): void {
+  const copy = new Uint8Array(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Builds a minimal display tree (top-to-bottom like Layers) containing only
+ * nodes that have a cropZone or contain descendant nodes with cropZones.
+ */
+function buildExportTree(nodes: DocumentNode[], depth = 0): ExportTreeEntry[] {
+  const out: ExportTreeEntry[] = [];
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i];
+    const hasOwnZone = Boolean(node.cropZone);
+    const children =
+      node.kind === "folder" ? buildExportTree(node.children, depth + 1) : [];
+    const descendantZoneIds: string[] = [];
+    if (hasOwnZone) descendantZoneIds.push(node.id);
+    for (const ch of children) {
+      descendantZoneIds.push(...ch.descendantZoneIds);
+    }
+    if (descendantZoneIds.length > 0) {
+      out.push({ node, depth, hasOwnZone, descendantZoneIds, children });
+    }
+  }
+  return out;
+}
+
+function collectOrderedZoneIds(entries: ExportTreeEntry[], out: string[] = []): string[] {
+  for (const entry of entries) {
+    if (entry.hasOwnZone) out.push(entry.node.id);
+    if (entry.children.length > 0) {
+      collectOrderedZoneIds(entry.children, out);
+    }
+  }
+  return out;
+}
+
+/**
+ * Export module (`mod-export`):
+ * Flyout right-dock panel for exporting Crop Zones (with nested folder grouping
+ * and multi-select batch export) or Full Canvas as GIF or PNG Sprite Sheet,
+ * with an optional frame-by-frame PNG sequence.
+ */
+export class ExportModule implements PrymaModule {
+  readonly id = "mod-export";
+
+  private hub!: PrymaHub;
+  private panelEl!: HTMLElement;
+  private listEl!: HTMLElement;
+  private inspectorEl!: HTMLElement;
+  private inspectorTitleEl!: HTMLElement;
+  private subfolderInput!: HTMLInputElement;
+  private subfolderSuggestBtn!: HTMLButtonElement;
+  private subfolderHintEl!: HTMLElement;
+  private frameSourceToggle!: SegmentedToggleHandle<ExportFrameSource>;
+  private playRangeSelect!: HTMLSelectElement;
+  private playRangeHintEl!: HTMLElement;
+  private formatToggle!: SegmentedToggleHandle<ExportFormat>;
+  private scaleInput!: HTMLInputElement;
+  private pngSeqToggle!: ToggleSwitchHandle;
+
+  private sheetCardEl!: HTMLElement;
+  private sheetModeToggle!: SegmentedToggleHandle<ExportSpriteLayoutMode>;
+  private colsFieldEl!: HTMLElement;
+  private rowsFieldEl!: HTMLElement;
+  private colsInput!: HTMLInputElement;
+  private rowsInput!: HTMLInputElement;
+  private spacingInput!: HTMLInputElement;
+  private suffixToggle!: ToggleSwitchHandle;
+  private sheetPreviewEl!: HTMLElement;
+  private sheetHintEl!: HTMLElement;
+
+  private gifCardEl!: HTMLElement;
+  private fpsInput!: HTMLInputElement;
+  private loopToggle!: SegmentedToggleHandle<ExportGifLoopMode>;
+  private transparentToggle!: ToggleSwitchHandle;
+  private gifHintEl!: HTMLElement;
+
+  private exportBtn!: HTMLButtonElement;
+  private statusEl!: HTMLElement;
+
+  private checkedIds = new Set<string>();
+  private inspectedId: string = FULL_CANVAS_ID;
+  private collapsedFolderIds = new Set<string>();
+  private hasInitializedSelectionForDocId: string | null = null;
+  private isSyncingInputs = false;
+  private isExporting = false;
+  private statusTimer: number | null = null;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  init(hub: PrymaHub): void {
+    this.hub = hub;
+    this.mountPanel();
+    this.bindEvents();
+    this.render();
+  }
+
+  dispose(): void {
+    if (this.statusTimer !== null) {
+      window.clearTimeout(this.statusTimer);
+      this.statusTimer = null;
+    }
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.panelEl.remove();
+  }
+
+  private mountPanel(): void {
+    this.panelEl = document.createElement("div");
+    this.panelEl.className = "pryma-export-panel";
+
+    const header = document.createElement("div");
+    header.className = "pryma-panel-header pryma-export-header";
+    const title = document.createElement("span");
+    title.textContent = "Export";
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "pryma-panel-actions";
+    const openCropZonesBtn = document.createElement("button");
+    openCropZonesBtn.type = "button";
+    openCropZonesBtn.className = "pryma-icon-btn pryma-export-icon-btn";
+    openCropZonesBtn.title = "Open Crop Zones panel";
+    setIcon(openCropZonesBtn, "crop");
+    openCropZonesBtn.addEventListener("click", () => {
+      this.hub.ui.openRightPanel("crop-zones");
+    });
+    headerActions.appendChild(openCropZonesBtn);
+    header.append(title, headerActions);
+
+    this.listEl = document.createElement("div");
+    this.listEl.className = "pryma-export-list";
+
+    this.inspectorEl = this.buildInspector();
+
+    const body = document.createElement("div");
+    body.className = "pryma-export-body";
+    body.append(this.listEl, this.inspectorEl);
+
+    const footer = document.createElement("div");
+    footer.className = "pryma-export-footer";
+
+    this.statusEl = document.createElement("div");
+    this.statusEl.className = "pryma-export-status";
+
+    this.exportBtn = document.createElement("button");
+    this.exportBtn.type = "button";
+    this.exportBtn.className = "pryma-btn-compact is-active pryma-export-submit-btn";
+    this.exportBtn.textContent = "Export";
+    this.exportBtn.addEventListener("click", () => {
+      void this.runExport();
+    });
+
+    footer.append(this.statusEl, this.exportBtn);
+
+    this.panelEl.append(header, body, footer);
+
+    this.hub.ui.registerRightPanel({
+      id: "export",
+      title: "Export",
+      iconId: "export",
+      iconSvg: getIconSvg("export"),
+      flyoutWidth: 480,
+      element: this.panelEl,
+      onShow: () => this.render(),
+    });
+  }
+
+  private buildInspector(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "pryma-export-inspector";
+
+    this.inspectorTitleEl = document.createElement("div");
+    this.inspectorTitleEl.className = "pryma-export-inspector-title";
+    wrap.appendChild(this.inspectorTitleEl);
+
+    const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
+      const block = document.createElement("div");
+      block.className = "pryma-modal-field is-stacked";
+      const header = document.createElement("span");
+      header.textContent = heading;
+      block.append(header, ...children);
+      return block;
+    };
+
+    // Output subfolder card
+    const subfolderRow = document.createElement("div");
+    subfolderRow.className = "pryma-export-subfolder-row";
+    this.subfolderInput = document.createElement("input");
+    this.subfolderInput.type = "text";
+    this.subfolderInput.className = "pryma-modal-input pryma-export-text-input";
+    this.subfolderInput.placeholder = "Beside .pryma file";
+    this.subfolderInput.addEventListener("change", () => {
+      if (this.isSyncingInputs) return;
+      this.patchInspectedSettings((s) => {
+        s.subfolder = normalizeExportSubfolder(this.subfolderInput.value);
+      });
+    });
+    this.subfolderInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.subfolderInput.blur();
+      }
+    });
+
+    this.subfolderSuggestBtn = document.createElement("button");
+    this.subfolderSuggestBtn.type = "button";
+    this.subfolderSuggestBtn.className = "pryma-icon-btn pryma-export-icon-btn";
+    this.subfolderSuggestBtn.title = "Use parent folder path";
+    setIcon(this.subfolderSuggestBtn, "folder");
+    this.subfolderSuggestBtn.addEventListener("click", () => {
+      const doc = this.hub.doc.getState();
+      const node =
+        this.inspectedId !== FULL_CANVAS_ID
+          ? this.hub.doc.findNode(this.inspectedId)
+          : null;
+      if (!node) return;
+      const suggested = suggestExportSubfolder(doc, node);
+      this.patchInspectedSettings((s) => {
+        s.subfolder = suggested;
+      });
+    });
+    subfolderRow.append(this.subfolderInput, this.subfolderSuggestBtn);
+
+    this.subfolderHintEl = document.createElement("div");
+    this.subfolderHintEl.className = "pryma-export-hint";
+    wrap.appendChild(createBlock("Output Folder", subfolderRow, this.subfolderHintEl));
+
+    // Frames source card (Folder/Zone frames vs Timeline Play Range dropdown)
+    const frameSourceRow = document.createElement("div");
+    frameSourceRow.className = "pryma-export-row";
+    const frameSourceLbl = document.createElement("span");
+    frameSourceLbl.className = "pryma-export-label";
+    frameSourceLbl.textContent = "Source";
+    this.frameSourceToggle = createSegmentedToggle<ExportFrameSource>({
+      options: [
+        {
+          value: "folder",
+          label: "Folder",
+          title: "Render frames from the folder or crop zone",
+        },
+        {
+          value: "range",
+          label: "Range",
+          title: "Render frames from a timeline Play Range",
+        },
+      ],
+      value: "folder",
+      onChange: (source) => {
+        this.patchInspectedSettings((s) => {
+          s.frameSource = source;
+          if (source === "range") {
+            const tl = this.hub.doc.getState().timeline;
+            const ranges = tl?.playRanges ?? [];
+            const hasValid =
+              s.playRangeId && ranges.some((r) => r.id === s.playRangeId);
+            if (!hasValid && ranges.length > 0) {
+              const active = tl?.activeRangeId
+                ? ranges.find((r) => r.id === tl.activeRangeId)
+                : undefined;
+              s.playRangeId = (active ?? ranges[0]).id;
+            }
+          }
+        });
+      },
+    });
+    frameSourceRow.append(frameSourceLbl, this.frameSourceToggle.element);
+
+    this.playRangeSelect = document.createElement("select");
+    this.playRangeSelect.className = "pryma-layers-select pryma-export-select";
+    this.playRangeSelect.title = "Select timeline Play Range to export";
+    this.playRangeSelect.addEventListener("change", () => {
+      if (this.isSyncingInputs) return;
+      const val = this.playRangeSelect.value;
+      this.patchInspectedSettings((s) => {
+        s.playRangeId = val || undefined;
+      });
+    });
+
+    this.playRangeHintEl = document.createElement("div");
+    this.playRangeHintEl.className = "pryma-export-hint";
+
+    wrap.appendChild(
+      createBlock("Frames", frameSourceRow, this.playRangeSelect, this.playRangeHintEl)
+    );
+
+    // Format card
+    const formatRow = document.createElement("div");
+    formatRow.className = "pryma-export-row";
+    const formatLbl = document.createElement("span");
+    formatLbl.className = "pryma-export-label";
+    formatLbl.textContent = "Type";
+    this.formatToggle = createSegmentedToggle<ExportFormat>({
+      options: [
+        { value: "gif", label: "GIF", title: "Export as animated GIF89a" },
+        { value: "spritesheet", label: "Sheet", title: "Export as PNG sprite sheet" },
+      ],
+      value: "spritesheet",
+      onChange: (format) => {
+        this.patchInspectedSettings((s) => {
+          s.format = format;
+        });
+      },
+    });
+    formatRow.append(formatLbl, this.formatToggle.element);
+
+    const scaleField = this.makeNumberField("Scale (x)", 1, 16, (v) => {
+      this.patchInspectedSettings((s) => {
+        s.scale = v;
+      });
+    });
+    this.scaleInput = scaleField.input;
+
+    this.pngSeqToggle = createToggleSwitch({
+      label: "PNG Frames",
+      checked: false,
+      title: "Also export individual frame-by-frame PNG files",
+      onChange: (checked) => {
+        this.patchInspectedSettings((s) => {
+          s.includePngSequence = checked;
+        });
+      },
+    });
+    wrap.appendChild(createBlock("Format", formatRow, scaleField.el, this.pngSeqToggle.row));
+
+    // Sprite sheet card
+    const sheetModeRow = document.createElement("div");
+    sheetModeRow.className = "pryma-export-row";
+    const sheetModeLbl = document.createElement("span");
+    sheetModeLbl.className = "pryma-export-label";
+    sheetModeLbl.textContent = "Grid";
+    this.sheetModeToggle = createSegmentedToggle<ExportSpriteLayoutMode>({
+      options: [
+        {
+          value: "auto",
+          label: "Auto",
+          title: "Pick columns and rows closest to a pixel square",
+        },
+        {
+          value: "custom",
+          label: "Custom",
+          title: "Set sprite sheet columns and rows manually",
+        },
+      ],
+      value: "auto",
+      onChange: (mode) => {
+        this.patchInspectedSettings((s, frameCount, frameW, frameH) => {
+          if (mode === "custom" && s.spriteLayout === "auto") {
+            const auto = resolveSpriteSheetGrid(
+              "auto",
+              frameCount,
+              frameW * s.scale,
+              frameH * s.scale,
+              s.spriteCols,
+              s.spriteRows,
+              s.spriteSpacing
+            );
+            s.spriteCols = auto.cols;
+            s.spriteRows = auto.rows;
+          }
+          s.spriteLayout = mode;
+        });
+      },
+    });
+    sheetModeRow.append(sheetModeLbl, this.sheetModeToggle.element);
+
+    const gridRow = document.createElement("div");
+    gridRow.className = "pryma-export-grid-2";
+    const colsField = this.makeNumberField("Cols", 1, 256, (v) => {
+      this.patchInspectedSettings((s, frameCount) => {
+        s.spriteCols = v;
+        const minRows = Math.ceil(frameCount / v);
+        if (s.spriteRows < minRows) s.spriteRows = minRows;
+      });
+    });
+    this.colsFieldEl = colsField.el;
+    this.colsInput = colsField.input;
+
+    const rowsField = this.makeNumberField("Rows", 1, 256, (v) => {
+      this.patchInspectedSettings((s, frameCount) => {
+        s.spriteRows = v;
+        const minCols = Math.ceil(frameCount / v);
+        if (s.spriteCols < minCols) s.spriteCols = minCols;
+      });
+    });
+    this.rowsFieldEl = rowsField.el;
+    this.rowsInput = rowsField.input;
+    gridRow.append(colsField.el, rowsField.el);
+
+    const spacingField = this.makeNumberField("Spacing (px)", 0, 64, (v) => {
+      this.patchInspectedSettings((s) => {
+        s.spriteSpacing = v;
+      });
+    });
+    this.spacingInput = spacingField.input;
+
+    this.suffixToggle = createToggleSwitch({
+      label: "Add _C-R",
+      checked: false,
+      title: "Append _<cols>-<rows> suffix to the sprite sheet filename",
+      onChange: (checked) => {
+        this.patchInspectedSettings((s) => {
+          s.appendGridSuffix = checked;
+        });
+      },
+    });
+
+    this.sheetPreviewEl = document.createElement("div");
+    this.sheetPreviewEl.className = "pryma-export-sheet-preview";
+
+    this.sheetHintEl = document.createElement("div");
+    this.sheetHintEl.className = "pryma-export-hint";
+
+    this.sheetCardEl = createBlock(
+      "Sprite Sheet",
+      sheetModeRow,
+      gridRow,
+      spacingField.el,
+      this.suffixToggle.row,
+      this.sheetPreviewEl,
+      this.sheetHintEl
+    );
+    wrap.appendChild(this.sheetCardEl);
+
+    // GIF card
+    const fpsField = this.makeNumberField("FPS", 1, 120, (v) => {
+      this.patchInspectedSettings((s) => {
+        s.gifFps = v;
+      });
+    });
+    this.fpsInput = fpsField.input;
+
+    const loopRow = document.createElement("div");
+    loopRow.className = "pryma-export-row";
+    const loopLbl = document.createElement("span");
+    loopLbl.className = "pryma-export-label";
+    loopLbl.textContent = "Loop";
+    this.loopToggle = createSegmentedToggle<ExportGifLoopMode>({
+      options: [
+        { value: "forever", label: "Forever", title: "Loop animation infinitely" },
+        { value: "once", label: "Once", title: "Play animation once" },
+      ],
+      value: "forever",
+      onChange: (loop) => {
+        this.patchInspectedSettings((s) => {
+          s.gifLoop = loop;
+        });
+      },
+    });
+    loopRow.append(loopLbl, this.loopToggle.element);
+
+    this.transparentToggle = createToggleSwitch({
+      label: "Transparent",
+      checked: true,
+      title: "Preserve transparency in GIF output",
+      onChange: (checked) => {
+        this.patchInspectedSettings((s) => {
+          s.gifTransparent = checked;
+        });
+      },
+    });
+
+    this.gifHintEl = document.createElement("div");
+    this.gifHintEl.className = "pryma-export-hint";
+
+    this.gifCardEl = createBlock(
+      "GIF Options",
+      fpsField.el,
+      loopRow,
+      this.transparentToggle.row,
+      this.gifHintEl
+    );
+    wrap.appendChild(this.gifCardEl);
+
+    return wrap;
+  }
+
+  private makeNumberField(
+    labelText: string,
+    min: number,
+    max: number,
+    onCommit: (val: number) => void
+  ): { el: HTMLElement; input: HTMLInputElement } {
+    const el = document.createElement("label");
+    el.className = "pryma-option-group pryma-export-field";
+    const span = document.createElement("span");
+    span.className = "pryma-export-field-label";
+    span.textContent = labelText;
+
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = "pryma-option-input pryma-export-num";
+    input.min = String(min);
+    input.max = String(max);
+    input.step = "1";
+
+    const commit = () => {
+      if (this.isSyncingInputs) return;
+      const parsed = Math.round(Number(input.value));
+      if (!Number.isFinite(parsed)) return;
+      onCommit(Math.max(min, Math.min(max, parsed)));
+    };
+    input.addEventListener("change", commit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        input.blur();
+      }
+    });
+
+    attachLabelScrub(span, input, {
+      pixelsPerStep: 5,
+      shiftMultiplier: 4,
+    });
+
+    el.append(span, input);
+    return { el, input };
+  }
+
+  private bindEvents(): void {
+    const rerender = () => this.render();
+    this.unsubscribers.push(
+      this.hub.events.on("document:created", () => {
+        this.hasInitializedSelectionForDocId = null;
+        this.render();
+      }),
+      this.hub.events.on("tabs:changed", () => {
+        this.hasInitializedSelectionForDocId = null;
+        this.render();
+      }),
+      this.hub.events.on("layer:added", rerender),
+      this.hub.events.on("layer:removed", rerender),
+      this.hub.events.on("layer:updated", rerender),
+      this.hub.events.on("layer:reordered", rerender),
+      this.hub.events.on("timeline:changed", rerender),
+      this.hub.events.on("timeline:frame-changed", rerender),
+      this.hub.events.on("export:changed", rerender),
+      this.hub.events.on("file:saved", rerender),
+      this.hub.events.on("history:changed", rerender),
+      this.hub.events.on("settings:color-scheme-changed", rerender)
+    );
+  }
+
+  private getEffectiveSettings(
+    doc: DocumentState,
+    node: DocumentNode | null
+  ): ExportZoneSettings {
+    const defaultFps = Math.max(1, Math.round(doc.timeline?.fps ?? 12));
+    if (node === null) {
+      return doc.fullCanvasExport
+        ? cloneExportZoneSettings(doc.fullCanvasExport)
+        : createDefaultExportSettings("", defaultFps);
+    }
+    if (node.cropZone?.exportSettings) {
+      return cloneExportZoneSettings(node.cropZone.exportSettings);
+    }
+    return createDefaultExportSettings(suggestExportSubfolder(doc, node), defaultFps);
+  }
+
+  private patchInspectedSettings(
+    mutator: (
+      settings: ExportZoneSettings,
+      frameCount: number,
+      frameW: number,
+      frameH: number
+    ) => void
+  ): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const doc = this.hub.doc.getState();
+    const isFull = this.inspectedId === FULL_CANVAS_ID;
+    const node = isFull ? null : this.hub.doc.findNode(this.inspectedId);
+    if (!isFull && (!node || !node.cropZone)) return;
+
+    const rect = resolveExportTargetRect(doc, node);
+    const next = this.getEffectiveSettings(doc, node);
+    const range = resolveExportFrameRange(doc, node, next);
+    const frameCount = Math.max(1, range.endFrame - range.startFrame + 1);
+    mutator(next, frameCount, rect.w, rect.h);
+
+    if (isFull) {
+      this.hub.doc.setFullCanvasExport(next);
+    } else if (node && node.cropZone) {
+      const nextZone = cloneExportCropZone(node.cropZone);
+      nextZone.exportSettings = next;
+      this.hub.doc.updateNodeProps(node.id, { cropZone: nextZone });
+    }
+    this.render();
+  }
+
+  private syncSelection(doc: DocumentState, orderedZoneIds: string[]): void {
+    const validIds = new Set<string>(orderedZoneIds);
+    validIds.add(FULL_CANVAS_ID);
+
+    // Prune stale IDs.
+    for (const id of [...this.checkedIds]) {
+      if (!validIds.has(id)) {
+        this.checkedIds.delete(id);
+      }
+    }
+
+    if (this.hasInitializedSelectionForDocId !== doc.id) {
+      this.hasInitializedSelectionForDocId = doc.id;
+      this.checkedIds.clear();
+      if (orderedZoneIds.length > 0) {
+        this.checkedIds.add(orderedZoneIds[0]);
+        this.inspectedId = orderedZoneIds[0];
+      } else {
+        this.checkedIds.add(FULL_CANVAS_ID);
+        this.inspectedId = FULL_CANVAS_ID;
+      }
+      return;
+    }
+
+    if (!validIds.has(this.inspectedId)) {
+      this.inspectedId =
+        orderedZoneIds.length > 0 ? orderedZoneIds[0] : FULL_CANVAS_ID;
+    }
+  }
+
+  private render(): void {
+    if (!this.hub.doc.hasActiveDocument()) {
+      this.listEl.innerHTML =
+        '<div class="pryma-export-empty">Open a document to export.</div>';
+      this.inspectorEl.style.display = "none";
+      this.exportBtn.disabled = true;
+      this.exportBtn.textContent = "Export";
+      return;
+    }
+
+    const doc = this.hub.doc.getState();
+    const tree = buildExportTree(doc.nodes);
+    const orderedZoneIds = collectOrderedZoneIds(tree);
+    this.syncSelection(doc, orderedZoneIds);
+
+    this.listEl.innerHTML = "";
+    if (tree.length > 0) {
+      for (const entry of tree) {
+        this.renderTreeEntry(doc, entry);
+      }
+    } else {
+      const hint = document.createElement("div");
+      hint.className = "pryma-export-empty";
+      hint.textContent = "No crop zones yet. Using Full Canvas.";
+      this.listEl.appendChild(hint);
+    }
+
+    // Full Canvas row at the bottom
+    const sep = document.createElement("div");
+    sep.className = "pryma-export-list-sep";
+    this.listEl.appendChild(sep);
+    this.listEl.appendChild(this.createFullCanvasRow(doc));
+
+    this.inspectorEl.style.display = "flex";
+    this.renderInspector(doc);
+
+    const count = this.checkedIds.size;
+    this.exportBtn.disabled = this.isExporting || count === 0;
+    this.exportBtn.textContent = this.isExporting
+      ? "Exporting..."
+      : count > 1
+        ? `Export (${count})`
+        : "Export";
+  }
+
+  private renderTreeEntry(doc: DocumentState, entry: ExportTreeEntry): void {
+    const { node, depth, hasOwnZone, descendantZoneIds, children } = entry;
+    const isGroup = children.length > 0;
+    const isCollapsed = isGroup && this.collapsedFolderIds.has(node.id);
+
+    const row = document.createElement("div");
+    row.className = "pryma-export-row-item";
+    if (!hasOwnZone) row.classList.add("is-group-only");
+    if (hasOwnZone && this.inspectedId === node.id) row.classList.add("is-selected");
+    row.style.paddingLeft = `${5 + depth * 12}px`;
+
+    // Chevron slot for collapsible folders
+    const chev = document.createElement("button");
+    chev.type = "button";
+    chev.className = "pryma-export-chevron";
+    if (isGroup) {
+      setIcon(chev, isCollapsed ? "chevronRight" : "chevronDown");
+      chev.title = isCollapsed ? "Expand folder" : "Collapse folder";
+      chev.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.collapsedFolderIds.has(node.id)) {
+          this.collapsedFolderIds.delete(node.id);
+        } else {
+          this.collapsedFolderIds.add(node.id);
+        }
+        this.render();
+      });
+    } else {
+      chev.style.visibility = "hidden";
+    }
+
+    // Multi-select checkbox (for folders, toggles all descendant crop zones)
+    const checkedCount = descendantZoneIds.filter((id) =>
+      this.checkedIds.has(id)
+    ).length;
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "pryma-export-checkbox";
+    checkbox.checked = checkedCount === descendantZoneIds.length;
+    checkbox.indeterminate =
+      checkedCount > 0 && checkedCount < descendantZoneIds.length;
+    checkbox.title = isGroup
+      ? "Select all crop zones inside this folder"
+      : "Include in export";
+    checkbox.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const shouldCheck = checkedCount < descendantZoneIds.length;
+      for (const id of descendantZoneIds) {
+        if (shouldCheck) this.checkedIds.add(id);
+        else this.checkedIds.delete(id);
+      }
+      if (shouldCheck && hasOwnZone) {
+        this.inspectedId = node.id;
+      }
+      this.render();
+    });
+
+    // Color dot / folder icon
+    const marker = document.createElement("span");
+    if (node.kind === "folder") {
+      marker.className = "pryma-export-folder-icon";
+      marker.style.color = node.color ? resolveUiColor(node.color) : DEFAULT_ZONE_COLOR;
+      setIcon(marker, isCollapsed ? "folder" : "folderOpen");
+    } else {
+      marker.className = "pryma-export-dot";
+      marker.style.backgroundColor = node.color
+        ? resolveUiColor(node.color)
+        : DEFAULT_ZONE_COLOR;
+    }
+
+    const name = document.createElement("span");
+    name.className = "pryma-export-name";
+    name.textContent = node.name;
+    name.title = node.name;
+
+    const meta = document.createElement("span");
+    meta.className = "pryma-export-meta";
+    if (hasOwnZone) {
+      const rect = resolveExportTargetRect(doc, node);
+      const settings = this.getEffectiveSettings(doc, node);
+      const range = resolveExportFrameRange(doc, node, settings);
+      const frames = range.endFrame - range.startFrame + 1;
+      meta.textContent = frames > 1 ? `${rect.w}×${rect.h}·${frames}f` : `${rect.w}×${rect.h}`;
+    } else {
+      meta.textContent = `${descendantZoneIds.length}`;
+    }
+
+    row.append(chev, checkbox, marker, name, meta);
+    row.addEventListener("click", () => {
+      if (hasOwnZone) {
+        this.inspectedId = node.id;
+        this.render();
+      } else if (isGroup) {
+        if (this.collapsedFolderIds.has(node.id)) {
+          this.collapsedFolderIds.delete(node.id);
+        } else {
+          this.collapsedFolderIds.add(node.id);
+        }
+        this.render();
+      }
+    });
+
+    this.listEl.appendChild(row);
+
+    if (isGroup && !isCollapsed) {
+      for (const ch of children) {
+        this.renderTreeEntry(doc, ch);
+      }
+    }
+  }
+
+  private createFullCanvasRow(doc: DocumentState): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "pryma-export-row-item is-full-canvas";
+    if (this.inspectedId === FULL_CANVAS_ID) row.classList.add("is-selected");
+
+    const spacer = document.createElement("span");
+    spacer.className = "pryma-export-chevron";
+    spacer.style.visibility = "hidden";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "pryma-export-checkbox";
+    checkbox.checked = this.checkedIds.has(FULL_CANVAS_ID);
+    checkbox.title = "Include Full Canvas in export";
+    checkbox.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (this.checkedIds.has(FULL_CANVAS_ID)) {
+        this.checkedIds.delete(FULL_CANVAS_ID);
+      } else {
+        this.checkedIds.add(FULL_CANVAS_ID);
+        this.inspectedId = FULL_CANVAS_ID;
+      }
+      this.render();
+    });
+
+    const icon = document.createElement("span");
+    icon.className = "pryma-export-folder-icon";
+    setIcon(icon, "layersPanel");
+
+    const name = document.createElement("span");
+    name.className = "pryma-export-name";
+    name.textContent = "Full Canvas";
+
+    const fullSettings = this.getEffectiveSettings(doc, null);
+    const range = resolveExportFrameRange(doc, null, fullSettings);
+    const frames = range.endFrame - range.startFrame + 1;
+    const meta = document.createElement("span");
+    meta.className = "pryma-export-meta";
+    meta.textContent =
+      frames > 1 ? `${doc.width}×${doc.height}·${frames}f` : `${doc.width}×${doc.height}`;
+
+    row.append(spacer, checkbox, icon, name, meta);
+    row.addEventListener("click", () => {
+      this.inspectedId = FULL_CANVAS_ID;
+      this.render();
+    });
+    return row;
+  }
+
+  private renderInspector(doc: DocumentState): void {
+    const isFull = this.inspectedId === FULL_CANVAS_ID;
+    const node = isFull ? null : this.hub.doc.findNode(this.inspectedId);
+    const rect = resolveExportTargetRect(doc, node);
+    const settings = this.getEffectiveSettings(doc, node);
+    const range = resolveExportFrameRange(doc, node, settings);
+    const frameCount = Math.max(1, range.endFrame - range.startFrame + 1);
+    const baseName = sanitizeExportPathSegment(node ? node.name : doc.name) || "export";
+
+    this.isSyncingInputs = true;
+
+    this.inspectorTitleEl.textContent = `${node ? node.name : "Full Canvas"} · ${rect.w}×${rect.h} · ${frameCount}f`;
+
+    // Output subfolder
+    const suggested = node ? suggestExportSubfolder(doc, node) : "";
+    this.subfolderInput.value = settings.subfolder;
+    this.subfolderInput.placeholder = suggested || "Beside .pryma file";
+    this.subfolderSuggestBtn.style.display = suggested ? "inline-flex" : "none";
+
+    const filePath = this.hub.doc.getActiveFilePath();
+    if (filePath) {
+      const cleanSub = normalizeExportSubfolder(settings.subfolder);
+      this.subfolderHintEl.textContent = cleanSub
+        ? `→ <file dir>/${cleanSub}`
+        : "→ Beside .pryma file";
+    } else {
+      this.subfolderHintEl.textContent = "Unsaved file: folder asked on export";
+    }
+
+    // Frames source & Play Range dropdown
+    const frameSource: ExportFrameSource =
+      settings.frameSource === "range" ? "range" : "folder";
+    this.frameSourceToggle.setValue(frameSource);
+    const playRanges = doc.timeline?.playRanges ?? [];
+    const showRangeSelect = frameSource === "range";
+    this.playRangeSelect.style.display = showRangeSelect ? "block" : "none";
+    if (showRangeSelect) {
+      this.playRangeSelect.innerHTML = "";
+      if (playRanges.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No play ranges";
+        this.playRangeSelect.appendChild(opt);
+        this.playRangeSelect.disabled = true;
+        this.playRangeHintEl.textContent = `Fallback: ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
+      } else {
+        this.playRangeSelect.disabled = false;
+        let matched = false;
+        for (const r of playRanges) {
+          const opt = document.createElement("option");
+          opt.value = r.id;
+          const len = Math.max(1, r.endFrame - r.startFrame + 1);
+          opt.textContent = `${r.name} (${r.startFrame + 1}–${r.endFrame + 1} · ${len}f)`;
+          if (r.id === settings.playRangeId) {
+            opt.selected = true;
+            matched = true;
+          }
+          this.playRangeSelect.appendChild(opt);
+        }
+        if (!matched) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "Range missing — select one";
+          opt.selected = true;
+          this.playRangeSelect.prepend(opt);
+          this.playRangeHintEl.textContent = `Fallback: ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
+        } else {
+          this.playRangeHintEl.textContent = `Frames ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
+        }
+      }
+    } else {
+      this.playRangeHintEl.textContent =
+        frameCount > 1
+          ? `Frames ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`
+          : `Single frame (${range.startFrame + 1})`;
+    }
+
+    // Format
+    this.formatToggle.setValue(settings.format);
+    this.scaleInput.value = String(settings.scale);
+    this.pngSeqToggle.setChecked(settings.includePngSequence);
+
+    const outW = rect.w * settings.scale;
+    const outH = rect.h * settings.scale;
+
+    // Sprite sheet vs GIF cards
+    const isSheet = settings.format === "spritesheet";
+    this.sheetCardEl.style.display = isSheet ? "flex" : "none";
+    this.gifCardEl.style.display = isSheet ? "none" : "flex";
+
+    if (isSheet) {
+      this.sheetModeToggle.setValue(settings.spriteLayout);
+      const grid = resolveSpriteSheetGrid(
+        settings.spriteLayout,
+        frameCount,
+        outW,
+        outH,
+        settings.spriteCols,
+        settings.spriteRows,
+        settings.spriteSpacing
+      );
+      this.colsInput.value = String(grid.cols);
+      this.rowsInput.value = String(grid.rows);
+      const isAuto = settings.spriteLayout === "auto";
+      this.colsInput.disabled = isAuto;
+      this.rowsInput.disabled = isAuto;
+      this.colsFieldEl.classList.toggle("is-disabled", isAuto);
+      this.rowsFieldEl.classList.toggle("is-disabled", isAuto);
+
+      this.spacingInput.value = String(settings.spriteSpacing);
+      this.suffixToggle.setChecked(settings.appendGridSuffix);
+
+      const atlasW = grid.cols * outW + Math.max(0, grid.cols - 1) * settings.spriteSpacing;
+      const atlasH = grid.rows * outH + Math.max(0, grid.rows - 1) * settings.spriteSpacing;
+      this.renderSheetPreview(
+        grid.cols,
+        grid.rows,
+        frameCount,
+        outW,
+        outH,
+        settings.spriteSpacing,
+        atlasW,
+        atlasH
+      );
+      const fileName = settings.appendGridSuffix
+        ? `${baseName}_${grid.cols}-${grid.rows}.png`
+        : `${baseName}.png`;
+      this.sheetHintEl.textContent = `${atlasW}×${atlasH} px · ${fileName}`;
+    } else {
+      const fps = Math.max(1, Math.round(settings.gifFps ?? doc.timeline?.fps ?? 12));
+      this.fpsInput.value = String(fps);
+      this.loopToggle.setValue(settings.gifLoop);
+      this.transparentToggle.setChecked(settings.gifTransparent);
+      const durationSec = (frameCount / fps).toFixed(2);
+      this.gifHintEl.textContent = `${outW}×${outH} px · ${durationSec}s · ${baseName}.gif`;
+    }
+
+    this.isSyncingInputs = false;
+  }
+
+  private renderSheetPreview(
+    cols: number,
+    rows: number,
+    frameCount: number,
+    frameW: number,
+    frameH: number,
+    spacing: number,
+    atlasW: number,
+    atlasH: number
+  ): void {
+    const totalCells = cols * rows;
+    if (totalCells > 400) {
+      this.sheetPreviewEl.innerHTML = `<span class="pryma-export-hint">${cols}×${rows} (${totalCells} cells)</span>`;
+      return;
+    }
+
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${atlasW} ${atlasH}`);
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    svg.classList.add("pryma-export-sheet-svg");
+
+    const bg = document.createElementNS(ns, "rect");
+    bg.setAttribute("x", "0");
+    bg.setAttribute("y", "0");
+    bg.setAttribute("width", String(atlasW));
+    bg.setAttribute("height", String(atlasH));
+    bg.setAttribute("class", "pryma-export-sheet-bg");
+    svg.appendChild(bg);
+
+    for (let idx = 0; idx < totalCells; idx++) {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = col * (frameW + spacing);
+      const y = row * (frameH + spacing);
+
+      const cell = document.createElementNS(ns, "rect");
+      cell.setAttribute("x", String(x));
+      cell.setAttribute("y", String(y));
+      cell.setAttribute("width", String(frameW));
+      cell.setAttribute("height", String(frameH));
+      cell.setAttribute(
+        "class",
+        idx < frameCount
+          ? "pryma-export-sheet-cell is-filled"
+          : "pryma-export-sheet-cell is-empty"
+      );
+      svg.appendChild(cell);
+    }
+
+    this.sheetPreviewEl.innerHTML = "";
+    this.sheetPreviewEl.appendChild(svg);
+  }
+
+  private setStatus(text: string, isError = false): void {
+    this.statusEl.textContent = text;
+    this.statusEl.classList.toggle("is-error", isError);
+    if (this.statusTimer !== null) {
+      window.clearTimeout(this.statusTimer);
+      this.statusTimer = null;
+    }
+    if (!isError && text) {
+      this.statusTimer = window.setTimeout(() => {
+        this.statusEl.textContent = "";
+        this.statusTimer = null;
+      }, 3500);
+    }
+  }
+
+  private async writeOutputFile(
+    baseDir: string | null,
+    subfolder: string,
+    fileName: string,
+    bytes: Uint8Array,
+    mime: string
+  ): Promise<void> {
+    if (isTauriEnv() && baseDir) {
+      const fullPath = joinExportPath(baseDir, subfolder, fileName);
+      await invoke("write_binary_file", bytes, {
+        headers: { "x-pryma-path": encodeURIComponent(fullPath) },
+      });
+      return;
+    }
+    triggerBrowserDownload(bytes, fileName, mime);
+  }
+
+  private async runExport(): Promise<void> {
+    if (this.isExporting || !this.hub.doc.hasActiveDocument()) return;
+    if (this.checkedIds.size === 0) return;
+
+    const doc = this.hub.doc.getState();
+    const docFilePath = this.hub.doc.getActiveFilePath();
+
+    let baseDir: string | null = null;
+    if (isTauriEnv()) {
+      if (docFilePath) {
+        baseDir = getParentDirectory(docFilePath);
+      } else {
+        const picked = await openDialog({
+          directory: true,
+          multiple: false,
+          title: "Select Export Folder",
+        });
+        if (!picked || Array.isArray(picked)) {
+          return;
+        }
+        baseDir = picked;
+      }
+    }
+
+    this.isExporting = true;
+    this.setStatus("");
+    this.render();
+
+    try {
+      let exportedFiles = 0;
+      const targets = [...this.checkedIds];
+
+      for (const targetId of targets) {
+        const isFull = targetId === FULL_CANVAS_ID;
+        const node = isFull ? null : this.hub.doc.findNode(targetId);
+        if (!isFull && (!node || !node.cropZone)) continue;
+
+        const settings = this.getEffectiveSettings(doc, node);
+        const baseName =
+          sanitizeExportPathSegment(node ? node.name : doc.name) || "export";
+        const range = resolveExportFrameRange(doc, node, settings);
+        const frames = renderExportFrames(doc, node, settings.scale, range);
+        if (frames.length === 0) continue;
+
+        if (settings.format === "gif") {
+          const fps = Math.max(
+            1,
+            Math.round(settings.gifFps ?? doc.timeline?.fps ?? 12)
+          );
+          const bytes = encodeGif(frames, {
+            fps,
+            loop: settings.gifLoop,
+            transparent: settings.gifTransparent,
+          });
+          await this.writeOutputFile(
+            baseDir,
+            settings.subfolder,
+            `${baseName}.gif`,
+            bytes,
+            "image/gif"
+          );
+          exportedFiles += 1;
+        } else {
+          const sheet = await encodeSpriteSheetPng(frames, {
+            mode: settings.spriteLayout,
+            cols: settings.spriteCols,
+            rows: settings.spriteRows,
+            spacing: settings.spriteSpacing,
+          });
+          const fileName = settings.appendGridSuffix
+            ? `${baseName}_${sheet.cols}-${sheet.rows}.png`
+            : `${baseName}.png`;
+          await this.writeOutputFile(
+            baseDir,
+            settings.subfolder,
+            fileName,
+            sheet.bytes,
+            "image/png"
+          );
+          exportedFiles += 1;
+        }
+
+        if (settings.includePngSequence) {
+          for (let i = 0; i < frames.length; i++) {
+            const seqBytes = await encodeFramePng(frames[i]);
+            const seqName = formatSequenceFileName(baseName, i, frames.length);
+            await this.writeOutputFile(
+              baseDir,
+              settings.subfolder,
+              seqName,
+              seqBytes,
+              "image/png"
+            );
+            exportedFiles += 1;
+          }
+        }
+      }
+
+      this.setStatus(
+        exportedFiles === 1 ? "Exported 1 file" : `Exported ${exportedFiles} files`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setStatus(`Export failed: ${msg}`, true);
+    } finally {
+      this.isExporting = false;
+      this.render();
+    }
+  }
+}

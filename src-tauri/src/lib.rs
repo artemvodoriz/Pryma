@@ -42,6 +42,31 @@ fn write_pryma_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn write_binary_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+  let encoded_path = request
+    .headers()
+    .get("x-pryma-path")
+    .and_then(|v| v.to_str().ok())
+    .ok_or_else(|| "Missing x-pryma-path header".to_string())?;
+  let path_str = decode_percent(encoded_path)?;
+  let path = std::path::Path::new(&path_str);
+  if let Some(parent) = path.parent() {
+    if !parent.as_os_str().is_empty() {
+      std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create directory: {e}"))?;
+    }
+  }
+  match request.body() {
+    tauri::ipc::InvokeBody::Raw(data) => {
+      std::fs::write(path, data).map_err(|e| format!("Failed to write file: {e}"))
+    }
+    tauri::ipc::InvokeBody::Json(_) => {
+      Err("Expected raw binary body for write_binary_file".to_string())
+    }
+  }
+}
+
+#[tauri::command]
 fn read_pryma_file(path: String) -> Result<tauri::ipc::Response, String> {
   let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read file: {e}"))?;
   Ok(tauri::ipc::Response::new(bytes))
@@ -92,6 +117,7 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![
       write_pryma_file,
+      write_binary_file,
       read_pryma_file,
       read_clipboard_image,
       path_exists,

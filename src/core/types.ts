@@ -89,6 +89,36 @@ export interface ExportCropFrameRange {
 
 export type ExportCropSizeSnap = "exact" | "multiple-of-4";
 
+export type ExportFormat = "gif" | "spritesheet";
+export type ExportSpriteLayoutMode = "auto" | "custom";
+export type ExportGifLoopMode = "forever" | "once";
+export type ExportFrameSource = "folder" | "range";
+
+export interface ExportZoneSettings {
+  format: ExportFormat;
+  includePngSequence: boolean;
+  /** Integer pixel scale factor (1..16, nearest-neighbor). */
+  scale: number;
+  /** Optional relative subfolder under the .pryma directory (empty = beside .pryma). */
+  subfolder: string;
+  /** Whether frames come from the folder/zone bounds or a selected timeline Play Range. */
+  frameSource?: ExportFrameSource;
+  /** ID of the timeline Play Range used when `frameSource === "range"`. */
+  playRangeId?: string;
+  /** Sprite sheet grid mode: auto nearest pixel-square vs manual cols/rows. */
+  spriteLayout: ExportSpriteLayoutMode;
+  spriteCols: number;
+  spriteRows: number;
+  /** Gap between frames in pixels (scaled output space or pre-scale; we apply in unscaled/px). */
+  spriteSpacing: number;
+  /** Append `_<cols>-<rows>` suffix to sprite sheet filename. */
+  appendGridSuffix: boolean;
+  /** Optional GIF FPS override (falls back to timeline FPS when omitted). */
+  gifFps?: number;
+  gifLoop: ExportGifLoopMode;
+  gifTransparent: boolean;
+}
+
 export interface ExportCropZone {
   showOnCanvas: boolean;
   mode: "auto" | "fixed";
@@ -102,6 +132,7 @@ export interface ExportCropZone {
   height: number;
   padding: ExportCropPadding;
   frameRange?: ExportCropFrameRange;
+  exportSettings?: ExportZoneSettings;
 }
 
 export interface BaseNode {
@@ -614,6 +645,8 @@ export interface DocumentState {
   timeline: TimelineData;
   references: ReferenceItem[];
   symmetry: SymmetryState;
+  /** Optional export settings for Full Canvas export mode. */
+  fullCanvasExport?: ExportZoneSettings;
   /** Populated when loading a .pryma file that contains saved history */
   savedHistory?: SerializedHistoryData;
 }
@@ -859,6 +892,8 @@ export interface RightPanelConfig {
   element: HTMLElement;
   /** When true, the panel can be pinned to the permanent far-right dock (defaults to flyout-only) */
   dockable?: boolean;
+  /** Optional custom width (px) when shown in the flyout popover. */
+  flyoutWidth?: number;
   /** Optional callback invoked when the panel becomes visible in the dock or flyout */
   onShow?: () => void;
   /** Optional callback invoked when the panel is hidden from the dock or flyout */
@@ -1179,6 +1214,7 @@ export interface CoreEventMap {
   "crop-zones:focus": { nodeId: string };
   "crop-zones:selected": { nodeId: string | null };
   "crop-zones:edit-mode": { nodeId: string | null; cursor?: string | null };
+  "export:changed": Record<string, never>;
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
   "settings:handedness-changed": { handedness: Handedness };

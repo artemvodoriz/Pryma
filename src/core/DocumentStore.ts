@@ -3,6 +3,7 @@ import {
   type TimelineNodeOverride,
 } from "./timelineEval";
 import { compositeNodeTree } from "./blendOps";
+import { cloneExportCropZone, cloneExportZoneSettings } from "./exportCropZone";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
@@ -28,6 +29,7 @@ import {
   type DocumentState,
   type DocumentTabInfo,
   type ExportCropZone,
+  type ExportZoneSettings,
   type FolderNode,
   type HsbEffect,
   type LayerNode,
@@ -159,6 +161,15 @@ export class DocumentStore {
     if (!tab || !tab.dirty) return;
     tab.dirty = false;
     this.emitTabsChanged();
+  }
+
+  setFullCanvasExport(settings: ExportZoneSettings | undefined): void {
+    if (!this.activeTabId) return;
+    this.state.fullCanvasExport = settings
+      ? cloneExportZoneSettings(settings)
+      : undefined;
+    this.markActiveDirty();
+    this.events.emit("export:changed", {});
   }
 
   getActiveFilePath(): string | null {
@@ -832,13 +843,7 @@ export class DocumentStore {
     }
     if ("cropZone" in patch) {
       node.cropZone = patch.cropZone
-        ? {
-            ...patch.cropZone,
-            padding: { ...patch.cropZone.padding },
-            frameRange: patch.cropZone.frameRange
-              ? { ...patch.cropZone.frameRange }
-              : undefined,
-          }
+        ? cloneExportCropZone(patch.cropZone)
         : undefined;
     }
     if (patch.color !== undefined) {

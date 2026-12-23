@@ -7,6 +7,11 @@ import type {
   ExportCropPadding,
   ExportCropSizeSnap,
   ExportCropZone,
+  ExportFormat,
+  ExportFrameSource,
+  ExportGifLoopMode,
+  ExportSpriteLayoutMode,
+  ExportZoneSettings,
   LayerNode,
   Rect,
 } from "./types";
@@ -59,6 +64,154 @@ export function getAnchorRatios(anchor: Anchor3x3): { rx: number; ry: number } {
 }
 
 /**
+ * Sanitizes a single folder or file name segment for cross-platform paths.
+ */
+export function sanitizeExportPathSegment(raw: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+    .replace(/\.+$/g, "")
+    .trim();
+  return cleaned;
+}
+
+/**
+ * Normalizes a relative subfolder path (using `/` separators), dropping empty
+ * or traversal (`..`, `.`) segments so exports never escape the target directory.
+ */
+export function normalizeExportSubfolder(raw: string): string {
+  return raw
+    .split(/[\\/]+/)
+    .map((s) => sanitizeExportPathSegment(s))
+    .filter((s) => s.length > 0 && s !== "." && s !== "..")
+    .join("/");
+}
+
+/**
+ * Returns default ExportZoneSettings for a node or full canvas.
+ */
+export function createDefaultExportSettings(
+  subfolder = "",
+  gifFps?: number
+): ExportZoneSettings {
+  return {
+    format: "spritesheet",
+    includePngSequence: false,
+    scale: 1,
+    subfolder: normalizeExportSubfolder(subfolder),
+    frameSource: "folder",
+    spriteLayout: "auto",
+    spriteCols: 1,
+    spriteRows: 1,
+    spriteSpacing: 0,
+    appendGridSuffix: false,
+    gifFps,
+    gifLoop: "forever",
+    gifTransparent: true,
+  };
+}
+
+/**
+ * Returns a deep clone of an ExportZoneSettings object.
+ */
+export function cloneExportZoneSettings(
+  settings: ExportZoneSettings
+): ExportZoneSettings {
+  return {
+    format: settings.format === "gif" ? "gif" : "spritesheet",
+    includePngSequence: Boolean(settings.includePngSequence),
+    scale: Math.max(1, Math.min(16, Math.round(settings.scale || 1))),
+    subfolder: settings.subfolder,
+    frameSource: settings.frameSource === "range" ? "range" : "folder",
+    ...(settings.playRangeId ? { playRangeId: settings.playRangeId } : {}),
+    spriteLayout: settings.spriteLayout === "custom" ? "custom" : "auto",
+    spriteCols: Math.max(1, Math.round(settings.spriteCols || 1)),
+    spriteRows: Math.max(1, Math.round(settings.spriteRows || 1)),
+    spriteSpacing: Math.max(0, Math.min(64, Math.round(settings.spriteSpacing || 0))),
+    appendGridSuffix: Boolean(settings.appendGridSuffix),
+    ...(settings.gifFps !== undefined
+      ? { gifFps: Math.max(1, Math.min(120, Math.round(settings.gifFps))) }
+      : {}),
+    gifLoop: settings.gifLoop === "once" ? "once" : "forever",
+    gifTransparent: settings.gifTransparent !== false,
+  };
+}
+
+/**
+ * Normalizes an arbitrary deserialized object into valid ExportZoneSettings.
+ */
+export function normalizeExportZoneSettings(
+  raw: unknown
+): ExportZoneSettings | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const format: ExportFormat = r.format === "gif" ? "gif" : "spritesheet";
+  const spriteLayout: ExportSpriteLayoutMode =
+    r.spriteLayout === "custom" ? "custom" : "auto";
+  const gifLoop: ExportGifLoopMode = r.gifLoop === "once" ? "once" : "forever";
+  const intClamped = (
+    v: unknown,
+    fallback: number,
+    min: number,
+    max: number
+  ): number => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(v)));
+  };
+  const gifFps =
+    typeof r.gifFps === "number" && Number.isFinite(r.gifFps)
+      ? Math.max(1, Math.min(120, Math.round(r.gifFps)))
+      : undefined;
+
+  const frameSource: ExportFrameSource =
+    r.frameSource === "range" ? "range" : "folder";
+  const playRangeId =
+    typeof r.playRangeId === "string" && r.playRangeId.length > 0
+      ? r.playRangeId
+      : undefined;
+
+  return {
+    format,
+    includePngSequence: Boolean(r.includePngSequence),
+    scale: intClamped(r.scale, 1, 1, 16),
+    subfolder:
+      typeof r.subfolder === "string"
+        ? normalizeExportSubfolder(r.subfolder)
+        : "",
+    frameSource,
+    ...(playRangeId ? { playRangeId } : {}),
+    spriteLayout,
+    spriteCols: intClamped(r.spriteCols, 1, 1, 256),
+    spriteRows: intClamped(r.spriteRows, 1, 1, 256),
+    spriteSpacing: intClamped(r.spriteSpacing, 0, 0, 64),
+    appendGridSuffix: Boolean(r.appendGridSuffix),
+    ...(gifFps !== undefined ? { gifFps } : {}),
+    gifLoop,
+    gifTransparent: r.gifTransparent !== false,
+  };
+}
+
+/**
+ * Suggests a relative subfolder path built from the node's ancestor folder names
+ * (root-to-parent order). Returns "" for root-level nodes.
+ */
+export function suggestExportSubfolder(
+  doc: DocumentState,
+  node: DocumentNode
+): string {
+  const parts: string[] = [];
+  let parentId = node.parentId;
+  while (parentId) {
+    const parent = findNodeById(doc.nodes, parentId);
+    if (!parent) break;
+    const seg = sanitizeExportPathSegment(parent.name);
+    if (seg) parts.push(seg);
+    parentId = parent.parentId;
+  }
+  parts.reverse();
+  return parts.join("/");
+}
+
+/**
  * Returns a deep clone of an ExportCropZone object.
  */
 export function cloneExportCropZone(zone: ExportCropZone): ExportCropZone {
@@ -85,6 +238,9 @@ export function cloneExportCropZone(zone: ExportCropZone): ExportCropZone {
           startFrame: zone.frameRange.startFrame,
           endFrame: zone.frameRange.endFrame,
         }
+      : undefined,
+    exportSettings: zone.exportSettings
+      ? cloneExportZoneSettings(zone.exportSettings)
       : undefined,
   };
 }
@@ -134,6 +290,8 @@ export function normalizeExportCropZone(
     };
   }
 
+  const exportSettings = normalizeExportZoneSettings(r.exportSettings);
+
   return {
     showOnCanvas: typeof r.showOnCanvas === "boolean" ? r.showOnCanvas : true,
     mode,
@@ -147,6 +305,7 @@ export function normalizeExportCropZone(
     height: Math.max(1, num(r.height, 1)),
     padding,
     frameRange,
+    ...(exportSettings ? { exportSettings } : {}),
   };
 }
 

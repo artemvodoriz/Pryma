@@ -2,6 +2,7 @@ import {
   DEFAULT_GUIDE_COLOR,
   VALID_SYMMETRY_PRESETS,
   cloneExportCropZone,
+  cloneExportZoneSettings,
   compressBytes,
   decodePixelBlob,
   decompressBytes,
@@ -9,6 +10,7 @@ import {
   encodePixelBlob,
   hashUint32Array,
   normalizeExportCropZone,
+  normalizeExportZoneSettings,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
@@ -22,6 +24,7 @@ import type {
   DocumentNode,
   DocumentState,
   ExportCropZone,
+  ExportZoneSettings,
   FolderNode,
   HsbEffect,
   LayerNode,
@@ -110,6 +113,7 @@ interface PrymaManifestV1 {
   timeline?: TimelineData;
   references?: ReferenceItem[];
   symmetry?: SymmetryState;
+  fullCanvasExport?: ExportZoneSettings;
   history?: SerializedHistoryData;
 }
 
@@ -512,6 +516,9 @@ export async function serializePrymaDocument(
       activeSourceId: state.symmetry?.activeSourceId ?? null,
       sources: (state.symmetry?.sources ?? []).map((s) => ({ ...s })),
     },
+    ...(state.fullCanvasExport
+      ? { fullCanvasExport: cloneExportZoneSettings(state.fullCanvasExport) }
+      : {}),
     history: externalizeHistory(savedHistory, pool),
   };
 
@@ -622,6 +629,9 @@ export async function deserializePrymaDocument(
     timeline: normalizeTimelineData(parsed.timeline),
     references: normalizeReferences(parsed.references),
     symmetry: normalizeSymmetryState(parsed.symmetry),
+    ...(parsed.fullCanvasExport
+      ? { fullCanvasExport: normalizeExportZoneSettings(parsed.fullCanvasExport) }
+      : {}),
     savedHistory:
       parsed.history &&
       typeof parsed.history.index === "number" &&
@@ -704,6 +714,9 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     timeline: normalizeTimelineData(parsed.timeline),
     references: normalizeReferences(parsed.references),
     symmetry: normalizeSymmetryState(parsed.symmetry),
+    ...(parsed.fullCanvasExport
+      ? { fullCanvasExport: normalizeExportZoneSettings(parsed.fullCanvasExport) }
+      : {}),
     savedHistory:
       parsed.history &&
       typeof parsed.history.index === "number" &&

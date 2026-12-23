@@ -583,9 +583,17 @@ export class RightDockManager {
           : vpRect.top + 8;
     const maxH = Math.max(160, vpRect.bottom - topEdge - 12);
 
+    const activeFlyout =
+      this.openFlyoutId ? this.panels.get(this.openFlyoutId) : undefined;
+    const desiredWidth = activeFlyout?.config.flyoutWidth ?? this.dockWidth;
+    const maxAvailWidth = Math.max(MIN_DOCK_WIDTH, rightEdge - vpRect.left - 8);
+    const effectiveWidth = Math.min(desiredWidth, maxAvailWidth);
+
+    this.flyoutEl.style.width = `${Math.round(effectiveWidth)}px`;
     this.flyoutEl.style.top = `${Math.round(topEdge)}px`;
     this.flyoutEl.style.right = `${Math.round(window.innerWidth - rightEdge)}px`;
     this.flyoutEl.style.maxHeight = `${Math.round(maxH)}px`;
+    this.flyoutResizeEl.hidden = Boolean(activeFlyout?.config.flyoutWidth);
   }
 
   private render(): void {
@@ -694,7 +702,11 @@ export class RightDockManager {
   private applyDockWidth(): void {
     const px = `${this.dockWidth}px`;
     this.pinnedDockEl.style.width = px;
-    this.flyoutEl.style.width = px;
+    const activeFlyout =
+      this.openFlyoutId ? this.panels.get(this.openFlyoutId) : undefined;
+    if (!activeFlyout?.config.flyoutWidth) {
+      this.flyoutEl.style.width = px;
+    }
   }
 
   private sortOrderBySaved(list: string[], saved: string[]): void {

@@ -5993,3 +5993,368 @@ body.pryma-cursor-grabbing * {
 .pryma-layer-state-badge.is-crop-zone.is-hidden {
   opacity: 0.4;
 }
+
+/* ── Export Panel (mod-export) ────────────────────────────────────────── */
+.pryma-export-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: inherit;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.pryma-export-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-export-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pryma-export-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-export-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 244px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pryma-export-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  overflow-y: auto;
+  min-height: 120px;
+  min-width: 0;
+}
+
+.pryma-export-empty {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 8px 6px;
+  text-align: center;
+}
+
+.pryma-export-list-sep {
+  height: 1px;
+  background-color: var(--border-subtle);
+  margin: 4px 2px;
+}
+
+.pryma-export-row-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background-color: rgba(255, 255, 255, 0.02);
+  cursor: var(--cursor-pointer);
+  min-width: 0;
+}
+
+.pryma-export-row-item:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.pryma-export-row-item.is-selected {
+  border-color: var(--accent);
+  background-color: rgba(100, 154, 242, 0.14);
+}
+
+.pryma-export-row-item.is-group-only .pryma-export-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pryma-export-chevron {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-export-chevron:hover {
+  color: var(--text-primary);
+}
+
+.pryma-export-chevron svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.pryma-export-checkbox {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-export-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pryma-export-folder-icon {
+  width: 13px;
+  height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.pryma-export-folder-icon svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-export-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-export-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pryma-export-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-left: 1px solid var(--border-subtle);
+  background-color: rgba(0, 0, 0, 0.14);
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.pryma-export-inspector-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-export-inspector .pryma-modal-field.is-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pryma-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pryma-export-inspector .pryma-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin: 0;
+}
+
+.pryma-export-inspector .pryma-switch-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pryma-export-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pryma-export-subfolder-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pryma-export-text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  font-size: 11px;
+  margin: 0;
+}
+
+.pryma-export-select {
+  width: 100%;
+  height: 22px;
+}
+
+.pryma-export-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pryma-export-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+}
+
+.pryma-export-field.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.pryma-export-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: var(--cursor-ew-resize);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.pryma-export-num {
+  width: 48px;
+  flex: 0 0 48px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+.pryma-export-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-export-sheet-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 88px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  box-sizing: border-box;
+}
+
+.pryma-export-sheet-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pryma-export-sheet-bg {
+  fill: rgba(255, 255, 255, 0.03);
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.pryma-export-sheet-cell {
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.pryma-export-sheet-cell.is-filled {
+  fill: rgba(100, 154, 242, 0.28);
+  stroke: rgba(100, 154, 242, 0.85);
+}
+
+.pryma-export-sheet-cell.is-empty {
+  fill: transparent;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-dasharray: 2 2;
+}
+
+.pryma-export-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
+}
+
+.pryma-export-submit-btn {
+  min-width: 96px;
+  height: 26px;
+  padding: 0 12px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pryma-export-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: var(--cursor-not-allowed);
+}
+
+.pryma-export-status {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-align: left;
+  min-height: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-export-status.is-error {
+  color: #f87171;
+}

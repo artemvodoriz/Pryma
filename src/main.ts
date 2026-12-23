@@ -5,6 +5,7 @@ import { ColorModule } from "./modules/color";
 import { CropModule } from "./modules/crop";
 import { CropZonesModule } from "./modules/crop-zones";
 import { DebugModule } from "./modules/debug";
+import { ExportModule } from "./modules/export";
 import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
 import { HistoryModule } from "./modules/history";
@@ -36,6 +37,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new RefBoardModule());
   hub.registry.register(new SymmetryModule());
   hub.registry.register(new CropZonesModule());
+  hub.registry.register(new ExportModule());
   hub.registry.register(new TimelineModule());
   hub.registry.register(new HistoryModule());
   hub.registry.register(new DebugModule());

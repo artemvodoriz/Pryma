@@ -414,7 +414,7 @@ function renderNodeRaw(
   compositeNodeTree(node.children, out, width, height, opacityScale, overrides, dx, dy);
 }
 
-function applyMaskBuffer(
+export function applyMaskBuffer(
   dst: Uint32Array,
   mask: Uint32Array,
   mode: "erase" | "alpha-mask"
@@ -436,7 +436,7 @@ function applyMaskBuffer(
   }
 }
 
-function blendClippedOnto(
+export function blendClippedOnto(
   base: Uint32Array,
   src: Uint32Array,
   mode: BlendMode
