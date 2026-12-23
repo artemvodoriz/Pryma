@@ -1693,6 +1693,15 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #ffffff;
 }
 
+.pryma-context-item.is-danger {
+  color: #f87171;
+}
+
+.pryma-context-item.is-danger:hover:not(:disabled) {
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
 .pryma-context-item:disabled {
   opacity: 0.4;
   cursor: default;
