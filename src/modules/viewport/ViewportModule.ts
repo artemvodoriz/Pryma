@@ -2647,6 +2647,7 @@ export class ViewportModule implements PrymaModule {
 
       for (const item of node.shape.items) {
         if (!item.visible) continue;
+        const isPrimitive = item.kind !== "path";
         const isItemSelected =
           this.selectedShapeItemLayerId === node.id &&
           this.selectedShapeItemIds.has(item.id);
@@ -2669,6 +2670,10 @@ export class ViewportModule implements PrymaModule {
           } else if (item.boolOp === "intersect") {
             ctx.strokeStyle = "#fbbf24";
             ctx.setLineDash([3, 2]);
+          } else if (isPrimitive) {
+            ctx.strokeStyle = isItemSelected
+              ? "#34d399"
+              : "rgba(52, 211, 153, 0.85)";
           } else {
             ctx.strokeStyle = isItemSelected
               ? "#38bdf8"
@@ -2681,8 +2686,16 @@ export class ViewportModule implements PrymaModule {
 
         const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
         ctx.save();
-        ctx.fillStyle = isItemSelected ? "#38bdf8" : "#ffffff";
-        ctx.strokeStyle = isItemSelected ? "#0f172a" : "#2563eb";
+        ctx.fillStyle = isItemSelected
+          ? isPrimitive
+            ? "#34d399"
+            : "#38bdf8"
+          : "#ffffff";
+        ctx.strokeStyle = isItemSelected
+          ? "#0f172a"
+          : isPrimitive
+            ? "#059669"
+            : "#2563eb";
         ctx.lineWidth = 1.25;
         for (const a of pathItem.anchors) {
           const ax = toScreenX(a.x);
@@ -2788,6 +2801,8 @@ export class ViewportModule implements PrymaModule {
       } else if (item.boolOp === "intersect") {
         ctx.strokeStyle = "#fbbf24";
         ctx.setLineDash([3, 2]);
+      } else if (item.kind !== "path") {
+        ctx.strokeStyle = isDraft ? "#34d399" : "rgba(52, 211, 153, 0.85)";
       } else {
         ctx.strokeStyle = isDraft ? "#60a5fa" : "rgba(79, 143, 247, 0.85)";
       }
@@ -2803,6 +2818,7 @@ export class ViewportModule implements PrymaModule {
       isHoveredItem: boolean
     ) => {
       // Derive display nodes for primitives (rect/ellipse/triangle/polygon) via the same conversion used by Pen editing.
+      const isPrimitive = item.kind !== "path";
       const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
       ctx.save();
       for (let i = 0; i < pathItem.anchors.length; i++) {
@@ -2830,7 +2846,7 @@ export class ViewportModule implements PrymaModule {
           ctx.beginPath();
           ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
           ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = "#2563eb";
+          ctx.strokeStyle = isPrimitive ? "#059669" : "#2563eb";
           ctx.lineWidth = 1.25;
           ctx.fill();
           ctx.stroke();
@@ -2847,11 +2863,19 @@ export class ViewportModule implements PrymaModule {
 
         // Anchor node: circle for smooth Bezier, square for sharp corner.
         ctx.fillStyle = isSelected
-          ? "#38bdf8"
+          ? isPrimitive
+            ? "#34d399"
+            : "#38bdf8"
           : isHovered
-          ? "#60a5fa"
+          ? isPrimitive
+            ? "#6ee7b7"
+            : "#60a5fa"
           : "#ffffff";
-        ctx.strokeStyle = isSelected ? "#0f172a" : "#2563eb";
+        ctx.strokeStyle = isSelected
+          ? "#0f172a"
+          : isPrimitive
+            ? "#059669"
+            : "#2563eb";
         ctx.lineWidth = 1.25;
         if (isSmooth) {
           ctx.beginPath();
@@ -2901,7 +2925,7 @@ export class ViewportModule implements PrymaModule {
               ctx.lineTo(toScreenX(pt.x), toScreenY(pt.y));
             }
           }
-          ctx.strokeStyle = "#38bdf8";
+          ctx.strokeStyle = rawItem.kind !== "path" ? "#34d399" : "#38bdf8";
           ctx.globalAlpha = 0.85;
           ctx.lineWidth = 2.5;
           ctx.lineCap = "round";

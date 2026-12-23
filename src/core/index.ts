@@ -322,6 +322,7 @@ export {
   type ShapePolygonItem,
   type ShapePrimitiveKind,
   type ShapeRectItem,
+  type ShapeStarItem,
   type ShapeStrokeStyle,
   type ShapeTriangleItem,
   type ShapeVec2,

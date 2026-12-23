@@ -6,12 +6,17 @@ import {
   computeNodeAutoContentBounds,
   createDefaultExportCropZone,
   createSegmentedToggle,
+  CURSOR_EW_RESIZE,
   CURSOR_GRAB,
   CURSOR_GRABBING,
   CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
   getAnchorRatios,
   getIconSvg,
   getNodeAnimationFrameBounds,
+  isInputFocused,
   isNodeInAnimatedHierarchy,
   resolveExportCropZoneRect,
   resolveUiColor,
@@ -25,6 +30,7 @@ import {
   type PrymaHub,
   type PrymaModule,
   type SegmentedToggleHandle,
+  type ToolId,
   type ViewportTransform,
 } from "../../core";
 
@@ -33,6 +39,7 @@ const ANCHOR_HIT_RADIUS_PX = 11;
 const ZONE_HIT_MARGIN_PX = 6;
 
 type CropZoneDragTarget = "anchor" | "zone";
+type AxisLock = "h" | "v" | "nwse" | "nesw" | null;
 
 /**
  * Export Crop Zones module (`mod-crop-zones`):
@@ -77,6 +84,9 @@ export class CropZonesModule implements PrymaModule {
 
   private selectedNodeId: string | null = null;
   private editingNodeId: string | null = null;
+  private activeTool: ToolId = "pencil";
+  private isSpaceDown = false;
+  private zoomHeldCode: string | null = null;
   private manualPadLinks = new Map<string, { v: boolean; h: boolean }>();
   private hoverCursor: string | null = null;
   private viewportTransform: ViewportTransform = {
@@ -94,6 +104,7 @@ export class CropZonesModule implements PrymaModule {
     origZone: ExportCropZone;
     lastDx: number;
     lastDy: number;
+    lockedAxis: AxisLock;
   } | null = null;
   private isSyncingInputs = false;
   private readonly unsubscribers: Array<() => void> = [];
@@ -519,6 +530,12 @@ export class CropZonesModule implements PrymaModule {
       this.hub.events.on("viewport:transform", (tx) => {
         this.viewportTransform = tx;
       }),
+      this.hub.events.on("tool:changed", ({ toolId }) => {
+        this.activeTool = toolId;
+        if (this.dragState && (toolId === "hand" || toolId === "zoom")) {
+          this.finishDrag(false);
+        }
+      }),
       this.hub.events.on("crop-zones:focus", ({ nodeId }) => {
         this.hub.ui.openRightPanel("crop-zones");
         this.setSelectedNodeId(nodeId);
@@ -555,6 +572,8 @@ export class CropZonesModule implements PrymaModule {
       if (!this.editingNodeId) return;
       if (!isViewportCanvasTarget(e.target)) return;
       if (e.button !== 0) return;
+      // Preserve edit mode and let viewport handle pan/zoom even over the zone.
+      if (this.isPanOrZoomActive()) return;
       if (!this.hub.doc.hasActiveDocument()) return;
 
       const node = this.hub.doc.findNode(this.editingNodeId);
@@ -580,6 +599,7 @@ export class CropZonesModule implements PrymaModule {
         origZone: cloneExportCropZone(node.cropZone),
         lastDx: 0,
         lastDy: 0,
+        lockedAxis: null,
       };
       this.setHoverCursor(target === "anchor" ? CURSOR_GRABBING : CURSOR_MOVE);
     };
@@ -592,10 +612,61 @@ export class CropZonesModule implements PrymaModule {
         return;
       }
 
+      if (this.isPanOrZoomActive()) {
+        if (this.dragState) {
+          this.finishDrag(false);
+        }
+        return;
+      }
+
       if (this.dragState) {
         const zoom = Math.max(0.01, this.viewportTransform.zoom);
-        const dx = Math.round((e.clientX - this.dragState.startClientX) / zoom);
-        const dy = Math.round((e.clientY - this.dragState.startClientY) / zoom);
+        let dx = Math.round((e.clientX - this.dragState.startClientX) / zoom);
+        let dy = Math.round((e.clientY - this.dragState.startClientY) / zoom);
+
+        if (!e.shiftKey) {
+          if (this.dragState.lockedAxis !== null) {
+            this.dragState.lockedAxis = null;
+            this.setHoverCursor(
+              this.dragState.target === "anchor" ? CURSOR_GRABBING : CURSOR_MOVE
+            );
+          }
+        } else if (e.metaKey || e.ctrlKey) {
+          if (
+            this.dragState.lockedAxis !== "nwse" &&
+            this.dragState.lockedAxis !== "nesw"
+          ) {
+            if (dx === 0 || dy === 0) return;
+            this.dragState.lockedAxis =
+              Math.abs(dx + dy) >= Math.abs(dx - dy) ? "nwse" : "nesw";
+            this.setHoverCursor(this.cursorForAxisLock(this.dragState.lockedAxis));
+          }
+          if (this.dragState.lockedAxis === "nwse") {
+            const t = Math.round((dx + dy) / 2);
+            dx = t;
+            dy = t;
+          } else {
+            const t = Math.round((dx - dy) / 2);
+            dx = t;
+            dy = -t;
+          }
+        } else {
+          if (
+            this.dragState.lockedAxis !== "h" &&
+            this.dragState.lockedAxis !== "v"
+          ) {
+            if (dx === 0 && dy === 0) return;
+            this.dragState.lockedAxis =
+              Math.abs(dx) >= Math.abs(dy) ? "h" : "v";
+            this.setHoverCursor(this.cursorForAxisLock(this.dragState.lockedAxis));
+          }
+          if (this.dragState.lockedAxis === "h") {
+            dy = 0;
+          } else {
+            dx = 0;
+          }
+        }
+
         if (dx === this.dragState.lastDx && dy === this.dragState.lastDy) return;
         this.dragState.lastDx = dx;
         this.dragState.lastDy = dy;
@@ -625,42 +696,30 @@ export class CropZonesModule implements PrymaModule {
     };
 
     const onWindowUp = () => {
-      if (!this.dragState) return;
-      const { nodeId, target, origZone, lastDx, lastDy } = this.dragState;
-      this.dragState = null;
-
-      if (lastDx !== 0 || lastDy !== 0) {
-        const finalZone = cloneExportCropZone(origZone);
-        if (target === "anchor") {
-          finalZone.anchorX = origZone.anchorX + lastDx;
-          finalZone.anchorY = origZone.anchorY + lastDy;
-        } else {
-          finalZone.anchorX = origZone.anchorX + lastDx;
-          finalZone.anchorY = origZone.anchorY + lastDy;
-          finalZone.x = origZone.x + lastDx;
-          finalZone.y = origZone.y + lastDy;
-        }
-        this.commitZoneChange(
-          nodeId,
-          origZone,
-          finalZone,
-          target === "anchor" ? "Move Crop Zone Anchor" : "Move Crop Zone"
-        );
-      }
-
-      if (this.editingNodeId) {
-        this.setHoverCursor(target === "anchor" ? CURSOR_GRAB : CURSOR_MOVE);
-      }
+      this.finishDrag(true);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const isInput = isInputFocused(e.target);
+
+      if (!isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.code === "Space") {
+          this.isSpaceDown = true;
+          if (this.dragState) {
+            this.finishDrag(false);
+          }
+          return;
+        }
+        if (this.isZoomKeyCode(e.code)) {
+          this.zoomHeldCode = e.code;
+          if (this.dragState) {
+            this.finishDrag(false);
+          }
+          return;
+        }
+      }
+
       if (!this.editingNodeId) return;
-      const target = e.target;
-      const isInput =
-        target instanceof HTMLElement &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
 
       if (e.key === "Escape" || (e.key === "Enter" && !isInput)) {
         e.preventDefault();
@@ -706,17 +765,91 @@ export class CropZonesModule implements PrymaModule {
       }
     };
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        this.isSpaceDown = false;
+      } else if (this.zoomHeldCode !== null && e.code === this.zoomHeldCode) {
+        this.zoomHeldCode = null;
+      }
+    };
+
+    const onWindowBlur = () => {
+      this.isSpaceDown = false;
+      this.zoomHeldCode = null;
+    };
+
     this.hub.ui.viewport.addEventListener("pointerdown", onViewportDown, true);
     window.addEventListener("pointermove", onWindowMove);
     window.addEventListener("pointerup", onWindowUp);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
 
     this.unsubscribers.push(() => {
+      this.isSpaceDown = false;
+      this.zoomHeldCode = null;
       this.hub.ui.viewport.removeEventListener("pointerdown", onViewportDown, true);
       window.removeEventListener("pointermove", onWindowMove);
       window.removeEventListener("pointerup", onWindowUp);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
     });
+  }
+
+  private isZoomKeyCode(code: string): boolean {
+    return this.hub.hotkeys.getToolForBareCode(code) === "tool.zoom";
+  }
+
+  private isPanOrZoomActive(): boolean {
+    return (
+      this.isSpaceDown ||
+      this.zoomHeldCode !== null ||
+      this.activeTool === "hand" ||
+      this.activeTool === "zoom"
+    );
+  }
+
+  private cursorForAxisLock(axis: Exclude<AxisLock, null>): string {
+    switch (axis) {
+      case "h":
+        return CURSOR_EW_RESIZE;
+      case "v":
+        return CURSOR_NS_RESIZE;
+      case "nwse":
+        return CURSOR_NWSE_RESIZE;
+      case "nesw":
+        return CURSOR_NESW_RESIZE;
+    }
+  }
+
+  private finishDrag(restoreCursor: boolean): void {
+    if (!this.dragState) return;
+    const { nodeId, target, origZone, lastDx, lastDy } = this.dragState;
+    this.dragState = null;
+
+    if (lastDx !== 0 || lastDy !== 0) {
+      const finalZone = cloneExportCropZone(origZone);
+      if (target === "anchor") {
+        finalZone.anchorX = origZone.anchorX + lastDx;
+        finalZone.anchorY = origZone.anchorY + lastDy;
+      } else {
+        finalZone.anchorX = origZone.anchorX + lastDx;
+        finalZone.anchorY = origZone.anchorY + lastDy;
+        finalZone.x = origZone.x + lastDx;
+        finalZone.y = origZone.y + lastDy;
+      }
+      this.commitZoneChange(
+        nodeId,
+        origZone,
+        finalZone,
+        target === "anchor" ? "Move Crop Zone Anchor" : "Move Crop Zone"
+      );
+    }
+
+    if (restoreCursor && this.editingNodeId) {
+      this.setHoverCursor(target === "anchor" ? CURSOR_GRAB : CURSOR_MOVE);
+    }
   }
 
   private setSelectedNodeId(nodeId: string | null): void {

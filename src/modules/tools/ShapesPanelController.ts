@@ -56,8 +56,11 @@ export class ShapesPanelController {
   private lastInspectedItemId: string | null = null;
   private cornersLinked = true;
   private ellipseLinked = true;
+  private polygonLinked = true;
+  private starLinked = true;
   private isPanelVisible = false;
   private isInternalEdit = false;
+  private isEmittingSelection = false;
   private itemMenuEl: HTMLDivElement | null = null;
   private itemMenuCleanup: (() => void) | null = null;
   private readonly onWindowResize = () => this.positionPrimitiveInspector();
@@ -389,6 +392,21 @@ export class ShapesPanelController {
     this.unsubscribers.push(
       this.hub.events.on("layer:selected", () => {
         this.closeItemContextMenu();
+        const layer = this.getActiveShapeLayer();
+        if (layer) {
+          if (!this.isPanelVisible) {
+            this.hub.ui.openRightPanel("shapes");
+            if (!this.isPanelVisible) {
+              this.render();
+            }
+            return;
+          }
+          this.render();
+          return;
+        }
+        if (this.isPanelVisible) {
+          this.hub.ui.closeRightPanel("shapes");
+        }
         this.render();
       }),
       this.hub.events.on("layer:updated", () => this.render()),
@@ -397,6 +415,20 @@ export class ShapesPanelController {
       this.hub.events.on("tabs:changed", () => this.render()),
       this.hub.events.on("shapes:changed", () => {
         if (!this.isInternalEdit) this.render();
+      }),
+      this.hub.events.on("shapes:select-items", ({ layerId, itemIds }) => {
+        if (this.isEmittingSelection) return;
+        const layer = this.getActiveShapeLayer();
+        if (!layer || !layerId || layer.id !== layerId) {
+          this.selectedItemIds.clear();
+          this.lastSelectedLayerId = layer?.id ?? null;
+          this.render();
+          return;
+        }
+        const validIds = new Set(layer.shape.items.map((it) => it.id));
+        this.lastSelectedLayerId = layer.id;
+        this.selectedItemIds = new Set(itemIds.filter((id) => validIds.has(id)));
+        this.render();
       })
     );
   }
@@ -520,10 +552,15 @@ export class ShapesPanelController {
     const itemIds = layerId ? Array.from(this.selectedItemIds) : [];
     this.hub.selectedShapeItems =
       layerId && itemIds.length > 0 ? { layerId, itemIds } : null;
-    this.hub.events.emit("shapes:select-items", {
-      layerId,
-      itemIds,
-    });
+    this.isEmittingSelection = true;
+    try {
+      this.hub.events.emit("shapes:select-items", {
+        layerId,
+        itemIds,
+      });
+    } finally {
+      this.isEmittingSelection = false;
+    }
   }
 
   private render(): void {
@@ -542,6 +579,9 @@ export class ShapesPanelController {
 
     if (this.lastSelectedLayerId !== layer.id) {
       this.selectedItemIds.clear();
+      if (layer.shape.items.length === 1) {
+        this.selectedItemIds.add(layer.shape.items[0].id);
+      }
       this.lastSelectedLayerId = layer.id;
       this.emitItemSelection(layer.id);
     } else {
@@ -781,6 +821,10 @@ export class ShapesPanelController {
           Math.abs(r[0] - r[3]) < 1e-3;
       } else if (item.kind === "ellipse") {
         this.ellipseLinked = Math.abs(item.rx - item.ry) < 1e-3;
+      } else if (item.kind === "polygon") {
+        this.polygonLinked = Math.abs(item.rx - item.ry) < 1e-3;
+      } else if (item.kind === "star") {
+        this.starLinked = Math.abs(item.rx - item.ry) < 1e-3;
       }
     }
 
@@ -794,6 +838,8 @@ export class ShapesPanelController {
         ? "Triangle"
         : item.kind === "polygon"
         ? "Polygon"
+        : item.kind === "star"
+        ? "Star"
         : "Line";
 
     this.primitiveInspectorEl.innerHTML = "";
@@ -969,6 +1015,13 @@ export class ShapesPanelController {
         cornerInputs.push(field.input);
         cornersGrid.appendChild(field.wrap);
       }
+      if (this.cornersLinked && !locked && cornerInputs[0]) {
+        attachLabelScrub(cornersLbl, cornerInputs[0], {
+          dispatchChangeLive: false,
+          pixelsPerStep: 4,
+        });
+        cornersLbl.title = "Drag left/right to adjust all corners";
+      }
       bodyEl.appendChild(cornersGrid);
       this.positionPrimitiveInspector();
       return;
@@ -1090,8 +1143,45 @@ export class ShapesPanelController {
     }
 
     if (item.kind === "triangle" || item.kind === "polygon") {
+      if (item.kind === "polygon") {
+        const sizeHeader = document.createElement("div");
+        sizeHeader.className = "pryma-shapes-insp-subheader";
+        const sizeLbl = document.createElement("span");
+        sizeLbl.className = "pryma-shapes-mini-label";
+        sizeLbl.textContent = "Size (px)";
+        const linkBtn = document.createElement("button");
+        linkBtn.type = "button";
+        linkBtn.className = "pryma-icon-btn pryma-shapes-row-btn";
+        if (this.polygonLinked) linkBtn.classList.add("is-active");
+        linkBtn.disabled = locked;
+        linkBtn.title = this.polygonLinked
+          ? "Unlink width and height"
+          : "Link width and height";
+        setIcon(linkBtn, this.polygonLinked ? "link" : "unlink");
+        linkBtn.addEventListener("click", () => {
+          this.polygonLinked = !this.polygonLinked;
+          if (this.polygonLinked && Math.abs(item.rx - item.ry) >= 1e-3) {
+            const r = Math.max(item.rx, item.ry);
+            this.mutateActiveShape((d) => {
+              const it = d.items[index];
+              if (it && it.kind === "polygon") {
+                it.rx = r;
+                it.ry = r;
+              }
+            }, "Make Polygon Equal Size");
+          } else {
+            this.render();
+          }
+        });
+        sizeHeader.append(sizeLbl, linkBtn);
+        bodyEl.appendChild(sizeHeader);
+      }
+
       const grid = document.createElement("div");
       grid.className = "pryma-shapes-insp-grid";
+      const isLinked = item.kind === "polygon" && this.polygonLinked;
+      let wInput: HTMLInputElement | null = null;
+      let hInput: HTMLInputElement | null = null;
       const wField = this.createInspectorNumericField({
         label: "W (px)",
         value: item.rx * 2,
@@ -1100,10 +1190,14 @@ export class ShapesPanelController {
         disabled: locked,
         title: `${headerTitle.textContent} width (px)`,
         onPreview: (val) => {
+          if (isLinked && hInput) {
+            hInput.value = String(Math.round(val * 100) / 100);
+          }
           this.previewActiveShape((d) => {
             const it = d.items[index];
             if (it && (it.kind === "triangle" || it.kind === "polygon")) {
               it.rx = val / 2;
+              if (isLinked) it.ry = val / 2;
             }
           });
         },
@@ -1115,9 +1209,12 @@ export class ShapesPanelController {
               const it = d.items[index];
               if (it && (it.kind === "triangle" || it.kind === "polygon")) {
                 it.rx = val / 2;
+                if (isLinked) it.ry = val / 2;
               }
             },
-            `Change ${headerTitle.textContent} Width`
+            isLinked
+              ? `Change ${headerTitle.textContent} Size`
+              : `Change ${headerTitle.textContent} Width`
           );
         },
       });
@@ -1129,10 +1226,14 @@ export class ShapesPanelController {
         disabled: locked,
         title: `${headerTitle.textContent} height (px)`,
         onPreview: (val) => {
+          if (isLinked && wInput) {
+            wInput.value = String(Math.round(val * 100) / 100);
+          }
           this.previewActiveShape((d) => {
             const it = d.items[index];
             if (it && (it.kind === "triangle" || it.kind === "polygon")) {
               it.ry = val / 2;
+              if (isLinked) it.rx = val / 2;
             }
           });
         },
@@ -1144,12 +1245,17 @@ export class ShapesPanelController {
               const it = d.items[index];
               if (it && (it.kind === "triangle" || it.kind === "polygon")) {
                 it.ry = val / 2;
+                if (isLinked) it.rx = val / 2;
               }
             },
-            `Change ${headerTitle.textContent} Height`
+            isLinked
+              ? `Change ${headerTitle.textContent} Size`
+              : `Change ${headerTitle.textContent} Height`
           );
         },
       });
+      wInput = wField.input;
+      hInput = hField.input;
       grid.append(wField.wrap, hField.wrap);
       bodyEl.appendChild(grid);
 
@@ -1189,6 +1295,293 @@ export class ShapesPanelController {
         });
         bodyEl.appendChild(sidesField.wrap);
       }
+
+      const maxCornerR = Math.max(
+        0,
+        Math.floor(Math.min(item.rx, item.ry) * 100) / 100
+      );
+      const cornerField = this.createInspectorNumericField({
+        label: "Corners (px)",
+        value: item.cornerRadius ?? 0,
+        min: 0,
+        max: maxCornerR,
+        disabled: locked,
+        title: `Uniform ${headerTitle.textContent.toLowerCase()} corner radius (px)`,
+        onPreview: (val) => {
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && (it.kind === "triangle" || it.kind === "polygon")) {
+              if (val <= 1e-4) delete it.cornerRadius;
+              else it.cornerRadius = val;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && (it.kind === "triangle" || it.kind === "polygon")) {
+                if (val <= 1e-4) delete it.cornerRadius;
+                else it.cornerRadius = val;
+              }
+            },
+            `Change ${headerTitle.textContent} Corner Radius`
+          );
+        },
+      });
+      bodyEl.appendChild(cornerField.wrap);
+      this.positionPrimitiveInspector();
+      return;
+    }
+
+    if (item.kind === "star") {
+      const sizeHeader = document.createElement("div");
+      sizeHeader.className = "pryma-shapes-insp-subheader";
+      const sizeLbl = document.createElement("span");
+      sizeLbl.className = "pryma-shapes-mini-label";
+      sizeLbl.textContent = "Size (px)";
+      const linkBtn = document.createElement("button");
+      linkBtn.type = "button";
+      linkBtn.className = "pryma-icon-btn pryma-shapes-row-btn";
+      if (this.starLinked) linkBtn.classList.add("is-active");
+      linkBtn.disabled = locked;
+      linkBtn.title = this.starLinked
+        ? "Unlink width and height"
+        : "Link width and height";
+      setIcon(linkBtn, this.starLinked ? "link" : "unlink");
+      linkBtn.addEventListener("click", () => {
+        this.starLinked = !this.starLinked;
+        if (this.starLinked && Math.abs(item.rx - item.ry) >= 1e-3) {
+          const r = Math.max(item.rx, item.ry);
+          this.mutateActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              it.rx = r;
+              it.ry = r;
+            }
+          }, "Make Star Equal Size");
+        } else {
+          this.render();
+        }
+      });
+      sizeHeader.append(sizeLbl, linkBtn);
+      bodyEl.appendChild(sizeHeader);
+
+      const sizeGrid = document.createElement("div");
+      sizeGrid.className = "pryma-shapes-insp-grid";
+      let wInput: HTMLInputElement | null = null;
+      let hInput: HTMLInputElement | null = null;
+      const wField = this.createInspectorNumericField({
+        label: "W (px)",
+        value: item.rx * 2,
+        min: 1,
+        max: 4096,
+        disabled: locked,
+        title: "Star width (px)",
+        onPreview: (val) => {
+          if (this.starLinked && hInput) {
+            hInput.value = String(Math.round(val * 100) / 100);
+          }
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              it.rx = val / 2;
+              if (this.starLinked) it.ry = val / 2;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") {
+                it.rx = val / 2;
+                if (this.starLinked) it.ry = val / 2;
+              }
+            },
+            this.starLinked ? "Change Star Size" : "Change Star Width"
+          );
+        },
+      });
+      const hField = this.createInspectorNumericField({
+        label: "H (px)",
+        value: item.ry * 2,
+        min: 1,
+        max: 4096,
+        disabled: locked,
+        title: "Star height (px)",
+        onPreview: (val) => {
+          if (this.starLinked && wInput) {
+            wInput.value = String(Math.round(val * 100) / 100);
+          }
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              it.ry = val / 2;
+              if (this.starLinked) it.rx = val / 2;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") {
+                it.ry = val / 2;
+                if (this.starLinked) it.rx = val / 2;
+              }
+            },
+            this.starLinked ? "Change Star Size" : "Change Star Height"
+          );
+        },
+      });
+      wInput = wField.input;
+      hInput = hField.input;
+      sizeGrid.append(wField.wrap, hField.wrap);
+      bodyEl.appendChild(sizeGrid);
+
+      const starParamsGrid = document.createElement("div");
+      starParamsGrid.className = "pryma-shapes-insp-grid";
+      const pointsField = this.createInspectorNumericField({
+        label: "Points",
+        value: item.points,
+        min: 3,
+        max: 64,
+        disabled: locked,
+        title: "Number of star points",
+        onPreview: (val) => {
+          const p = Math.max(3, Math.min(64, Math.round(val)));
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              it.points = p;
+              it.name = `${p}-pt Star`;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          const p = Math.max(3, Math.min(64, Math.round(val)));
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") {
+                it.points = p;
+                it.name = `${p}-pt Star`;
+              }
+            },
+            "Change Star Points"
+          );
+        },
+      });
+      const innerRatioField = this.createInspectorNumericField({
+        label: "Inner (%)",
+        value: Math.round(item.innerRatio * 100),
+        min: 5,
+        max: 95,
+        disabled: locked,
+        title: "Inner radius ratio relative to outer radius (%)",
+        onPreview: (val) => {
+          const r = Math.max(0.05, Math.min(0.95, val / 100));
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") it.innerRatio = r;
+          });
+        },
+        onCommit: (before, val) => {
+          const r = Math.max(0.05, Math.min(0.95, val / 100));
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") it.innerRatio = r;
+            },
+            "Change Star Inner Radius"
+          );
+        },
+      });
+      starParamsGrid.append(pointsField.wrap, innerRatioField.wrap);
+      bodyEl.appendChild(starParamsGrid);
+
+      const maxStarR = Math.max(
+        0,
+        Math.floor(Math.min(item.rx, item.ry) * 100) / 100
+      );
+      const radiiGrid = document.createElement("div");
+      radiiGrid.className = "pryma-shapes-insp-grid";
+      const outerRField = this.createInspectorNumericField({
+        label: "Outer R (px)",
+        value: item.outerRadius ?? 0,
+        min: 0,
+        max: maxStarR,
+        disabled: locked,
+        title: "Outer tip rounding radius (px)",
+        onPreview: (val) => {
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              if (val <= 1e-4) delete it.outerRadius;
+              else it.outerRadius = val;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") {
+                if (val <= 1e-4) delete it.outerRadius;
+                else it.outerRadius = val;
+              }
+            },
+            "Change Star Outer Rounding"
+          );
+        },
+      });
+      const innerRField = this.createInspectorNumericField({
+        label: "Inner R (px)",
+        value: item.innerRadius ?? 0,
+        min: 0,
+        max: maxStarR,
+        disabled: locked,
+        title: "Inner valley rounding radius (px)",
+        onPreview: (val) => {
+          this.previewActiveShape((d) => {
+            const it = d.items[index];
+            if (it && it.kind === "star") {
+              if (val <= 1e-4) delete it.innerRadius;
+              else it.innerRadius = val;
+            }
+          });
+        },
+        onCommit: (before, val) => {
+          this.commitInspectorEdit(
+            layerId,
+            before,
+            (d) => {
+              const it = d.items[index];
+              if (it && it.kind === "star") {
+                if (val <= 1e-4) delete it.innerRadius;
+                else it.innerRadius = val;
+              }
+            },
+            "Change Star Inner Rounding"
+          );
+        },
+      });
+      radiiGrid.append(outerRField.wrap, innerRField.wrap);
+      bodyEl.appendChild(radiiGrid);
+
       this.positionPrimitiveInspector();
       return;
     }
@@ -1308,6 +1701,8 @@ export class ShapesPanelController {
           : `Open ${item.name} (${item.anchors.length})`
         : item.kind === "polygon"
         ? `Polygon (${item.sides})`
+        : item.kind === "star"
+        ? `Star (${item.points})`
         : item.name;
     title.textContent = `${index + 1}. ${label}`;
 

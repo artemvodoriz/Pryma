@@ -2272,7 +2272,8 @@ export class TransformModule implements PrymaModule {
         const flipOddV =
           tr.flipY &&
           (item.kind === "triangle" ||
-            (item.kind === "polygon" && item.sides % 2 === 1));
+            (item.kind === "polygon" && item.sides % 2 === 1) ||
+            (item.kind === "star" && item.points % 2 === 1));
         const rot = this.normalizeOptionalAngle(
           flipOddV ? tr.angleDeg + 180 : tr.angleDeg
         );
@@ -2340,7 +2341,8 @@ export class TransformModule implements PrymaModule {
       const flipOddV =
         localFlipY &&
         (item.kind === "triangle" ||
-          (item.kind === "polygon" && item.sides % 2 === 1));
+          (item.kind === "polygon" && item.sides % 2 === 1) ||
+          (item.kind === "star" && item.points % 2 === 1));
       const rot = this.normalizeOptionalAngle(flipOddV ? baseRot + 180 : baseRot);
       const out = {
         ...item,

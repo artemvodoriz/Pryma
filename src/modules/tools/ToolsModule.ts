@@ -2,6 +2,7 @@ import {
   attachLabelScrub,
   blendPackedPixel,
   buildUnifiedLayerBuffer,
+  cloneExportCropZone,
   cloneLayerOverscan,
   cloneShapeLayerData,
   compositeNodeTree,
@@ -29,6 +30,8 @@ import {
   type AirbrushShape,
   type BrushShape,
   type Command,
+  type DocumentNode,
+  type ExportCropZone,
   type EyedropperSampleMode,
   type IconId,
   type LayerNode,
@@ -168,6 +171,8 @@ export class ToolsModule implements PrymaModule {
   private moveShiftStep = 10;
   private moveStepGroup!: HTMLElement;
   private moveStepInput!: HTMLInputElement;
+  private moveWithCropZone = false;
+  private moveWithCropZoneSwitch!: ToggleSwitchHandle;
   private selectionHudEl!: HTMLElement;
   private cropToLayerBtn!: HTMLButtonElement;
   private copyToLayerBtn!: HTMLButtonElement;
@@ -259,6 +264,10 @@ export class ToolsModule implements PrymaModule {
     beforeOverscan?: LayerOverscan;
     beforeShape?: ShapeLayerData;
     selectedItemIds?: string[];
+  }> = [];
+  private moveCropZones: Array<{
+    nodeId: string;
+    before: ExportCropZone;
   }> = [];
   private moveFolderTracks: Array<{
     trackId: string;
@@ -599,6 +608,15 @@ export class ToolsModule implements PrymaModule {
     attachLabelScrub(stepLbl, this.moveStepInput, { dispatchChangeLive: true });
     this.moveStepGroup.append(stepLbl, this.moveStepInput);
 
+    this.moveWithCropZoneSwitch = createToggleSwitch({
+      label: "Move Crop Zone",
+      checked: this.moveWithCropZone,
+      title: "Move attached Export Crop Zone along with the layer or folder",
+      onChange: (checked) => {
+        this.moveWithCropZone = checked;
+      },
+    });
+
     this.eyedropperModeGroup = document.createElement("div");
     this.eyedropperModeGroup.className = "pryma-option-group";
     const eyeModes: Array<{
@@ -647,6 +665,7 @@ export class ToolsModule implements PrymaModule {
       this.selModeGroup,
       this.polyLassoSwitch.row,
       this.moveStepGroup,
+      this.moveWithCropZoneSwitch.row,
       this.eyedropperModeGroup
     );
     this.shapeTools = new ShapeToolsController(this.hub);
@@ -1090,12 +1109,28 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.on("layer:selected", () => {
         this.updateShiftLinePreview();
         this.syncSelectionHud();
+        this.syncMoveCropZoneOption();
+      }),
+      this.hub.events.on("layers:selection-changed", () => {
+        this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("layer:updated", () => {
         this.compositeCacheDirty = true;
         this.syncSelectionHud();
+        if (!this.isMoving) {
+          this.syncMoveCropZoneOption();
+        }
       }),
-      this.hub.events.on("selection:changed", () => this.syncSelectionHud()),
+      this.hub.events.on("selection:changed", () => {
+        this.syncSelectionHud();
+        this.syncMoveCropZoneOption();
+      }),
+      this.hub.events.on("history:changed", () => {
+        this.syncMoveCropZoneOption();
+      }),
+      this.hub.events.on("tabs:changed", () => {
+        this.syncMoveCropZoneOption();
+      }),
       this.hub.events.on("transform:state", ({ active }) => {
         this.isTransforming = active;
         this.hotkeys.setTransforming(active);
@@ -1121,15 +1156,18 @@ export class ToolsModule implements PrymaModule {
         this.cancelMove();
         this.updateShiftLinePreview();
         this.syncSelectionHud();
+        this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("document:dirty", () => {
         this.compositeCacheDirty = true;
       }),
       this.hub.events.on("layer:added", () => {
         this.compositeCacheDirty = true;
+        this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("layer:removed", () => {
         this.compositeCacheDirty = true;
+        this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("layer:reordered", () => {
         this.compositeCacheDirty = true;
@@ -1214,6 +1252,7 @@ export class ToolsModule implements PrymaModule {
     this.polyLassoSwitch.row.style.display =
       optionsTool === "lasso" ? "flex" : "none";
     this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
+    this.syncMoveCropZoneOption();
     this.eyedropperModeGroup.style.display =
       optionsTool === "eyedropper" ? "flex" : "none";
     const showShapeOptions = !temporary || toolId === this.primaryTool;
@@ -3477,6 +3516,7 @@ export class ToolsModule implements PrymaModule {
         this.moveFolderTracks = trackTargets;
         this.moveFolderFrame = state.timeline.currentFrame;
         this.moveFolderBeforeTl = this.cloneTimelineSnapshot(state.timeline);
+        this.moveCropZones = this.snapshotMoveCropZones();
         const selectedNodes = selectedIds
           .map((id) => this.hub.doc.findNode(id))
           .filter((n): n is NonNullable<typeof n> => n !== null);
@@ -3533,6 +3573,7 @@ export class ToolsModule implements PrymaModule {
 
     this.isMoving = true;
     this.moveMode = "node";
+    this.moveCropZones = selectedShapeIds ? [] : this.snapshotMoveCropZones();
     this.moveLayers = layers.map((layer) => ({
       layer,
       before: new Uint32Array(layer.pixels),
@@ -3659,6 +3700,7 @@ export class ToolsModule implements PrymaModule {
         dy
       );
       this.hub.doc.setTimelineData(nextTl, false);
+      this.applyMovedCropZones(dx, dy);
       this.hub.events.emit("timeline:frame-changed", {
         frame: this.moveFolderFrame,
       });
@@ -3690,6 +3732,7 @@ export class ToolsModule implements PrymaModule {
       item.layer.pixels = shifted.pixels;
       item.layer.overscan = shifted.overscan;
     }
+    this.applyMovedCropZones(dx, dy);
     this.hub.doc.markDirty();
   }
 
@@ -3702,7 +3745,11 @@ export class ToolsModule implements PrymaModule {
     if (this.moveMode === "timeline-folder" && this.moveFolderBeforeTl) {
       const beforeTl = this.moveFolderBeforeTl;
       const frame = this.moveFolderFrame;
+      const zoneSnaps = moved
+        ? this.buildCropZoneSnaps(this.moveDelta.x, this.moveDelta.y)
+        : [];
       this.moveFolderBeforeTl = null;
+      this.moveCropZones = [];
       if (moved) {
         const afterTl = this.buildMovedFolderTimeline(
           beforeTl,
@@ -3716,10 +3763,20 @@ export class ToolsModule implements PrymaModule {
           label: "Move Folder (Movement)",
           execute: () => {
             this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(afterTl), true);
+            for (const z of zoneSnaps) {
+              this.hub.doc.updateNodeProps(z.nodeId, {
+                cropZone: cloneExportCropZone(z.after),
+              });
+            }
             this.hub.events.emit("timeline:frame-changed", { frame });
           },
           undo: () => {
             this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(beforeTl), true);
+            for (const z of zoneSnaps) {
+              this.hub.doc.updateNodeProps(z.nodeId, {
+                cropZone: cloneExportCropZone(z.before),
+              });
+            }
             this.hub.events.emit("timeline:frame-changed", { frame });
           },
         };
@@ -3731,6 +3788,11 @@ export class ToolsModule implements PrymaModule {
 
     if (moved && this.moveLayers.length > 0) {
       if (this.moveMode === "node") {
+        const zoneSnaps = this.buildCropZoneSnaps(
+          this.moveDelta.x,
+          this.moveDelta.y
+        );
+        this.moveCropZones = [];
         const snaps = this.moveLayers.map((item) => ({
           layer: item.layer,
           beforePixels: item.before,
@@ -3752,6 +3814,11 @@ export class ToolsModule implements PrymaModule {
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
               }
             }
+            for (const z of zoneSnaps) {
+              this.hub.doc.updateNodeProps(z.nodeId, {
+                cropZone: cloneExportCropZone(z.after),
+              });
+            }
             this.hub.doc.markDirty();
           },
           undo: () => {
@@ -3762,6 +3829,11 @@ export class ToolsModule implements PrymaModule {
                 s.layer.shape = cloneShapeLayerData(s.beforeShape);
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
               }
+            }
+            for (const z of zoneSnaps) {
+              this.hub.doc.updateNodeProps(z.nodeId, {
+                cropZone: cloneExportCropZone(z.before),
+              });
             }
             this.hub.doc.markDirty();
           },
@@ -3807,18 +3879,108 @@ export class ToolsModule implements PrymaModule {
       this.hub.doc.setTimelineData(this.cloneTimelineSnapshot(this.moveFolderBeforeTl), false);
       this.hub.events.emit("timeline:frame-changed", { frame });
     }
+    if (
+      this.moveCropZones.length > 0 &&
+      (this.moveDelta.x !== 0 || this.moveDelta.y !== 0)
+    ) {
+      for (const item of this.moveCropZones) {
+        this.hub.doc.updateNodeProps(item.nodeId, {
+          cropZone: cloneExportCropZone(item.before),
+        });
+      }
+    }
     this.isMoving = false;
     this.moveLockedAxis = null;
     this.moveOverlayOrigin = null;
     this.hub.events.emit("tool:move-axis-lock", { axis: null });
     this.hub.events.emit("tool:move-overlay", null);
     this.moveLayers = [];
+    this.moveCropZones = [];
     this.moveFolderTracks = [];
     this.moveFolderBeforeTl = null;
     this.moveStaticBase = null;
     this.moveStaticBaseUnified = null;
     this.moveFloating = null;
     this.moveMaskBefore = null;
+  }
+
+  private collectSelectedCropZoneTargets(): Array<{
+    nodeId: string;
+    cropZone: ExportCropZone;
+  }> {
+    if (!this.hub.doc.hasActiveDocument()) return [];
+    const state = this.hub.doc.getState();
+    if (state.hasSelection) return [];
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+    const out: Array<{ nodeId: string; cropZone: ExportCropZone }> = [];
+    const seen = new Set<string>();
+    const visit = (node: DocumentNode) => {
+      if (seen.has(node.id) || this.hub.doc.isNodeLocked(node)) return;
+      seen.add(node.id);
+      if (node.cropZone) {
+        out.push({
+          nodeId: node.id,
+          cropZone: cloneExportCropZone(node.cropZone),
+        });
+      }
+      if (node.kind === "folder") {
+        for (const child of node.children) {
+          visit(child);
+        }
+      }
+    };
+    for (const id of selectedIds) {
+      const node = this.hub.doc.findNode(id);
+      if (node) visit(node);
+    }
+    return out;
+  }
+
+  private syncMoveCropZoneOption(): void {
+    const optionsTool = this.isTemporaryTool ? this.primaryTool : this.activeTool;
+    const show =
+      optionsTool === "move" && this.collectSelectedCropZoneTargets().length > 0;
+    this.moveWithCropZoneSwitch.row.style.display = show ? "flex" : "none";
+  }
+
+  private snapshotMoveCropZones(): Array<{
+    nodeId: string;
+    before: ExportCropZone;
+  }> {
+    if (!this.moveWithCropZone) return [];
+    return this.collectSelectedCropZoneTargets().map((t) => ({
+      nodeId: t.nodeId,
+      before: t.cropZone,
+    }));
+  }
+
+  private applyMovedCropZones(dx: number, dy: number): void {
+    for (const item of this.moveCropZones) {
+      const next = cloneExportCropZone(item.before);
+      next.anchorX += dx;
+      next.anchorY += dy;
+      next.x += dx;
+      next.y += dy;
+      this.hub.doc.updateNodeProps(item.nodeId, { cropZone: next });
+    }
+  }
+
+  private buildCropZoneSnaps(
+    dx: number,
+    dy: number
+  ): Array<{ nodeId: string; before: ExportCropZone; after: ExportCropZone }> {
+    return this.moveCropZones.map((item) => {
+      const after = cloneExportCropZone(item.before);
+      after.anchorX += dx;
+      after.anchorY += dy;
+      after.x += dx;
+      after.y += dy;
+      return {
+        nodeId: item.nodeId,
+        before: cloneExportCropZone(item.before),
+        after,
+      };
+    });
   }
 
   private mountSelectionHud(): void {

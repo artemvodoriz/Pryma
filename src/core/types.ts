@@ -403,7 +403,13 @@ export interface LayerOverscan {
 }
 
 export type ShapeBoolOp = "union" | "subtract" | "intersect" | "exclude";
-export type ShapePrimitiveKind = "rect" | "ellipse" | "triangle" | "polygon" | "line";
+export type ShapePrimitiveKind =
+  | "rect"
+  | "ellipse"
+  | "triangle"
+  | "polygon"
+  | "star"
+  | "line";
 
 export interface ShapeVec2 {
   x: number;
@@ -459,6 +465,8 @@ export interface ShapeTriangleItem {
   cy: number;
   rx: number;
   ry: number;
+  /** Optional uniform corner radius in canvas pixels. */
+  cornerRadius?: number;
   rotationDeg?: number;
 }
 
@@ -473,6 +481,29 @@ export interface ShapePolygonItem {
   rx: number;
   ry: number;
   sides: number;
+  /** Optional uniform corner radius in canvas pixels. */
+  cornerRadius?: number;
+  rotationDeg?: number;
+}
+
+export interface ShapeStarItem {
+  id: string;
+  name: string;
+  kind: "star";
+  visible: boolean;
+  boolOp: ShapeBoolOp;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  /** Number of outer points (3..64). */
+  points: number;
+  /** Inner radius ratio relative to outer radius (0.05..0.95). */
+  innerRatio: number;
+  /** Optional uniform outer tip rounding radius in canvas pixels. */
+  outerRadius?: number;
+  /** Optional uniform inner valley rounding radius in canvas pixels. */
+  innerRadius?: number;
   rotationDeg?: number;
 }
 
@@ -491,6 +522,7 @@ export type ShapeItem =
   | ShapeEllipseItem
   | ShapeTriangleItem
   | ShapePolygonItem
+  | ShapeStarItem
   | ShapePathItem;
 
 export interface ShapeFillStyle {
@@ -849,6 +881,7 @@ export interface LayoutSlots {
   rightPanels: HTMLElement;
   registerRightPanel(config: RightPanelConfig): void;
   openRightPanel(panelId: string): void;
+  closeRightPanel(panelId: string): void;
   registerMenuDropdown(
     btn: HTMLButtonElement,
     dropdown: HTMLElement

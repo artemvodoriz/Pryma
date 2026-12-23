@@ -68,6 +68,10 @@ const ICON_DEFS = {
   shapePolygon: {
     tabler: '<path d="M12 3l8 4.5v9l-8 4.5l-8 -4.5v-9z" />',
   },
+  shapeStar: {
+    tabler:
+      '<path d="M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873z" />',
+  },
   shapeLine: {
     tabler: '<path d="M4 20l16 -16" />',
   },

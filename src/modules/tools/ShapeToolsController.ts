@@ -50,6 +50,7 @@ const PRIMITIVE_DEFS: Array<{
   { kind: "ellipse", icon: "shapeEllipse", title: "Ellipse / Circle (Shift: circle, Alt: center)" },
   { kind: "triangle", icon: "shapeTriangle", title: "Triangle (Shift: equal sides, Alt: center)" },
   { kind: "polygon", icon: "shapePolygon", title: "Polygon (variable sides, Alt: center)" },
+  { kind: "star", icon: "shapeStar", title: "Star (variable points, Alt: center)" },
   { kind: "line", icon: "shapeLine", title: "Line (Shift: 45° angle, Alt: center)" },
 ];
 
@@ -61,7 +62,7 @@ const BOOL_OP_DEFS: Array<{
   { mode: "new", icon: "plusSquare", title: "Mode: New Layer" },
   { mode: "union", icon: "boolUnion", title: "Union (add to active shape layer)" },
   { mode: "subtract", icon: "boolSubtract", title: "Subtract (cut from active shape layer)" },
-  { mode: "intersect", icon: "boolIntersect", title: "Intersect with active shape layer" },
+  { mode: "intersect", icon: "boolIntersect", title: "Intersect with active shape layer)" },
   { mode: "exclude", icon: "boolExclude", title: "Exclude / XOR with active shape layer" },
 ];
 
@@ -70,6 +71,7 @@ const PRIMITIVE_LABELS: Record<ShapePrimitiveKind, string> = {
   ellipse: "Ellipse",
   triangle: "Triangle",
   polygon: "Polygon",
+  star: "Star",
   line: "Line",
 };
 
@@ -136,6 +138,8 @@ export class ShapeToolsController {
   // Persistent tool settings
   private primitive: ShapePrimitiveKind = "rect";
   private sides = 5;
+  private starPoints = 5;
+  private starInnerRatio = 0.45;
   private targetMode: ShapeTargetMode = "new";
   private fill: ShapeFillStyle = {
     enabled: true,
@@ -177,6 +181,7 @@ export class ShapeToolsController {
   private readonly primitiveGroup: HTMLElement;
   private readonly primitiveButtons = new Map<ShapePrimitiveKind, HTMLButtonElement>();
   private readonly sidesGroup: HTMLElement;
+  private readonly sidesLabel: HTMLSpanElement;
   private readonly sidesInput: HTMLInputElement;
   private readonly boolGroup: HTMLElement;
   private readonly boolButtons = new Map<ShapeTargetMode, HTMLButtonElement>();
@@ -227,11 +232,11 @@ export class ShapeToolsController {
       this.primitiveGroup.appendChild(btn);
     }
 
-    // 2. Polygon sides input
+    // 2. Polygon sides / Star points input
     this.sidesGroup = document.createElement("label");
     this.sidesGroup.className = "pryma-option-group";
-    const sidesLbl = document.createElement("span");
-    sidesLbl.textContent = "Sides:";
+    this.sidesLabel = document.createElement("span");
+    this.sidesLabel.textContent = "Sides:";
     this.sidesInput = document.createElement("input");
     this.sidesInput.type = "number";
     this.sidesInput.min = "3";
@@ -240,12 +245,17 @@ export class ShapeToolsController {
     this.sidesInput.className = "pryma-option-input pryma-shape-num-sm";
     this.sidesInput.addEventListener("change", () => {
       const val = Number.parseInt(this.sidesInput.value, 10);
-      this.sides = Number.isNaN(val) ? 5 : Math.max(3, Math.min(64, val));
-      this.sidesInput.value = String(this.sides);
+      const clamped = Number.isNaN(val) ? 5 : Math.max(3, Math.min(64, val));
+      if (this.primitive === "star") {
+        this.starPoints = clamped;
+      } else {
+        this.sides = clamped;
+      }
+      this.sidesInput.value = String(clamped);
       this.emitSettings();
     });
-    attachLabelScrub(sidesLbl, this.sidesInput, { dispatchChangeLive: true });
-    this.sidesGroup.append(sidesLbl, this.sidesInput);
+    attachLabelScrub(this.sidesLabel, this.sidesInput, { dispatchChangeLive: true });
+    this.sidesGroup.append(this.sidesLabel, this.sidesInput);
 
     // 3. Target mode / boolean operation buttons
     this.boolGroup = document.createElement("div");
@@ -2268,6 +2278,21 @@ export class ShapeToolsController {
     if (this.primitive === "triangle") {
       return { id, name, kind: "triangle", visible: true, boolOp, cx, cy, rx: w / 2, ry: h / 2 };
     }
+    if (this.primitive === "star") {
+      return {
+        id,
+        name: `${this.starPoints}-pt Star`,
+        kind: "star",
+        visible: true,
+        boolOp,
+        cx,
+        cy,
+        rx: w / 2,
+        ry: h / 2,
+        points: this.starPoints,
+        innerRatio: this.starInnerRatio,
+      };
+    }
     return {
       id,
       name: `${this.sides}-gon`,
@@ -2494,6 +2519,7 @@ export class ShapeToolsController {
         after,
         `Add ${item.name} (${item.boolOp})`
       );
+      this.revealCreatedShapeInPanel(layerId, itemsToAdd[0]?.id);
       return;
     }
 
@@ -2527,6 +2553,20 @@ export class ShapeToolsController {
         doc.removeNode(layer.id);
         if (prevActiveId) doc.setActiveNode(prevActiveId);
       },
+    });
+    this.revealCreatedShapeInPanel(layer.id, itemsToAdd[0]?.id);
+  }
+
+  private revealCreatedShapeInPanel(
+    layerId: string,
+    primaryItemId?: string
+  ): void {
+    this.hub.ui.openRightPanel("shapes");
+    if (!primaryItemId) return;
+    this.hub.selectedShapeItems = { layerId, itemIds: [primaryItemId] };
+    this.hub.events.emit("shapes:select-items", {
+      layerId,
+      itemIds: [primaryItemId],
     });
   }
 
@@ -2602,11 +2642,7 @@ export class ShapeToolsController {
     const getAnchorCount = (it: ShapeItem): number =>
       it.kind === "path"
         ? it.anchors.length
-        : it.kind === "polygon"
-          ? it.sides
-          : it.kind === "triangle"
-            ? 3
-            : 4;
+        : primitiveToPathItem(it).anchors.length;
     this.selectedAnchors = this.selectedAnchors.filter((ref) => {
       const it = node.shape.items.find((item) => item.id === ref.itemId);
       return Boolean(it && ref.index >= 0 && ref.index < getAnchorCount(it));
@@ -2649,9 +2685,14 @@ export class ShapeToolsController {
     for (const [kind, btn] of this.primitiveButtons) {
       btn.classList.toggle("is-active", kind === this.primitive);
     }
-    this.sidesGroup.style.display =
-      this.activeTool === "shapes" && this.primitive === "polygon" ? "flex" : "none";
-    this.sidesInput.value = String(this.sides);
+    const showCount =
+      this.activeTool === "shapes" &&
+      (this.primitive === "polygon" || this.primitive === "star");
+    this.sidesGroup.style.display = showCount ? "flex" : "none";
+    this.sidesLabel.textContent = this.primitive === "star" ? "Points:" : "Sides:";
+    this.sidesInput.value = String(
+      this.primitive === "star" ? this.starPoints : this.sides
+    );
 
     for (const [mode, btn] of this.boolButtons) {
       btn.classList.toggle("is-active", mode === this.targetMode);

@@ -14,6 +14,7 @@ import {
   type ShapePathItem,
   type ShapePolygonItem,
   type ShapeRectItem,
+  type ShapeStarItem,
   type ShapeStrokeStyle,
   type ShapeTriangleItem,
   type ShapeVec2,
@@ -186,7 +187,12 @@ function normalizeShapeItem(raw: unknown): ShapeItem | null {
     return item;
   }
 
-  if (o.kind === "ellipse" || o.kind === "triangle" || o.kind === "polygon") {
+  if (
+    o.kind === "ellipse" ||
+    o.kind === "triangle" ||
+    o.kind === "polygon" ||
+    o.kind === "star"
+  ) {
     if (
       typeof o.cx !== "number" ||
       typeof o.cy !== "number" ||
@@ -222,6 +228,52 @@ function normalizeShapeItem(raw: unknown): ShapeItem | null {
         rx: Math.max(0, o.rx),
         ry: Math.max(0, o.ry),
       };
+      if (
+        typeof o.cornerRadius === "number" &&
+        Number.isFinite(o.cornerRadius) &&
+        o.cornerRadius > 1e-4
+      ) {
+        item.cornerRadius = o.cornerRadius;
+      }
+      if (rotationDeg !== 0) item.rotationDeg = rotationDeg;
+      return item;
+    }
+    if (o.kind === "star") {
+      const ptsRaw =
+        typeof o.points === "number" && Number.isFinite(o.points)
+          ? Math.round(o.points)
+          : 5;
+      const ratioRaw =
+        typeof o.innerRatio === "number" && Number.isFinite(o.innerRatio)
+          ? o.innerRatio
+          : 0.45;
+      const item: ShapeStarItem = {
+        id,
+        name,
+        kind: "star",
+        visible,
+        boolOp,
+        cx: o.cx,
+        cy: o.cy,
+        rx: Math.max(0, o.rx),
+        ry: Math.max(0, o.ry),
+        points: Math.max(3, Math.min(64, ptsRaw)),
+        innerRatio: Math.max(0.05, Math.min(0.95, ratioRaw)),
+      };
+      if (
+        typeof o.outerRadius === "number" &&
+        Number.isFinite(o.outerRadius) &&
+        o.outerRadius > 1e-4
+      ) {
+        item.outerRadius = o.outerRadius;
+      }
+      if (
+        typeof o.innerRadius === "number" &&
+        Number.isFinite(o.innerRadius) &&
+        o.innerRadius > 1e-4
+      ) {
+        item.innerRadius = o.innerRadius;
+      }
       if (rotationDeg !== 0) item.rotationDeg = rotationDeg;
       return item;
     }
@@ -241,6 +293,13 @@ function normalizeShapeItem(raw: unknown): ShapeItem | null {
       ry: Math.max(0, o.ry),
       sides: Math.max(3, Math.min(64, sidesRaw)),
     };
+    if (
+      typeof o.cornerRadius === "number" &&
+      Number.isFinite(o.cornerRadius) &&
+      o.cornerRadius > 1e-4
+    ) {
+      item.cornerRadius = o.cornerRadius;
+    }
     if (rotationDeg !== 0) item.rotationDeg = rotationDeg;
     return item;
   }
@@ -494,6 +553,140 @@ export function isLinePrimitiveItem(item: ShapeItem): item is ShapePathItem {
 }
 
 /**
+ * Returns alternating outer and inner vertices of a star inscribed inside `(cx, cy, rx, ry)`.
+ */
+function getStarVertices(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  points: number,
+  innerRatio: number,
+  rotationDeg = 0
+): ShapeVec2[] {
+  const n = Math.max(3, Math.min(64, Math.round(points)));
+  const ratio = Math.max(0.05, Math.min(0.95, innerRatio));
+  const rotRad = (rotationDeg * Math.PI) / 180;
+  const total = n * 2;
+  const verts: ShapeVec2[] = [];
+  for (let i = 0; i < total; i++) {
+    // Start at top (-90 deg) matching triangles and regular polygons.
+    const a = -Math.PI / 2 + (i * Math.PI * 2) / total + rotRad;
+    const scale = i % 2 === 0 ? 1 : ratio;
+    verts.push({
+      x: cx + Math.cos(a) * rx * scale,
+      y: cy + Math.sin(a) * ry * scale,
+    });
+  }
+  return verts;
+}
+
+/**
+ * Builds cubic Bezier anchors for a closed polygon with per-vertex circular corner fillets.
+ * Works uniformly for both convex corners (triangles, polygons, star tips) and concave corners (star valleys).
+ */
+function buildRoundedPolygonAnchors(
+  verts: ShapeVec2[],
+  radii: number[]
+): ShapeAnchor[] {
+  const n = verts.length;
+  if (n < 3 || !radii.some((r) => r > 1e-4)) {
+    return verts.map((v) => ({
+      x: v.x,
+      y: v.y,
+      inHandle: null,
+      outHandle: null,
+    }));
+  }
+
+  const rawD = new Array<number>(n).fill(0);
+  const tanHalf = new Array<number>(n).fill(0);
+  const thetaArr = new Array<number>(n).fill(0);
+  const u1xArr = new Array<number>(n).fill(0);
+  const u1yArr = new Array<number>(n).fill(0);
+  const u2xArr = new Array<number>(n).fill(0);
+  const u2yArr = new Array<number>(n).fill(0);
+
+  for (let i = 0; i < n; i++) {
+    const r = Math.max(0, radii[i] ?? 0);
+    if (r <= 1e-4) continue;
+    const prev = verts[(i - 1 + n) % n];
+    const curr = verts[i];
+    const next = verts[(i + 1) % n];
+    const v1x = prev.x - curr.x;
+    const v1y = prev.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1e-6 || l2 < 1e-6) continue;
+    const u1x = v1x / l1;
+    const u1y = v1y / l1;
+    const u2x = v2x / l2;
+    const u2y = v2y / l2;
+    const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+    const theta = Math.acos(dot);
+    if (theta < 1e-4 || Math.PI - theta < 1e-4) continue;
+    const th = Math.tan(theta * 0.5);
+    if (th < 1e-5) continue;
+    rawD[i] = r / th;
+    tanHalf[i] = th;
+    thetaArr[i] = theta;
+    u1xArr[i] = u1x;
+    u1yArr[i] = u1y;
+    u2xArr[i] = u2x;
+    u2yArr[i] = u2y;
+  }
+
+  // Clamp per edge so adjacent corner fillets never overlap.
+  const edgeScale = new Array<number>(n).fill(1);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const edgeLen = Math.hypot(verts[j].x - verts[i].x, verts[j].y - verts[i].y);
+    const sum = rawD[i] + rawD[j];
+    if (sum > edgeLen && sum > 1e-6) {
+      const s = edgeLen / sum;
+      if (s < edgeScale[i]) edgeScale[i] = s;
+      if (s < edgeScale[j]) edgeScale[j] = s;
+    }
+  }
+
+  const anchors: ShapeAnchor[] = [];
+  for (let i = 0; i < n; i++) {
+    const curr = verts[i];
+    const d = rawD[i] * edgeScale[i];
+    if (d <= 1e-4) {
+      anchors.push({ x: curr.x, y: curr.y, inHandle: null, outHandle: null });
+      continue;
+    }
+    const actualR = d * tanHalf[i];
+    const alpha = Math.PI - thetaArr[i];
+    const h = actualR * (4 / 3) * Math.tan(alpha * 0.25);
+    const u1x = u1xArr[i];
+    const u1y = u1yArr[i];
+    const u2x = u2xArr[i];
+    const u2y = u2yArr[i];
+    const pInX = curr.x + u1x * d;
+    const pInY = curr.y + u1y * d;
+    const pOutX = curr.x + u2x * d;
+    const pOutY = curr.y + u2y * d;
+    anchors.push({
+      x: pInX,
+      y: pInY,
+      inHandle: null,
+      outHandle: { x: pInX - u1x * h, y: pInY - u1y * h },
+    });
+    anchors.push({
+      x: pOutX,
+      y: pOutY,
+      inHandle: { x: pOutX - u2x * h, y: pOutY - u2y * h },
+      outHandle: null,
+    });
+  }
+  return anchors;
+}
+
+/**
  * Converts any parametric primitive into an editable cubic Bezier ShapePathItem.
  */
 export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
@@ -523,6 +716,7 @@ export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
       sides,
       item.rotationDeg ?? 0
     );
+    const r = Math.max(0, item.cornerRadius ?? 0);
     return {
       id: item.id,
       name: item.name,
@@ -530,12 +724,36 @@ export function primitiveToPathItem(item: ShapeItem): ShapePathItem {
       visible: item.visible,
       boolOp: item.boolOp,
       closed: true,
-      anchors: verts.map((v) => ({
-        x: v.x,
-        y: v.y,
-        inHandle: null,
-        outHandle: null,
-      })),
+      anchors: buildRoundedPolygonAnchors(
+        verts,
+        verts.map(() => r)
+      ),
+    };
+  }
+
+  if (item.kind === "star") {
+    const verts = getStarVertices(
+      item.cx,
+      item.cy,
+      item.rx,
+      item.ry,
+      item.points,
+      item.innerRatio,
+      item.rotationDeg ?? 0
+    );
+    const outerR = Math.max(0, item.outerRadius ?? 0);
+    const innerR = Math.max(0, item.innerRadius ?? 0);
+    return {
+      id: item.id,
+      name: item.name,
+      kind: "path",
+      visible: item.visible,
+      boolOp: item.boolOp,
+      closed: true,
+      anchors: buildRoundedPolygonAnchors(
+        verts,
+        verts.map((_, i) => (i % 2 === 0 ? outerR : innerR))
+      ),
     };
   }
 
@@ -661,6 +879,9 @@ export function flattenShapeItem(item: ShapeItem, tolerance = 0.2): FlattenedSha
   }
 
   if (item.kind === "triangle") {
+    if ((item.cornerRadius ?? 0) > 1e-4) {
+      return flattenShapeItem(primitiveToPathItem(item), tolerance);
+    }
     return {
       points: getRegularPolygonVertices(
         item.cx,
@@ -675,6 +896,9 @@ export function flattenShapeItem(item: ShapeItem, tolerance = 0.2): FlattenedSha
   }
 
   if (item.kind === "polygon") {
+    if ((item.cornerRadius ?? 0) > 1e-4) {
+      return flattenShapeItem(primitiveToPathItem(item), tolerance);
+    }
     return {
       points: getRegularPolygonVertices(
         item.cx,
@@ -682,6 +906,24 @@ export function flattenShapeItem(item: ShapeItem, tolerance = 0.2): FlattenedSha
         item.rx,
         item.ry,
         item.sides,
+        item.rotationDeg ?? 0
+      ),
+      closed: true,
+    };
+  }
+
+  if (item.kind === "star") {
+    if ((item.outerRadius ?? 0) > 1e-4 || (item.innerRadius ?? 0) > 1e-4) {
+      return flattenShapeItem(primitiveToPathItem(item), tolerance);
+    }
+    return {
+      points: getStarVertices(
+        item.cx,
+        item.cy,
+        item.rx,
+        item.ry,
+        item.points,
+        item.innerRatio,
         item.rotationDeg ?? 0
       ),
       closed: true,

@@ -216,6 +216,16 @@ export class RightDockManager {
     }
   }
 
+  /**
+   * Closes the requested panel if it is currently open as a flyout.
+   */
+  closePanel(panelId: string): void {
+    if (this.openFlyoutId === panelId) {
+      this.openFlyoutId = null;
+      this.render();
+    }
+  }
+
   private togglePin(panelId: string): void {
     if (!this.isDockable(panelId)) return;
     const currentZone = this.getZone(panelId);

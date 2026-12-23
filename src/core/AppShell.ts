@@ -156,6 +156,7 @@ export class AppShell {
       rightPanels: this.rightPanels,
       registerRightPanel: (config) => this.rightDock.register(config),
       openRightPanel: (panelId) => this.rightDock.openPanel(panelId),
+      closeRightPanel: (panelId) => this.rightDock.closePanel(panelId),
       registerMenuDropdown: (btn, dropdown) =>
         this.registerMenuDropdown(btn, dropdown),
       gallery: this.galleryHost,
