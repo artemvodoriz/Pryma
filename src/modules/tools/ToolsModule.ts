@@ -54,11 +54,14 @@ import { ShapesPanelController } from "./ShapesPanelController";
 import { getToolIconSvg } from "./toolIcons";
 import {
   bresenhamLine,
+  collectMatchedRgbIndices,
+  collectMatchedRgbIndicesUnified,
   filterPixelPerfect,
   floodFill,
   floodFillUnified,
   pixelStepLine,
   snapLine15Deg,
+  type FloodFillSectorClip,
   type Point,
 } from "./pixelOps";
 import {
@@ -142,6 +145,13 @@ export class ToolsModule implements PrymaModule {
   private opacityInput!: HTMLInputElement;
   private buildUpSwitch!: ToggleSwitchHandle;
   private ppSwitch!: ToggleSwitchHandle;
+  private bucketMode: "fill" | "replace" = "fill";
+  private bucketModeGroup!: HTMLElement;
+  private readonly bucketModeButtons = new Map<
+    "fill" | "replace",
+    HTMLButtonElement
+  >();
+  private replaceSessionActive = false;
   private bucketContiguous = true;
   private bucketContiguousSwitch!: ToggleSwitchHandle;
   private selModeGroup!: HTMLElement;
@@ -483,10 +493,51 @@ export class ToolsModule implements PrymaModule {
       },
     });
 
+    this.bucketModeGroup = document.createElement("div");
+    this.bucketModeGroup.className = "pryma-option-group";
+    const bucketModes: Array<{
+      mode: "fill" | "replace";
+      label: string;
+      title: string;
+    }> = [
+      {
+        mode: "fill",
+        label: "Fill",
+        title: "Fill with Primary color (right-click for Secondary)",
+      },
+      {
+        mode: "replace",
+        label: "Replace",
+        title: "Click a color to replace its RGB across matching pixels with live preview",
+      },
+    ];
+    for (const def of bucketModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => {
+        this.bucketMode = def.mode;
+        this.syncBucketModeButtons();
+        this.updateBucketToolbarIcon();
+        if (this.activeTool === "bucket") {
+          const isFill = this.bucketMode === "fill";
+          this.opacityGroup.style.display = isFill ? "flex" : "none";
+          this.bucketContiguousSwitch.row.style.display = isFill
+            ? "flex"
+            : "none";
+        }
+      });
+      this.bucketModeButtons.set(def.mode, btn);
+      this.bucketModeGroup.appendChild(btn);
+    }
+    this.syncBucketModeButtons();
+
     this.bucketContiguousSwitch = createToggleSwitch({
       label: "Contiguous",
       checked: this.bucketContiguous,
-      title: "Fill only connected pixels (hold Cmd to toggle all matching pixels)",
+      title: "Affect only connected pixels (hold Cmd to toggle all matching pixels)",
       onChange: (checked) => {
         this.bucketContiguous = checked;
         this.updateBucketToolbarIcon();
@@ -591,6 +642,7 @@ export class ToolsModule implements PrymaModule {
       this.softnessGroup,
       this.buildUpSwitch.row,
       this.ppSwitch.row,
+      this.bucketModeGroup,
       this.bucketContiguousSwitch.row,
       this.selModeGroup,
       this.polyLassoSwitch.row,
@@ -760,9 +812,19 @@ export class ToolsModule implements PrymaModule {
     }
   }
 
+  private syncBucketModeButtons(): void {
+    for (const [mode, btn] of this.bucketModeButtons) {
+      btn.classList.toggle("is-active", mode === this.bucketMode);
+    }
+  }
+
   private updateBucketToolbarIcon(): void {
     const bucketBtn = this.buttonMap.get("bucket");
     if (!bucketBtn) return;
+    if (this.activeTool === "bucket" && this.bucketMode === "replace") {
+      setIcon(bucketBtn, "bucketRoller");
+      return;
+    }
     const contiguous =
       this.activeTool === "bucket"
         ? this.bucketContiguous !== this.isStepSnapDown
@@ -1131,11 +1193,18 @@ export class ToolsModule implements PrymaModule {
       showAirbrush && this.airbrushShape !== "circle" ? "flex" : "none";
     this.softnessGroup.style.display = showAirbrush ? "flex" : "none";
     this.opacityGroup.style.display =
-      showAnyBrush || optionsTool === "bucket" ? "flex" : "none";
+      showAnyBrush || (optionsTool === "bucket" && this.bucketMode === "fill")
+        ? "flex"
+        : "none";
     this.buildUpSwitch.row.style.display = showAirbrush ? "flex" : "none";
     this.ppSwitch.row.style.display = showSolidBrush ? "flex" : "none";
-    this.bucketContiguousSwitch.row.style.display =
+    this.bucketModeGroup.style.display =
       optionsTool === "bucket" ? "flex" : "none";
+    this.bucketContiguousSwitch.row.style.display =
+      optionsTool === "bucket" && this.bucketMode === "fill" ? "flex" : "none";
+    if (optionsTool === "bucket") {
+      this.updateBucketToolbarIcon();
+    }
     if (showSolidBrush) {
       this.ppSwitch.setChecked(
         optionsTool === "eraser" ? this.eraserPixelPerfect : this.pixelPerfect
@@ -1244,6 +1313,11 @@ export class ToolsModule implements PrymaModule {
     }
 
     if (this.activeTool === "bucket") {
+      if (this.bucketMode === "replace") {
+        if (e.button !== 0) return;
+        this.applyReplaceColor(e.x, e.y);
+        return;
+      }
       if (e.button !== 0 && e.button !== 2) return;
       this.applyBucketFill(e.x, e.y, e.button === 2, e.metaKey || e.ctrlKey);
       return;
@@ -1690,6 +1764,335 @@ export class ToolsModule implements PrymaModule {
       createMoveCommand(this.hub.doc, "Bucket Fill", patches)
     );
     this.hub.doc.markDirty(dirtyUnion);
+  }
+
+  private applyReplaceColor(x: number, y: number): void {
+    if (this.replaceSessionActive) {
+      document.querySelector<HTMLElement>(".pryma-color-modal")?.focus();
+      return;
+    }
+    if (this.hub.isGlobalHistoryLocked) return;
+
+    const layers = this.getDrawableTargetLayers();
+    if (layers.length === 0) return;
+
+    const state = this.hub.doc.getState();
+    if (
+      state.hasSelection &&
+      (x < 0 ||
+        y < 0 ||
+        x >= state.width ||
+        y >= state.height ||
+        state.selectionMask[y * state.width + x] === 0)
+    ) {
+      return;
+    }
+
+    // Replace mode always targets all matching RGB pixels regardless of Contiguous.
+    const contiguous = false;
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    const startPoints = activeSym
+      ? mapSymmetryPoints(x, y, activeSym, true)
+      : [{ x, y }];
+    const clippedSectors: FloodFillSectorClip[] | undefined =
+      activeSym && activeSym.clipMode === "clipped"
+        ? startPoints.map((sp) => ({
+            source: activeSym,
+            sectorIndex: getSymmetrySectorIndex(sp.x, sp.y, activeSym),
+          }))
+        : undefined;
+
+    const doc = this.hub.doc;
+
+    if (this.hub.drawOffCanvas) {
+      const prepared = layers.map((layer) => ({
+        layer,
+        unified: buildUnifiedLayerBuffer(
+          layer.pixels,
+          layer.overscan,
+          state.width,
+          state.height
+        ),
+      }));
+
+      let seedColor = 0;
+      for (const item of prepared) {
+        const ux = x - item.unified.minX;
+        const uy = y - item.unified.minY;
+        if (
+          ux < 0 ||
+          uy < 0 ||
+          ux >= item.unified.width ||
+          uy >= item.unified.height
+        ) {
+          continue;
+        }
+        const px = item.unified.pixels[uy * item.unified.width + ux];
+        if (((px >>> 24) & 0xff) > 0) {
+          seedColor = px;
+          break;
+        }
+      }
+      if (((seedColor >>> 24) & 0xff) === 0) return;
+
+      const seedRgb = seedColor & 0x00ffffff;
+      const targets: Array<{
+        layer: LayerNode;
+        unified: UnifiedLayerBuffer;
+        indices: Int32Array;
+        beforeColors: Uint32Array;
+        beforePixels: Uint32Array;
+        beforeOverscan: LayerOverscan | undefined;
+      }> = [];
+
+      for (const item of prepared) {
+        const indices = collectMatchedRgbIndicesUnified(
+          item.unified,
+          state.width,
+          state.height,
+          startPoints,
+          seedRgb,
+          state.hasSelection,
+          state.selectionMask,
+          contiguous,
+          clippedSectors
+        );
+        if (!indices) continue;
+
+        const beforeColors = new Uint32Array(indices.length);
+        for (let i = 0; i < indices.length; i++) {
+          beforeColors[i] = item.unified.pixels[indices[i]];
+        }
+        targets.push({
+          layer: item.layer,
+          unified: item.unified,
+          indices,
+          beforeColors,
+          beforePixels: new Uint32Array(item.layer.pixels),
+          beforeOverscan: cloneLayerOverscan(item.layer.overscan),
+        });
+      }
+
+      if (targets.length === 0) return;
+
+      const applyRgb = (newRgb: number): void => {
+        for (const t of targets) {
+          for (let i = 0; i < t.indices.length; i++) {
+            t.unified.pixels[t.indices[i]] =
+              ((t.beforeColors[i] & 0xff000000) | newRgb) >>> 0;
+          }
+          const next = extractWindowFromUnified(t.unified, {
+            x: 0,
+            y: 0,
+            w: state.width,
+            h: state.height,
+          });
+          t.layer.pixels = next.pixels;
+          t.layer.overscan = next.overscan;
+        }
+        doc.markDirty();
+      };
+
+      const restoreBefore = (): void => {
+        for (const t of targets) {
+          t.layer.pixels = new Uint32Array(t.beforePixels);
+          t.layer.overscan = cloneLayerOverscan(t.beforeOverscan);
+        }
+        doc.markDirty();
+      };
+
+      this.replaceSessionActive = true;
+      this.hub.events.emit("color:pick-custom", {
+        initialColor: ((seedColor | 0xff000000) >>> 0),
+        title: "Replace Color",
+        onPreview: (color) => {
+          applyRgb(color & 0x00ffffff);
+        },
+        onCancel: () => {
+          this.replaceSessionActive = false;
+          restoreBefore();
+        },
+        onCommit: (color) => {
+          this.replaceSessionActive = false;
+          const newRgb = color & 0x00ffffff;
+          if (newRgb === seedRgb) {
+            restoreBefore();
+            return;
+          }
+          applyRgb(newRgb);
+          const snaps = targets.map((t) => ({
+            layer: t.layer,
+            beforePixels: t.beforePixels,
+            beforeOverscan: t.beforeOverscan,
+            afterPixels: new Uint32Array(t.layer.pixels),
+            afterOverscan: cloneLayerOverscan(t.layer.overscan),
+          }));
+          this.hub.events.emit("color:used", {
+            color: ((color | 0xff000000) >>> 0),
+          });
+          this.hub.history.pushExecuted({
+            id: crypto.randomUUID(),
+            label: "Replace Color",
+            execute() {
+              for (const s of snaps) {
+                s.layer.pixels = new Uint32Array(s.afterPixels);
+                s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+              }
+              doc.markDirty();
+            },
+            undo() {
+              for (const s of snaps) {
+                s.layer.pixels = new Uint32Array(s.beforePixels);
+                s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+              }
+              doc.markDirty();
+            },
+          });
+          doc.markDirty();
+        },
+      });
+      return;
+    }
+
+    if (x < 0 || y < 0 || x >= state.width || y >= state.height) return;
+
+    const seedIdx = y * state.width + x;
+    let seedColor = 0;
+    for (const layer of layers) {
+      const px = layer.pixels[seedIdx];
+      if (((px >>> 24) & 0xff) > 0) {
+        seedColor = px;
+        break;
+      }
+    }
+    if (((seedColor >>> 24) & 0xff) === 0) return;
+
+    const seedRgb = seedColor & 0x00ffffff;
+    const targets: Array<{
+      layer: LayerNode;
+      indices: Int32Array;
+      beforeColors: Uint32Array;
+      dirtyRect: Rect;
+    }> = [];
+    let dirtyUnion: Rect | null = null;
+
+    for (const layer of layers) {
+      const res = collectMatchedRgbIndices(
+        layer.pixels,
+        state.width,
+        state.height,
+        startPoints,
+        seedRgb,
+        state.hasSelection,
+        state.selectionMask,
+        contiguous,
+        clippedSectors
+      );
+      if (!res) continue;
+
+      const beforeColors = new Uint32Array(res.indices.length);
+      for (let i = 0; i < res.indices.length; i++) {
+        beforeColors[i] = layer.pixels[res.indices[i]];
+      }
+      targets.push({
+        layer,
+        indices: res.indices,
+        beforeColors,
+        dirtyRect: res.dirtyRect,
+      });
+
+      if (!dirtyUnion) {
+        dirtyUnion = { ...res.dirtyRect };
+      } else {
+        const ux0 = Math.min(dirtyUnion.x, res.dirtyRect.x);
+        const uy0 = Math.min(dirtyUnion.y, res.dirtyRect.y);
+        const ux1 = Math.max(
+          dirtyUnion.x + dirtyUnion.w,
+          res.dirtyRect.x + res.dirtyRect.w
+        );
+        const uy1 = Math.max(
+          dirtyUnion.y + dirtyUnion.h,
+          res.dirtyRect.y + res.dirtyRect.h
+        );
+        dirtyUnion = { x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0 };
+      }
+    }
+
+    if (targets.length === 0 || !dirtyUnion) return;
+    const unionRect = dirtyUnion;
+
+    const applyRgb = (newRgb: number): void => {
+      for (const t of targets) {
+        for (let i = 0; i < t.indices.length; i++) {
+          t.layer.pixels[t.indices[i]] =
+            ((t.beforeColors[i] & 0xff000000) | newRgb) >>> 0;
+        }
+      }
+      doc.markDirty(unionRect);
+    };
+
+    const restoreBefore = (): void => {
+      for (const t of targets) {
+        for (let i = 0; i < t.indices.length; i++) {
+          t.layer.pixels[t.indices[i]] = t.beforeColors[i];
+        }
+      }
+      doc.markDirty(unionRect);
+    };
+
+    this.replaceSessionActive = true;
+    this.hub.events.emit("color:pick-custom", {
+      initialColor: ((seedColor | 0xff000000) >>> 0),
+      title: "Replace Color",
+      onPreview: (color) => {
+        applyRgb(color & 0x00ffffff);
+      },
+      onCancel: () => {
+        this.replaceSessionActive = false;
+        restoreBefore();
+      },
+      onCommit: (color) => {
+        this.replaceSessionActive = false;
+        const newRgb = color & 0x00ffffff;
+        if (newRgb === seedRgb) {
+          restoreBefore();
+          return;
+        }
+        const patches: PixelPatch[] = [];
+        for (const t of targets) {
+          for (let i = 0; i < t.indices.length; i++) {
+            t.layer.pixels[t.indices[i]] = t.beforeColors[i];
+          }
+          const before = this.extractRect(
+            t.layer.pixels,
+            state.width,
+            t.dirtyRect
+          );
+          for (let i = 0; i < t.indices.length; i++) {
+            t.layer.pixels[t.indices[i]] =
+              ((t.beforeColors[i] & 0xff000000) | newRgb) >>> 0;
+          }
+          const after = this.extractRect(
+            t.layer.pixels,
+            state.width,
+            t.dirtyRect
+          );
+          patches.push({
+            layerId: t.layer.id,
+            rect: t.dirtyRect,
+            before,
+            after,
+          });
+        }
+        this.hub.events.emit("color:used", {
+          color: ((color | 0xff000000) >>> 0),
+        });
+        this.hub.history.pushExecuted(
+          createMoveCommand(doc, "Replace Color", patches)
+        );
+        doc.markDirty(unionRect);
+      },
+    });
   }
 
   private beginStroke(e: ViewportPointerPayload): void {

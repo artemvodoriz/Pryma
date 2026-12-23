@@ -547,3 +547,296 @@ export function floodFillUnified(
   }
   return true;
 }
+
+export interface MatchedRgbResult {
+  indices: Int32Array;
+  dirtyRect: Rect;
+}
+
+/**
+ * Collects unique pixel indices matching `targetRgb` (ignoring alpha, skipping alpha === 0)
+ * in a canvas buffer, respecting selection, symmetry sector clipping, and contiguity.
+ */
+export function collectMatchedRgbIndices(
+  pixels: Uint32Array,
+  width: number,
+  height: number,
+  startPoints: ReadonlyArray<Point>,
+  targetRgb: number,
+  hasSelection: boolean,
+  selectionMask: Uint8Array,
+  contiguous: boolean,
+  clippedSectors?: ReadonlyArray<FloodFillSectorClip>
+): MatchedRgbResult | null {
+  const rgbMask = 0x00ffffff;
+  const target = targetRgb & rgbMask;
+  const total = width * height;
+  const matchesPixel = (idx: number): boolean => {
+    const px = pixels[idx];
+    return ((px >>> 24) & 0xff) > 0 && (px & rgbMask) === target;
+  };
+  const inSelection = (idx: number): boolean =>
+    !hasSelection || selectionMask[idx] !== 0;
+  const inAnyClippedSector = (x: number, y: number): boolean => {
+    if (!clippedSectors || clippedSectors.length === 0) return true;
+    for (let i = 0; i < clippedSectors.length; i++) {
+      const sc = clippedSectors[i];
+      if (isPointInSymmetrySector(x, y, sc.sectorIndex, sc.source)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const matched: number[] = [];
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+
+  if (!contiguous) {
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * width;
+      for (let x = 0; x < width; x++) {
+        const idx = rowOff + x;
+        if (matchesPixel(idx) && inSelection(idx) && inAnyClippedSector(x, y)) {
+          matched.push(idx);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+  } else {
+    const visited = new Uint8Array(total);
+    const stack = new Int32Array(total);
+
+    for (let s = 0; s < startPoints.length; s++) {
+      const sx = startPoints[s].x;
+      const sy = startPoints[s].y;
+      if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
+      const sectorClip = clippedSectors ? clippedSectors[s] : undefined;
+      const inSector = (x: number, y: number): boolean =>
+        !sectorClip ||
+        isPointInSymmetrySector(x, y, sectorClip.sectorIndex, sectorClip.source);
+
+      const startIdx = sy * width + sx;
+      if (
+        visited[startIdx] ||
+        !inSelection(startIdx) ||
+        !matchesPixel(startIdx) ||
+        !inSector(sx, sy)
+      ) {
+        continue;
+      }
+
+      let sp = 0;
+      visited[startIdx] = 1;
+      stack[sp++] = startIdx;
+
+      while (sp > 0) {
+        const idx = stack[--sp];
+        matched.push(idx);
+        const x = idx % width;
+        const y = (idx - x) / width;
+
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+
+        if (x > 0) {
+          const nIdx = idx - 1;
+          if (
+            !visited[nIdx] &&
+            inSelection(nIdx) &&
+            matchesPixel(nIdx) &&
+            inSector(x - 1, y)
+          ) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (x + 1 < width) {
+          const nIdx = idx + 1;
+          if (
+            !visited[nIdx] &&
+            inSelection(nIdx) &&
+            matchesPixel(nIdx) &&
+            inSector(x + 1, y)
+          ) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (y > 0) {
+          const nIdx = idx - width;
+          if (
+            !visited[nIdx] &&
+            inSelection(nIdx) &&
+            matchesPixel(nIdx) &&
+            inSector(x, y - 1)
+          ) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (y + 1 < height) {
+          const nIdx = idx + width;
+          if (
+            !visited[nIdx] &&
+            inSelection(nIdx) &&
+            matchesPixel(nIdx) &&
+            inSector(x, y + 1)
+          ) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+      }
+    }
+  }
+
+  if (matched.length === 0 || maxX < minX || maxY < minY) return null;
+  return {
+    indices: Int32Array.from(matched),
+    dirtyRect: {
+      x: minX,
+      y: minY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1,
+    },
+  };
+}
+
+/**
+ * Collects unique pixel indices matching `targetRgb` (ignoring alpha, skipping alpha === 0)
+ * over a unified `canvas + overscan` buffer for Draw Off-Canvas mode.
+ */
+export function collectMatchedRgbIndicesUnified(
+  unified: UnifiedLayerBuffer,
+  docW: number,
+  docH: number,
+  startPoints: ReadonlyArray<Point>,
+  targetRgb: number,
+  hasSelection: boolean,
+  selectionMask: Uint8Array,
+  contiguous: boolean,
+  clippedSectors?: ReadonlyArray<FloodFillSectorClip>
+): Int32Array | null {
+  const uW = unified.width;
+  const uH = unified.height;
+  const total = uW * uH;
+  const pixels = unified.pixels;
+  const rgbMask = 0x00ffffff;
+  const target = targetRgb & rgbMask;
+
+  const matchesPixel = (idx: number): boolean => {
+    const px = pixels[idx];
+    return ((px >>> 24) & 0xff) > 0 && (px & rgbMask) === target;
+  };
+  const inSelectionWorld = (wx: number, wy: number): boolean => {
+    if (!hasSelection) return true;
+    if (wx < 0 || wy < 0 || wx >= docW || wy >= docH) return false;
+    return selectionMask[wy * docW + wx] !== 0;
+  };
+  const inAnyClippedSector = (wx: number, wy: number): boolean => {
+    if (!clippedSectors || clippedSectors.length === 0) return true;
+    for (let i = 0; i < clippedSectors.length; i++) {
+      const sc = clippedSectors[i];
+      if (isPointInSymmetrySector(wx, wy, sc.sectorIndex, sc.source)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const matched: number[] = [];
+
+  if (!contiguous) {
+    for (let uy = 0; uy < uH; uy++) {
+      const wy = unified.minY + uy;
+      const rowOff = uy * uW;
+      for (let ux = 0; ux < uW; ux++) {
+        const idx = rowOff + ux;
+        if (!matchesPixel(idx)) continue;
+        const wx = unified.minX + ux;
+        if (inSelectionWorld(wx, wy) && inAnyClippedSector(wx, wy)) {
+          matched.push(idx);
+        }
+      }
+    }
+  } else {
+    const visited = new Uint8Array(total);
+    const stack = new Int32Array(total);
+
+    for (let s = 0; s < startPoints.length; s++) {
+      const wx0 = startPoints[s].x;
+      const wy0 = startPoints[s].y;
+      const ux0 = wx0 - unified.minX;
+      const uy0 = wy0 - unified.minY;
+      if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) continue;
+
+      const sectorClip = clippedSectors ? clippedSectors[s] : undefined;
+      const isAllowed = (ux: number, uy: number): boolean => {
+        const wx = unified.minX + ux;
+        const wy = unified.minY + uy;
+        if (
+          sectorClip &&
+          !isPointInSymmetrySector(wx, wy, sectorClip.sectorIndex, sectorClip.source)
+        ) {
+          return false;
+        }
+        return inSelectionWorld(wx, wy);
+      };
+
+      const startIdx = uy0 * uW + ux0;
+      if (visited[startIdx] || !matchesPixel(startIdx) || !isAllowed(ux0, uy0)) {
+        continue;
+      }
+
+      let sp = 0;
+      visited[startIdx] = 1;
+      stack[sp++] = startIdx;
+
+      while (sp > 0) {
+        const idx = stack[--sp];
+        matched.push(idx);
+        const ux = idx % uW;
+        const uy = (idx - ux) / uW;
+
+        if (ux > 0) {
+          const nIdx = idx - 1;
+          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux - 1, uy)) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (ux + 1 < uW) {
+          const nIdx = idx + 1;
+          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux + 1, uy)) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (uy > 0) {
+          const nIdx = idx - uW;
+          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux, uy - 1)) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+        if (uy + 1 < uH) {
+          const nIdx = idx + uW;
+          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux, uy + 1)) {
+            visited[nIdx] = 1;
+            stack[sp++] = nIdx;
+          }
+        }
+      }
+    }
+  }
+
+  return matched.length === 0 ? null : Int32Array.from(matched);
+}
