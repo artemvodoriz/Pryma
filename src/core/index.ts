@@ -138,6 +138,8 @@ export {
   evaluateTimelineOverrides,
   evaluateTransformAtFrame,
   findTrackAtNode,
+  getNodeTimelineOffset,
+  isNodeHiddenByTimeline,
   sampleCubicBezierEase,
   type TimelineNodeOverride,
 } from "./timelineEval";

@@ -232,6 +232,7 @@ export class CropZonesModule implements PrymaModule {
       onHide: () => {
         this.isPanelVisible = false;
         this.zonesWinEl.hidden = true;
+        this.stopEdit();
       },
     });
   }

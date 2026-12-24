@@ -1,9 +1,11 @@
-//! macOS AppKit local NSEvent monitor for stylus/tablet pressure.
+//! macOS AppKit local NSEvent monitor for stylus/tablet pressure and scroll device type.
 //!
 //! WKWebView on macOS drops hardware stylus metadata when translating AppKit
 //! `NSEvent` into DOM `PointerEvent`, reporting `pointerType = "mouse"` and a
 //! constant `pressure = 0.5`. This monitor observes raw `NSEvent`s directly and
-//! mirrors stylus state into `window.__prymaTablet`.
+//! mirrors stylus state into `window.__prymaTablet`, as well as whether scroll
+//! events come from a precise trackpad/Magic Mouse (`hasPreciseScrollingDeltas`)
+//! into `window.__prymaScroll`.
 
 #[cfg(target_os = "macos")]
 pub fn install(window: tauri::WebviewWindow) {
@@ -12,7 +14,7 @@ pub fn install(window: tauri::WebviewWindow) {
     NSEvent, NSEventMask, NSEventSubtype, NSEventType, NSPointingDeviceType,
   };
   use std::ptr::NonNull;
-  use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+  use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, Ordering};
   use std::sync::OnceLock;
   use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +26,7 @@ pub fn install(window: tauri::WebviewWindow) {
   static IN_PROXIMITY: AtomicBool = AtomicBool::new(false);
   static PEN_ACTIVE: AtomicBool = AtomicBool::new(false);
   static LAST_PRESSURE_BITS: AtomicU32 = AtomicU32::new(0);
+  static LAST_PRECISE_SCROLL: AtomicI8 = AtomicI8::new(-1);
   static SEQ: AtomicU64 = AtomicU64::new(0);
   static LAST_EVAL_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -62,11 +65,26 @@ pub fn install(window: tauri::WebviewWindow) {
     | NSEventMask::LeftMouseUp
     | NSEventMask::MouseMoved
     | NSEventMask::TabletPoint
-    | NSEventMask::TabletProximity;
+    | NSEventMask::TabletProximity
+    | NSEventMask::ScrollWheel;
 
   let block = RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
     let event = unsafe { event_ptr.as_ref() };
     let ev_type = event.r#type();
+    if ev_type == NSEventType::ScrollWheel {
+      // Require an active gesture or momentum phase so smooth-scroll mouse drivers
+      // (which set hasPreciseScrollingDeltas = true without touch phases) still zoom.
+      let precise = event.hasPreciseScrollingDeltas();
+      let has_phase = event.phase().0 != 0 || event.momentumPhase().0 != 0;
+      let is_trackpad = precise && has_phase;
+      let next_val: i8 = if is_trackpad { 1 } else { 0 };
+      if LAST_PRECISE_SCROLL.swap(next_val, Ordering::Relaxed) != next_val {
+        let script = format!("window.__prymaScroll={{precise:{is_trackpad}}};");
+        let _ = window.eval(&script);
+      }
+      return event_ptr.as_ptr();
+    }
+
     let sub = event.subtype();
 
     if ev_type == NSEventType::TabletProximity {

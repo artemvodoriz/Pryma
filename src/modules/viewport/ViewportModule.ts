@@ -54,10 +54,12 @@ import {
   computeGuideFlagLayout,
   getAirbrushMask,
   getBrushMask,
+  getNodeTimelineOffset,
   getOnionSkinPrefs,
   getSymmetryAxesFlags,
   GUIDE_FLAG_FONT,
   isAngledGuide,
+  isNodeHiddenByTimeline,
   isShapeLayer,
   mirrorShapeItemWithSymmetry,
   normalizeGridGuidelineDiag,
@@ -516,6 +518,28 @@ export class ViewportModule implements PrymaModule {
     this.scheduleRender();
   }
 
+  private isPreciseTrackpadScroll(e: WheelEvent): boolean {
+    const nativeScroll = (
+      window as unknown as {
+        __prymaScroll?: { precise?: boolean };
+      }
+    ).__prymaScroll;
+    if (typeof nativeScroll?.precise === "boolean") {
+      return nativeScroll.precise;
+    }
+    // Fallback heuristic when native macOS NSEvent metadata is unavailable.
+    if (e.deltaMode !== 0) return false;
+    if (Math.abs(e.deltaX) > 0) return true;
+    const isMac = /Mac|iPod|iPhone|iPad/i.test(navigator.userAgent);
+    if (isMac) {
+      // WKWebView reports single mouse-wheel notches as small integer pixel deltas (< 40),
+      // so avoid treating vertical-only events as trackpad pans before native metadata arrives.
+      return false;
+    }
+    if (!Number.isInteger(e.deltaY)) return true;
+    return Math.abs(e.deltaY) < 40;
+  }
+
   private readNativeTablet(e: PointerEvent): {
     pointerType: string;
     pressure: number;
@@ -579,6 +603,9 @@ export class ViewportModule implements PrymaModule {
       this.needsOnionComposite = true;
       this.needsEraseBgComposite = true;
       this.cropZoneCacheDirty = true;
+      if (this.activeTool === "pen" && this.hasPointerPos) {
+        this.updatePenHoverCursor(this.lastClientX, this.lastClientY);
+      }
       this.updateCursorStyle();
       this.scheduleRender();
     };
@@ -831,6 +858,7 @@ export class ViewportModule implements PrymaModule {
         this.scheduleRender();
       }),
       this.hub.events.on("layer:reordered", () => {
+        this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
         this.scheduleRender();
       }),
@@ -1092,22 +1120,40 @@ export class ViewportModule implements PrymaModule {
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = this.canvas.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const precise = this.isPreciseTrackpadScroll(e);
+      const isZoomGesture = e.ctrlKey || e.metaKey || e.altKey;
 
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      const prevZoom = this.zoom;
-      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prevZoom * factor));
-      if (nextZoom === prevZoom) return;
+      if (!isZoomGesture && precise) {
+        // Trackpad two-finger swipe: pan the canvas in both axes
+        if (e.deltaX === 0 && e.deltaY === 0) return;
+        this.panX -= e.deltaX;
+        this.panY -= e.deltaY;
+      } else {
+        // Mouse wheel, trackpad pinch (ctrlKey), or Cmd/Ctrl/Alt + wheel: zoom
+        if (e.deltaY === 0) return;
+        const rect = this.canvas.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
 
-      // Keep the canvas point under the cursor fixed during zoom
-      const docX = (mouseX - this.panX) / prevZoom;
-      const docY = (mouseY - this.panY) / prevZoom;
+        const isPinch = e.ctrlKey && !e.metaKey && !e.altKey && precise;
+        const factor = isPinch
+          ? Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.015)
+          : e.deltaY < 0
+            ? 1.15
+            : 1 / 1.15;
+        const prevZoom = this.zoom;
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prevZoom * factor));
+        if (nextZoom === prevZoom) return;
 
-      this.setZoom(nextZoom);
-      this.panX = Math.round(mouseX - docX * this.zoom);
-      this.panY = Math.round(mouseY - docY * this.zoom);
+        // Keep the canvas point under the cursor fixed during zoom
+        const docX = (mouseX - this.panX) / prevZoom;
+        const docY = (mouseY - this.panY) / prevZoom;
+
+        this.setZoom(nextZoom);
+        this.panX = Math.round(mouseX - docX * this.zoom);
+        this.panY = Math.round(mouseY - docY * this.zoom);
+      }
+
       this.lastClientX = e.clientX;
       this.lastClientY = e.clientY;
       this.hasPointerPos = true;
@@ -1392,14 +1438,25 @@ export class ViewportModule implements PrymaModule {
 
     const { exactX, exactY } = this.clientToDocCoords(clientX, clientY);
     const hitR = 10 / Math.max(0.25, this.zoom);
+    const state = this.hub.doc.getState();
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const preview = this.shapePreview;
 
     // When drafting a path that can close, show close cursor over anchor #0.
-    if (this.shapePreview.draftPath) {
-      const draft = this.shapePreview.draftPath;
+    if (preview.draftPath) {
+      const draftNode = preview.draftOffsetNodeId
+        ? this.hub.doc.findNode(preview.draftOffsetNodeId)
+        : null;
+      const draftOffset = draftNode
+        ? getNodeTimelineOffset(state.nodes, draftNode, overrides)
+        : { dx: 0, dy: 0 };
+      const dx = exactX - draftOffset.dx;
+      const dy = exactY - draftOffset.dy;
+      const draft = preview.draftPath;
       let nextCursor: string | null = null;
       if (canCloseShapePath(draft)) {
         const first = draft.anchors[0];
-        if (Math.hypot(exactX - first.x, exactY - first.y) <= hitR) {
+        if (Math.hypot(dx - first.x, dy - first.y) <= hitR) {
           nextCursor = CURSOR_PEN_CLOSE;
         }
       }
@@ -1410,7 +1467,28 @@ export class ViewportModule implements PrymaModule {
       return;
     }
 
-    const items = this.shapePreview.items;
+    const layerNode = preview.layerId
+      ? this.hub.doc.findNode(preview.layerId)
+      : null;
+    if (
+      layerNode &&
+      (!layerNode.visible ||
+        this.hub.doc.isHiddenByAncestor(layerNode) ||
+        isNodeHiddenByTimeline(state.nodes, layerNode, overrides))
+    ) {
+      if (this.penHoverCursor !== null) {
+        this.penHoverCursor = null;
+        this.updateCursorStyle();
+      }
+      return;
+    }
+    const itemOffset = layerNode
+      ? getNodeTimelineOffset(state.nodes, layerNode, overrides)
+      : { dx: 0, dy: 0 };
+    const lx = exactX - itemOffset.dx;
+    const ly = exactY - itemOffset.dy;
+
+    const items = preview.items;
     let nextCursor: string | null = null;
 
     // Prioritize Bezier handles over anchor nodes, matching Pen hit-testing order.
@@ -1420,8 +1498,8 @@ export class ViewportModule implements PrymaModule {
       const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
       for (const a of pathItem.anchors) {
         if (
-          (a.outHandle && Math.hypot(exactX - a.outHandle.x, exactY - a.outHandle.y) <= hitR) ||
-          (a.inHandle && Math.hypot(exactX - a.inHandle.x, exactY - a.inHandle.y) <= hitR)
+          (a.outHandle && Math.hypot(lx - a.outHandle.x, ly - a.outHandle.y) <= hitR) ||
+          (a.inHandle && Math.hypot(lx - a.inHandle.x, ly - a.inHandle.y) <= hitR)
         ) {
           nextCursor = CURSOR_PEN_HANDLE;
           break outerHandles;
@@ -1435,7 +1513,7 @@ export class ViewportModule implements PrymaModule {
         if (!item.visible) continue;
         const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
         for (const a of pathItem.anchors) {
-          if (Math.hypot(exactX - a.x, exactY - a.y) <= hitR) {
+          if (Math.hypot(lx - a.x, ly - a.y) <= hitR) {
             nextCursor = CURSOR_PEN_MOVE;
             break outerAnchors;
           }
@@ -1444,7 +1522,7 @@ export class ViewportModule implements PrymaModule {
     }
 
     // Show "+" badge when hovering any shape segment where clicking inserts a new anchor point.
-    if (!nextCursor && hitTestShapeSegment(items, { x: exactX, y: exactY }, hitR)) {
+    if (!nextCursor && hitTestShapeSegment(items, { x: lx, y: ly }, hitR)) {
       nextCursor = CURSOR_PEN_ADD;
     }
 
@@ -2716,8 +2794,8 @@ export class ViewportModule implements PrymaModule {
     const ids = selectedIds.length > 0 ? selectedIds : activeId ? [activeId] : [];
     if (ids.length === 0) return;
 
-    const toScreenX = (x: number) => drawX + x * this.zoom;
-    const toScreenY = (y: number) => drawY + y * this.zoom;
+    const state = this.hub.doc.getState();
+    const overrides = evaluateTimelineOverrides(state.timeline);
 
     for (const id of ids) {
       const node = this.hub.doc.findNode(id);
@@ -2725,10 +2803,15 @@ export class ViewportModule implements PrymaModule {
         !node ||
         !isShapeLayer(node) ||
         !node.visible ||
-        this.hub.doc.isHiddenByAncestor(node)
+        this.hub.doc.isHiddenByAncestor(node) ||
+        isNodeHiddenByTimeline(state.nodes, node, overrides)
       ) {
         continue;
       }
+
+      const offset = getNodeTimelineOffset(state.nodes, node, overrides);
+      const toScreenX = (x: number) => drawX + (x + offset.dx) * this.zoom;
+      const toScreenY = (y: number) => drawY + (y + offset.dy) * this.zoom;
 
       for (const item of node.shape.items) {
         if (!item.visible) continue;
@@ -2815,6 +2898,25 @@ export class ViewportModule implements PrymaModule {
     const preview = this.shapePreview;
     if (!preview) return;
 
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const layerNode = preview.layerId
+      ? this.hub.doc.findNode(preview.layerId)
+      : null;
+    const itemOffset = layerNode
+      ? getNodeTimelineOffset(state.nodes, layerNode, overrides)
+      : { dx: 0, dy: 0 };
+    const itemHidden = layerNode
+      ? !layerNode.visible ||
+        this.hub.doc.isHiddenByAncestor(layerNode) ||
+        isNodeHiddenByTimeline(state.nodes, layerNode, overrides)
+      : false;
+    const draftNode = preview.draftOffsetNodeId
+      ? this.hub.doc.findNode(preview.draftOffsetNodeId)
+      : null;
+    const draftOffset = draftNode
+      ? getNodeTimelineOffset(state.nodes, draftNode, overrides)
+      : { dx: 0, dy: 0 };
+
     // 1. Live rasterized pixel preview while dragging a new primitive or drafting a path.
     const liveRasterItem = preview.draftPrimitive ?? (
       preview.draftPath && preview.draftPath.anchors.length >= 2
@@ -2823,8 +2925,15 @@ export class ViewportModule implements PrymaModule {
     );
     if (liveRasterItem && this.shapeToolStyle) {
       const { width, height } = state;
-      const symSource = state.symmetry?.enabled
+      const symSourceRaw = state.symmetry?.enabled
         ? state.symmetry.sources.find((s) => s.id === state.symmetry.activeSourceId) ?? null
+        : null;
+      const symSource = symSourceRaw
+        ? {
+            ...symSourceRaw,
+            cx: symSourceRaw.cx - draftOffset.dx,
+            cy: symSourceRaw.cy - draftOffset.dy,
+          }
         : null;
       const previewItems = mirrorShapeItemWithSymmetry(liveRasterItem, symSource);
       // Only force stroke preview for the open Line primitive; Pen paths respect the layer's real stroke flag
@@ -2856,24 +2965,40 @@ export class ViewportModule implements PrymaModule {
       view.set(buf);
       this.shapePreviewCtx.putImageData(this.shapePreviewImgData, 0, 0);
       ctx.save();
+      ctx.beginPath();
+      ctx.rect(drawX, drawY, drawW, drawH);
+      ctx.clip();
       ctx.imageSmoothingEnabled = false;
       ctx.globalAlpha = liveRasterItem.boolOp === "subtract" ? 0.55 : 0.92;
-      ctx.drawImage(this.shapePreviewCanvas, drawX, drawY, drawW, drawH);
+      ctx.drawImage(
+        this.shapePreviewCanvas,
+        drawX + draftOffset.dx * this.zoom,
+        drawY + draftOffset.dy * this.zoom,
+        drawW,
+        drawH
+      );
       ctx.restore();
     }
 
     // 2. Crisp screen-space vector outlines for items, active draft path, and primitive.
-    const toScreenX = (x: number) => drawX + x * this.zoom;
-    const toScreenY = (y: number) => drawY + y * this.zoom;
+    const toItemScreenX = (x: number) => drawX + (x + itemOffset.dx) * this.zoom;
+    const toItemScreenY = (y: number) => drawY + (y + itemOffset.dy) * this.zoom;
+    const toDraftScreenX = (x: number) => drawX + (x + draftOffset.dx) * this.zoom;
+    const toDraftScreenY = (y: number) => drawY + (y + draftOffset.dy) * this.zoom;
 
-    const strokeItemOutline = (item: ShapeItem, isDraft: boolean) => {
+    const strokeItemOutline = (
+      item: ShapeItem,
+      isDraft: boolean,
+      toX: (x: number) => number,
+      toY: (y: number) => number
+    ) => {
       const flat = flattenShapeItem(item, 0.25);
       if (flat.points.length < 2) return;
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(toScreenX(flat.points[0].x), toScreenY(flat.points[0].y));
+      ctx.moveTo(toX(flat.points[0].x), toY(flat.points[0].y));
       for (let i = 1; i < flat.points.length; i++) {
-        ctx.lineTo(toScreenX(flat.points[i].x), toScreenY(flat.points[i].y));
+        ctx.lineTo(toX(flat.points[i].x), toY(flat.points[i].y));
       }
       if (flat.closed) ctx.closePath();
 
@@ -2900,7 +3025,9 @@ export class ViewportModule implements PrymaModule {
       item: ShapeItem,
       isDraft: boolean,
       isActiveItem: boolean,
-      isHoveredItem: boolean
+      isHoveredItem: boolean,
+      toX: (x: number) => number,
+      toY: (y: number) => number
     ) => {
       // Derive display nodes for primitives (rect/ellipse/triangle/polygon) via the same conversion used by Pen editing.
       const isPrimitive = item.kind !== "path";
@@ -2908,8 +3035,8 @@ export class ViewportModule implements PrymaModule {
       ctx.save();
       for (let i = 0; i < pathItem.anchors.length; i++) {
         const a = pathItem.anchors[i];
-        const ax = toScreenX(a.x);
-        const ay = toScreenY(a.y);
+        const ax = toX(a.x);
+        const ay = toY(a.y);
         const isSmooth = Boolean(a.inHandle || a.outHandle);
         const isSelected =
           preview.selectedAnchors.some((s) => s.itemId === item.id && s.index === i) ||
@@ -2919,8 +3046,8 @@ export class ViewportModule implements PrymaModule {
         // Draw Bezier handles and lines
         for (const h of [a.inHandle, a.outHandle]) {
           if (!h) continue;
-          const hx = toScreenX(h.x);
-          const hy = toScreenY(h.y);
+          const hx = toX(h.x);
+          const hy = toY(h.y);
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(hx, hy);
@@ -2978,68 +3105,77 @@ export class ViewportModule implements PrymaModule {
       ctx.restore();
     };
 
-    for (const item of preview.items) {
-      if (!item.visible) continue;
-      const isAct = item.id === preview.activeItemId;
-      strokeItemOutline(item, isAct);
-    }
-    if (this.activeTool === "pen" && preview.hoveredSegment) {
-      const seg = preview.hoveredSegment;
-      const rawItem = preview.items.find((it) => it.id === seg.itemId && it.visible);
-      if (rawItem) {
-        const pathItem = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
-        const segCount = pathItem.closed
-          ? pathItem.anchors.length
-          : pathItem.anchors.length - 1;
-        if (seg.segmentIndex >= 0 && seg.segmentIndex < segCount) {
-          const a = pathItem.anchors[seg.segmentIndex];
-          const b = pathItem.anchors[(seg.segmentIndex + 1) % pathItem.anchors.length];
-          const steps = a.outHandle || b.inHandle ? 24 : 1;
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(toScreenX(a.x), toScreenY(a.y));
-          if (steps === 1) {
-            ctx.lineTo(toScreenX(b.x), toScreenY(b.y));
-          } else {
-            const p0 = { x: a.x, y: a.y };
-            const p1 = a.outHandle ?? p0;
-            const p3 = { x: b.x, y: b.y };
-            const p2 = b.inHandle ?? p3;
-            for (let k = 1; k <= steps; k++) {
-              const pt = evalCubicBezier(p0, p1, p2, p3, k / steps);
-              ctx.lineTo(toScreenX(pt.x), toScreenY(pt.y));
+    if (!itemHidden) {
+      for (const item of preview.items) {
+        if (!item.visible) continue;
+        const isAct = item.id === preview.activeItemId;
+        strokeItemOutline(item, isAct, toItemScreenX, toItemScreenY);
+      }
+      if (this.activeTool === "pen" && preview.hoveredSegment) {
+        const seg = preview.hoveredSegment;
+        const rawItem = preview.items.find((it) => it.id === seg.itemId && it.visible);
+        if (rawItem) {
+          const pathItem = rawItem.kind === "path" ? rawItem : primitiveToPathItem(rawItem);
+          const segCount = pathItem.closed
+            ? pathItem.anchors.length
+            : pathItem.anchors.length - 1;
+          if (seg.segmentIndex >= 0 && seg.segmentIndex < segCount) {
+            const a = pathItem.anchors[seg.segmentIndex];
+            const b = pathItem.anchors[(seg.segmentIndex + 1) % pathItem.anchors.length];
+            const steps = a.outHandle || b.inHandle ? 24 : 1;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(toItemScreenX(a.x), toItemScreenY(a.y));
+            if (steps === 1) {
+              ctx.lineTo(toItemScreenX(b.x), toItemScreenY(b.y));
+            } else {
+              const p0 = { x: a.x, y: a.y };
+              const p1 = a.outHandle ?? p0;
+              const p3 = { x: b.x, y: b.y };
+              const p2 = b.inHandle ?? p3;
+              for (let k = 1; k <= steps; k++) {
+                const pt = evalCubicBezier(p0, p1, p2, p3, k / steps);
+                ctx.lineTo(toItemScreenX(pt.x), toItemScreenY(pt.y));
+              }
             }
+            ctx.strokeStyle = rawItem.kind !== "path" ? "#34d399" : "#38bdf8";
+            ctx.globalAlpha = 0.85;
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = "round";
+            ctx.stroke();
+            ctx.restore();
           }
-          ctx.strokeStyle = rawItem.kind !== "path" ? "#34d399" : "#38bdf8";
-          ctx.globalAlpha = 0.85;
-          ctx.lineWidth = 2.5;
-          ctx.lineCap = "round";
-          ctx.stroke();
-          ctx.restore();
+        }
+      }
+      for (const item of preview.items) {
+        if (!item.visible) continue;
+        const isAct = item.id === preview.activeItemId;
+        if (this.activeTool === "pen" || this.activeTool === "shapes") {
+          drawPathControls(
+            item,
+            false,
+            isAct,
+            item.id === preview.hoveredItemId,
+            toItemScreenX,
+            toItemScreenY
+          );
         }
       }
     }
-    for (const item of preview.items) {
-      if (!item.visible) continue;
-      const isAct = item.id === preview.activeItemId;
-      if (this.activeTool === "pen" || this.activeTool === "shapes") {
-        drawPathControls(item, false, isAct, item.id === preview.hoveredItemId);
-      }
-    }
     if (preview.draftPrimitive) {
-      strokeItemOutline(preview.draftPrimitive, true);
+      strokeItemOutline(preview.draftPrimitive, true, toDraftScreenX, toDraftScreenY);
     }
     if (preview.draftPath) {
-      strokeItemOutline(preview.draftPath, true);
+      strokeItemOutline(preview.draftPath, true, toDraftScreenX, toDraftScreenY);
       // Rubber-band Bezier curve from last anchor to cursor.
       if (preview.draftCursor && preview.draftPath.anchors.length > 0) {
         const last = preview.draftPath.anchors[preview.draftPath.anchors.length - 1];
-        const x0 = toScreenX(last.x);
-        const y0 = toScreenY(last.y);
-        const x3 = toScreenX(preview.draftCursor.x);
-        const y3 = toScreenY(preview.draftCursor.y);
-        const c1x = last.outHandle ? toScreenX(last.outHandle.x) : x0;
-        const c1y = last.outHandle ? toScreenY(last.outHandle.y) : y0;
+        const x0 = toDraftScreenX(last.x);
+        const y0 = toDraftScreenY(last.y);
+        const x3 = toDraftScreenX(preview.draftCursor.x);
+        const y3 = toDraftScreenY(preview.draftCursor.y);
+        const c1x = last.outHandle ? toDraftScreenX(last.outHandle.x) : x0;
+        const c1y = last.outHandle ? toDraftScreenY(last.outHandle.y) : y0;
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(x0, y0);
@@ -3050,13 +3186,13 @@ export class ViewportModule implements PrymaModule {
         ctx.stroke();
         ctx.restore();
       }
-      drawPathControls(preview.draftPath, true, false, false);
+      drawPathControls(preview.draftPath, true, false, false, toDraftScreenX, toDraftScreenY);
     }
     if (preview.selectBox) {
-      const bx0 = toScreenX(Math.min(preview.selectBox.x0, preview.selectBox.x1));
-      const by0 = toScreenY(Math.min(preview.selectBox.y0, preview.selectBox.y1));
-      const bx1 = toScreenX(Math.max(preview.selectBox.x0, preview.selectBox.x1));
-      const by1 = toScreenY(Math.max(preview.selectBox.y0, preview.selectBox.y1));
+      const bx0 = toItemScreenX(Math.min(preview.selectBox.x0, preview.selectBox.x1));
+      const by0 = toItemScreenY(Math.min(preview.selectBox.y0, preview.selectBox.y1));
+      const bx1 = toItemScreenX(Math.max(preview.selectBox.x0, preview.selectBox.x1));
+      const by1 = toItemScreenY(Math.max(preview.selectBox.y0, preview.selectBox.y1));
       ctx.save();
       ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
       ctx.strokeStyle = "#38bdf8";

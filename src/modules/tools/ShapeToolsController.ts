@@ -8,10 +8,13 @@ import {
   createDefaultShapeLayerData,
   createToggleSwitch,
   deleteShapePathSegment,
+  evaluateTimelineOverrides,
+  getNodeTimelineOffset,
   hasBezierHandles,
   hexToPacked,
   hitTestShapeSegment,
   isInputFocused,
+  isNodeHiddenByTimeline,
   isShapeLayer,
   mirrorShapeItemWithSymmetry,
   nextShapeItemId,
@@ -22,6 +25,8 @@ import {
   shapeLayerDataEqual,
   showConfirmDialog,
   splitCubicBezier,
+  translateShapeItem,
+  type DocumentNode,
   type IconId,
   type LayerNode,
   type PrymaHub,
@@ -158,10 +163,12 @@ export class ShapeToolsController {
   private dragStart: ShapeVec2 = { x: 0, y: 0 };
   private dragItem: ShapeItem | null = null;
   private dragItemId: string | null = null;
+  private dragOffsetNodeId: string | null = null;
 
   // Pen drafting & Bezier editing state
   private draftPath: ShapePathItem | null = null;
   private draftCursor: ShapeVec2 | null = null;
+  private draftOffsetNodeId: string | null = null;
   private draftEditOrigin: {
     layerId: string;
     itemId: string;
@@ -529,6 +536,7 @@ export class ShapeToolsController {
           this.hoveredSegment = null;
           this.draftPath = null;
           this.draftCursor = null;
+          this.draftOffsetNodeId = null;
           this.draftEditOrigin = null;
           this.selectBox = null;
           this.penDrag = null;
@@ -557,6 +565,7 @@ export class ShapeToolsController {
       if (this.draftPath && toolId !== "pen") {
         this.draftPath = null;
         this.draftCursor = null;
+        this.draftOffsetNodeId = null;
         this.draftEditOrigin = null;
       }
       this.hoveredItemId = null;
@@ -589,6 +598,7 @@ export class ShapeToolsController {
         e.preventDefault();
         this.draftPath = null;
         this.draftCursor = null;
+        this.draftOffsetNodeId = null;
         this.draftEditOrigin = null;
         this.penDrag = null;
         this.syncUi();
@@ -607,6 +617,7 @@ export class ShapeToolsController {
         } else {
           this.draftPath = null;
           this.draftCursor = null;
+          this.draftOffsetNodeId = null;
           this.draftEditOrigin = null;
         }
         this.syncUi();
@@ -686,8 +697,10 @@ export class ShapeToolsController {
     this.isDraggingPrimitive = false;
     this.dragItem = null;
     this.dragItemId = null;
+    this.dragOffsetNodeId = null;
     this.draftPath = null;
     this.draftCursor = null;
+    this.draftOffsetNodeId = null;
     this.draftEditOrigin = null;
     this.selectBox = null;
     this.hoveredItemId = null;
@@ -725,11 +738,60 @@ export class ShapeToolsController {
     return { x: e.exactX ?? e.x, y: e.exactY ?? e.y };
   }
 
+  private getLayerOffset(nodeId: string | null): { dx: number; dy: number } {
+    if (!nodeId || !this.hub.doc.hasActiveDocument()) {
+      return { dx: 0, dy: 0 };
+    }
+    const state = this.hub.doc.getState();
+    const node = this.hub.doc.findNode(nodeId);
+    if (!node) return { dx: 0, dy: 0 };
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    return getNodeTimelineOffset(state.nodes, node, overrides);
+  }
+
+  private isNodeEffectivelyVisible(node: DocumentNode): boolean {
+    if (!node.visible || this.hub.doc.isHiddenByAncestor(node)) return false;
+    const state = this.hub.doc.getState();
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    return !isNodeHiddenByTimeline(state.nodes, node, overrides);
+  }
+
+  private getDraftOffsetNodeId(): string | null {
+    if (this.draftEditOrigin) {
+      return this.draftEditOrigin.layerId;
+    }
+    const doc = this.hub.doc;
+    if (!doc.hasActiveDocument()) return null;
+    const activeNode = doc.getActiveNode();
+    const canCombine =
+      this.targetMode !== "new" &&
+      activeNode &&
+      isShapeLayer(activeNode) &&
+      !doc.isNodeLocked(activeNode);
+    if (canCombine) {
+      return activeNode.id;
+    }
+    return activeNode && activeNode.kind === "folder"
+      ? activeNode.id
+      : activeNode?.parentId ?? null;
+  }
+
+  private toLocalPos(
+    worldPos: ShapeVec2,
+    offset: { dx: number; dy: number }
+  ): ShapeVec2 {
+    return { x: worldPos.x - offset.dx, y: worldPos.y - offset.dy };
+  }
+
   // ── Shapes (U) pointer handlers ────────────────────────────────────────────
 
   private onShapesPointerDown(e: ViewportPointerPayload): boolean {
     if (e.button !== 0 || !this.hub.doc.hasActiveDocument()) return false;
-    const raw = this.getExactPos(e);
+    this.dragOffsetNodeId = this.getDraftOffsetNodeId();
+    const raw = this.toLocalPos(
+      this.getExactPos(e),
+      this.getLayerOffset(this.dragOffsetNodeId)
+    );
     const p = this.snapCoord(raw.x, raw.y);
     this.isDraggingPrimitive = true;
     this.dragStart = p;
@@ -741,7 +803,10 @@ export class ShapeToolsController {
 
   private onShapesPointerMove(e: ViewportPointerPayload): boolean {
     if (!this.isDraggingPrimitive) return false;
-    const raw = this.getExactPos(e);
+    const raw = this.toLocalPos(
+      this.getExactPos(e),
+      this.getLayerOffset(this.dragOffsetNodeId)
+    );
     const p = this.snapCoord(raw.x, raw.y);
     this.dragItem = this.buildPrimitiveItem(this.dragStart, p, e.shiftKey, e.altKey);
     this.emitPreview();
@@ -750,12 +815,16 @@ export class ShapeToolsController {
 
   private onShapesPointerUp(e: ViewportPointerPayload): boolean {
     if (!this.isDraggingPrimitive) return false;
-    const raw = this.getExactPos(e);
+    const raw = this.toLocalPos(
+      this.getExactPos(e),
+      this.getLayerOffset(this.dragOffsetNodeId)
+    );
     const p = this.snapCoord(raw.x, raw.y);
     const item = this.buildPrimitiveItem(this.dragStart, p, e.shiftKey, e.altKey);
     this.isDraggingPrimitive = false;
     this.dragItem = null;
     this.dragItemId = null;
+    this.dragOffsetNodeId = null;
 
     if (item && this.isItemNonDegenerate(item)) {
       this.commitShapeItem(item);
@@ -773,6 +842,18 @@ export class ShapeToolsController {
   private onPenPointerDown(e: ViewportPointerPayload): boolean {
     if (!this.hub.doc.hasActiveDocument()) return false;
 
+    const worldRaw = this.getExactPos(e);
+    const activeLayerRaw = this.getActiveEditableShapeLayer();
+    const activeLayer =
+      activeLayerRaw && this.isNodeEffectivelyVisible(activeLayerRaw)
+        ? activeLayerRaw
+        : null;
+    const layerOff = activeLayer
+      ? this.getLayerOffset(activeLayer.id)
+      : { dx: 0, dy: 0 };
+    const raw = this.toLocalPos(worldRaw, layerOff);
+    const hitR = this.getHitRadiusDoc();
+
     // Right-click while drafting commits an open stroke path;
     // right-click on a handle removes it; right-click on an anchor opens the node context menu.
     if (e.button === 2) {
@@ -781,10 +862,7 @@ export class ShapeToolsController {
         this.commitDraftPath(false);
         return true;
       }
-      const activeLayer = this.getActiveEditableShapeLayer();
       if (!activeLayer) return false;
-      const raw = this.getExactPos(e);
-      const hitR = this.getHitRadiusDoc();
 
       const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
       if (handleHit) {
@@ -838,40 +916,38 @@ export class ShapeToolsController {
     this.closeAnchorContextMenu();
     if (e.button !== 0) return false;
 
-    const raw = this.getExactPos(e);
-    const snapped = this.snapCoord(raw.x, raw.y);
-    const hitR = this.getHitRadiusDoc();
-
     // 1. If actively drafting a path, check closing on anchor #0 (3+ points, or 2 with Bezier handles).
     if (this.draftPath) {
+      const draftOff = this.getLayerOffset(this.draftOffsetNodeId);
+      const draftRaw = this.toLocalPos(worldRaw, draftOff);
+      const draftSnapped = this.snapCoord(draftRaw.x, draftRaw.y);
       if (canCloseShapePath(this.draftPath)) {
         const first = this.draftPath.anchors[0];
-        if (Math.hypot(raw.x - first.x, raw.y - first.y) <= hitR) {
+        if (Math.hypot(draftRaw.x - first.x, draftRaw.y - first.y) <= hitR) {
           this.commitDraftPath(true);
           return true;
         }
       }
       const newIdx = this.draftPath.anchors.length;
       this.draftPath.anchors.push({
-        x: snapped.x,
-        y: snapped.y,
+        x: draftSnapped.x,
+        y: draftSnapped.y,
         inHandle: null,
         outHandle: null,
       });
       this.penDrag = {
         kind: "draft-handle",
         anchorIndex: newIdx,
-        startPos: snapped,
+        startPos: draftSnapped,
         moved: false,
       };
-      this.draftCursor = snapped;
+      this.draftCursor = draftSnapped;
       this.syncUi();
       this.emitPreview();
       return true;
     }
 
     // 1b. Cmd/Ctrl + Drag box-selects anchors across visible sub-shapes on the active shape layer.
-    const activeLayer = this.getActiveEditableShapeLayer();
     if (activeLayer && (e.metaKey || e.ctrlKey)) {
       const baseSelection = e.shiftKey ? this.selectedAnchors.map((s) => ({ ...s })) : [];
       if (!e.shiftKey) {
@@ -1021,6 +1097,10 @@ export class ShapeToolsController {
     }
 
     // 3. Otherwise start a fresh draft path.
+    this.draftOffsetNodeId = this.getDraftOffsetNodeId();
+    const draftOff = this.getLayerOffset(this.draftOffsetNodeId);
+    const draftRaw = this.toLocalPos(worldRaw, draftOff);
+    const draftSnapped = this.snapCoord(draftRaw.x, draftRaw.y);
     const boolOp: ShapeBoolOp =
       this.targetMode === "new" ? "union" : this.targetMode;
     this.activeItemId = null;
@@ -1034,18 +1114,18 @@ export class ShapeToolsController {
       closed: false,
       anchors: [
         {
-          x: snapped.x,
-          y: snapped.y,
+          x: draftSnapped.x,
+          y: draftSnapped.y,
           inHandle: null,
           outHandle: null,
         },
       ],
     };
-    this.draftCursor = snapped;
+    this.draftCursor = draftSnapped;
     this.penDrag = {
       kind: "draft-handle",
       anchorIndex: 0,
-      startPos: snapped,
+      startPos: draftSnapped,
       moved: false,
     };
     this.syncUi();
@@ -1054,10 +1134,14 @@ export class ShapeToolsController {
   }
 
   private onPenPointerMove(e: ViewportPointerPayload): boolean {
-    const raw = this.getExactPos(e);
-    const snapped = this.snapCoord(raw.x, raw.y);
+    const worldRaw = this.getExactPos(e);
 
     if (this.penDrag?.kind === "draft-handle" && this.draftPath) {
+      const raw = this.toLocalPos(
+        worldRaw,
+        this.getLayerOffset(this.draftOffsetNodeId)
+      );
+      const snapped = this.snapCoord(raw.x, raw.y);
       const anchor = this.draftPath.anchors[this.penDrag.anchorIndex];
       if (!anchor) return true;
       if (Math.hypot(raw.x - this.penDrag.startPos.x, raw.y - this.penDrag.startPos.y) >= 2.0 / Math.max(0.25, this.zoom)) {
@@ -1077,6 +1161,11 @@ export class ShapeToolsController {
 
     if (this.penDrag?.kind === "box-select") {
       const drag = this.penDrag;
+      const activeLayer = this.getActiveEditableShapeLayer();
+      const raw = this.toLocalPos(
+        worldRaw,
+        this.getLayerOffset(activeLayer?.id ?? null)
+      );
       this.selectBox = {
         x0: drag.startPos.x,
         y0: drag.startPos.y,
@@ -1091,8 +1180,7 @@ export class ShapeToolsController {
       const nextSel: SelectedAnchorRef[] = drag.additive
         ? drag.baseSelection.map((s) => ({ ...s }))
         : [];
-      const activeLayer = this.getActiveEditableShapeLayer();
-      if (activeLayer) {
+      if (activeLayer && this.isNodeEffectivelyVisible(activeLayer)) {
         for (const item of activeLayer.shape.items) {
           if (!item.visible) continue;
           const pathItem = item.kind === "path" ? item : primitiveToPathItem(item);
@@ -1117,6 +1205,8 @@ export class ShapeToolsController {
 
     if (this.penDrag?.kind === "edit-anchor") {
       const drag = this.penDrag;
+      const raw = this.toLocalPos(worldRaw, this.getLayerOffset(drag.layerId));
+      const snapped = this.snapCoord(raw.x, raw.y);
       const dx = raw.x - drag.startPos.x;
       const dy = raw.y - drag.startPos.y;
       if (!drag.moved && Math.hypot(dx, dy) < 2.5 / Math.max(0.25, this.zoom)) {
@@ -1204,6 +1294,8 @@ export class ShapeToolsController {
 
     if (this.penDrag?.kind === "edit-handle") {
       const drag = this.penDrag;
+      const raw = this.toLocalPos(worldRaw, this.getLayerOffset(drag.layerId));
+      const snapped = this.snapCoord(raw.x, raw.y);
       const layer = this.getActiveEditableShapeLayer();
       if (!layer || layer.id !== drag.layerId) return true;
       const next = cloneShapeLayerData(layer.shape)!;
@@ -1280,6 +1372,7 @@ export class ShapeToolsController {
 
     if (this.penDrag?.kind === "edit-segment") {
       const drag = this.penDrag;
+      const raw = this.toLocalPos(worldRaw, this.getLayerOffset(drag.layerId));
       const dx = raw.x - drag.startPos.x;
       const dy = raw.y - drag.startPos.y;
       if (!drag.moved && Math.hypot(dx, dy) < 2.5 / Math.max(0.25, this.zoom)) {
@@ -1329,6 +1422,11 @@ export class ShapeToolsController {
 
     // Hover tracking for rubber-band line and anchor highlight.
     if (this.draftPath) {
+      const raw = this.toLocalPos(
+        worldRaw,
+        this.getLayerOffset(this.draftOffsetNodeId)
+      );
+      const snapped = this.snapCoord(raw.x, raw.y);
       this.draftCursor = snapped;
       const first = this.draftPath.anchors[0];
       const hitFirst =
@@ -1341,7 +1439,8 @@ export class ShapeToolsController {
     }
 
     const activeLayer = this.getActiveEditableShapeLayer();
-    if (activeLayer) {
+    if (activeLayer && this.isNodeEffectivelyVisible(activeLayer)) {
+      const raw = this.toLocalPos(worldRaw, this.getLayerOffset(activeLayer.id));
       const hitR = this.getHitRadiusDoc();
       const handleHit = this.hitTestHandles(activeLayer.shape.items, raw, hitR);
       const anchorHit = handleHit
@@ -1495,8 +1594,10 @@ export class ShapeToolsController {
   private commitDraftPath(closed: boolean): void {
     const draft = this.draftPath;
     const origin = this.draftEditOrigin;
+    const draftOffsetNodeId = this.draftOffsetNodeId;
     this.draftPath = null;
     this.draftCursor = null;
+    this.draftOffsetNodeId = null;
     this.draftEditOrigin = null;
     this.penDrag = null;
     this.hoveredItemId = null;
@@ -1538,6 +1639,16 @@ export class ShapeToolsController {
       }
     }
 
+    const targetOffsetNodeId = this.getDraftOffsetNodeId();
+    if (draftOffsetNodeId !== targetOffsetNodeId) {
+      const draftOff = this.getLayerOffset(draftOffsetNodeId);
+      const targetOff = this.getLayerOffset(targetOffsetNodeId);
+      const shiftX = draftOff.dx - targetOff.dx;
+      const shiftY = draftOff.dy - targetOff.dy;
+      if (shiftX !== 0 || shiftY !== 0) {
+        translateShapeItem(finalPath, shiftX, shiftY);
+      }
+    }
     this.commitShapeItem(finalPath);
     this.activeItemId = finalPath.id;
     this.selectedAnchorIndex = null;
@@ -1570,6 +1681,7 @@ export class ShapeToolsController {
       itemId: item.id,
       beforeShape: cloneShapeLayerData(layer.shape)!,
     };
+    this.draftOffsetNodeId = layer.id;
     this.draftPath = draft;
     this.draftCursor = { x: last.x, y: last.y };
     this.syncUi();
@@ -2491,17 +2603,29 @@ export class ShapeToolsController {
   private commitShapeItem(item: ShapeItem): void {
     const doc = this.hub.doc;
     const state = doc.getState();
-    const symSource = state.symmetry?.enabled
-      ? state.symmetry.sources.find((s) => s.id === state.symmetry.activeSourceId) ?? null
-      : null;
-    const itemsToAdd = mirrorShapeItemWithSymmetry(item, symSource);
-
     const activeNode = doc.getActiveNode();
     const canCombine =
       this.targetMode !== "new" &&
       activeNode &&
       isShapeLayer(activeNode) &&
       !doc.isNodeLocked(activeNode);
+    const parentId =
+      activeNode && activeNode.kind === "folder"
+        ? activeNode.id
+        : activeNode?.parentId ?? null;
+    const targetOffsetNodeId = canCombine ? activeNode.id : parentId;
+    const targetOff = this.getLayerOffset(targetOffsetNodeId);
+    const symSourceRaw = state.symmetry?.enabled
+      ? state.symmetry.sources.find((s) => s.id === state.symmetry.activeSourceId) ?? null
+      : null;
+    const symSource = symSourceRaw
+      ? {
+          ...symSourceRaw,
+          cx: symSourceRaw.cx - targetOff.dx,
+          cy: symSourceRaw.cy - targetOff.dy,
+        }
+      : null;
+    const itemsToAdd = mirrorShapeItemWithSymmetry(item, symSource);
 
     if (canCombine && activeNode.kind === "layer" && activeNode.shape) {
       const layerId = activeNode.id;
@@ -2534,10 +2658,6 @@ export class ShapeToolsController {
       shapeData.items.push(cloneShapeItem({ ...it, boolOp: "union" }));
     }
 
-    const parentId =
-      activeNode && activeNode.kind === "folder"
-        ? activeNode.id
-        : activeNode?.parentId ?? null;
     const prevActiveId = activeNode?.id ?? null;
     const layer = doc.createShapeLayerNode(shapeData, item.name, parentId);
     const insertIndex = this.computeInsertIndex(parentId, prevActiveId);
@@ -2732,6 +2852,11 @@ export class ShapeToolsController {
       : [];
     this.hub.events.emit("shapes:preview", {
       layerId: activeShape?.id ?? null,
+      draftOffsetNodeId: this.isDraggingPrimitive
+        ? this.dragOffsetNodeId
+        : this.draftPath
+          ? this.draftOffsetNodeId
+          : this.getDraftOffsetNodeId(),
       items,
       activeItemId: this.activeItemId,
       selectedAnchorIndex: this.selectedAnchorIndex,

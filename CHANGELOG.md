@@ -4,6 +4,12 @@ All notable changes to **Pryma** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Trackpad & Mouse Wheel Navigation (`mod-viewport`, macOS native bridge):** Trackpad two-finger swipes now pan the canvas in both axes and pinch gestures (`ctrlKey`) perform smooth exponential zoom anchored to the cursor, while notched mouse wheel scrolling continues to zoom in crisp steps (and middle-click drag continues to pan). On macOS, scroll device detection uses `NSEvent.hasPreciseScrollingDeltas()` via the existing AppKit monitor (`window.__prymaScroll`); other platforms fall back to a `WheelEvent` heuristic.
+- **Release Workflow:** Restored `includeUpdaterJson: true` in `.github/workflows/release.yml` to match the active `tauri-apps/tauri-action@v0` inputs without warnings.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

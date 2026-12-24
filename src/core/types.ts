@@ -1254,6 +1254,7 @@ export interface CoreEventMap {
   };
   "shapes:preview": {
     layerId: string | null;
+    draftOffsetNodeId?: string | null;
     items: ShapeItem[];
     activeItemId: string | null;
     selectedAnchorIndex: number | null;

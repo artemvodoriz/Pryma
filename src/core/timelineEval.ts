@@ -1,4 +1,5 @@
 import type {
+  DocumentNode,
   HsbEffect,
   LevelsEffect,
   TimelineData,
@@ -353,4 +354,60 @@ export function findTrackAtNode(
   nodeId: string
 ): TimelineTrack | undefined {
   return timeline.tracks.find((t) => t.nodeId === nodeId);
+}
+
+function findNodeInTree(
+  nodes: DocumentNode[],
+  id: string
+): DocumentNode | null {
+  for (const n of nodes) {
+    if (n.id === id) return n;
+    if (n.kind === "folder") {
+      const found = findNodeInTree(n.children, id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes the cumulative integer timeline transform offset (dx, dy) for a node,
+ * summing the node's own override and all ancestor folder overrides.
+ */
+export function getNodeTimelineOffset(
+  nodes: DocumentNode[],
+  node: DocumentNode,
+  overrides?: Map<string, TimelineNodeOverride>
+): { dx: number; dy: number } {
+  if (!overrides || overrides.size === 0) return { dx: 0, dy: 0 };
+  let dx = 0;
+  let dy = 0;
+  let current: DocumentNode | null = node;
+  while (current) {
+    const ov = overrides.get(current.id);
+    if (ov) {
+      dx += ov.dx;
+      dy += ov.dy;
+    }
+    current = current.parentId ? findNodeInTree(nodes, current.parentId) : null;
+  }
+  return { dx, dy };
+}
+
+/**
+ * Returns true if the node or any of its ancestor folders is hidden on the
+ * current timeline frame.
+ */
+export function isNodeHiddenByTimeline(
+  nodes: DocumentNode[],
+  node: DocumentNode,
+  overrides?: Map<string, TimelineNodeOverride>
+): boolean {
+  if (!overrides || overrides.size === 0) return false;
+  let current: DocumentNode | null = node;
+  while (current) {
+    if (overrides.get(current.id)?.hiddenByTimeline) return true;
+    current = current.parentId ? findNodeInTree(nodes, current.parentId) : null;
+  }
+  return false;
 }

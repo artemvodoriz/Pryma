@@ -442,7 +442,8 @@ function findNodeById(
 }
 
 /**
- * Returns true if the node is an animated folder or nested inside one.
+ * Returns true if the node is an animated folder, an independent timeline track
+ * layer, or nested inside an animated folder.
  */
 export function isNodeInAnimatedHierarchy(
   doc: DocumentState,
@@ -450,7 +451,10 @@ export function isNodeInAnimatedHierarchy(
 ): boolean {
   let curr = findNodeById(doc.nodes, nodeId);
   while (curr) {
-    if (curr.kind === "folder" && curr.isAnimated) {
+    if (
+      (curr.kind === "folder" && curr.isAnimated) ||
+      (curr.kind === "layer" && curr.timelineRole === "track")
+    ) {
       return true;
     }
     curr = curr.parentId ? findNodeById(doc.nodes, curr.parentId) : null;
@@ -480,18 +484,35 @@ export function getNodeAnimationFrameBounds(
 
   let minFrame = Infinity;
   let maxFrame = -Infinity;
+  const includeFrame = (frame: number) => {
+    const f = Math.max(0, frame);
+    if (f < minFrame) minFrame = f;
+    if (f > maxFrame) maxFrame = f;
+  };
 
   for (const track of timeline.tracks) {
     if (!ids.has(track.nodeId)) continue;
     for (const cel of track.cels) {
       const start = Math.max(0, cel.startFrame);
       const end = start + Math.max(1, cel.duration) - 1;
-      if (start < minFrame) minFrame = start;
-      if (end > maxFrame) maxFrame = end;
+      includeFrame(start);
+      includeFrame(end);
     }
     for (const kf of track.keyframes) {
-      if (kf.frame < minFrame) minFrame = kf.frame;
-      if (kf.frame > maxFrame) maxFrame = kf.frame;
+      includeFrame(kf.frame);
+    }
+    for (const kf of track.opacityKeyframes) {
+      includeFrame(kf.frame);
+    }
+    if (track.levelsKeyframes) {
+      for (const kf of track.levelsKeyframes) {
+        includeFrame(kf.frame);
+      }
+    }
+    if (track.hsbKeyframes) {
+      for (const kf of track.hsbKeyframes) {
+        includeFrame(kf.frame);
+      }
     }
   }
 
