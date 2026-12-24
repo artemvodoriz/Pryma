@@ -581,7 +581,8 @@ export class RightDockManager {
         : toolsRect
           ? toolsRect.top
           : vpRect.top + 8;
-    const maxH = Math.max(160, vpRect.bottom - topEdge - 12);
+    // Allow flyout panels to extend over the timeline dock to maximize height and avoid unnecessary scrolling.
+    const maxH = Math.max(160, window.innerHeight - topEdge - 12);
 
     const activeFlyout =
       this.openFlyoutId ? this.panels.get(this.openFlyoutId) : undefined;

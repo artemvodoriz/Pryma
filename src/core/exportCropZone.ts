@@ -240,6 +240,24 @@ export function normalizeExportZoneSettings(
 }
 
 /**
+ * Returns the number of ancestor folders containing the node (0 for root nodes).
+ */
+export function getNodeFolderDepth(
+  doc: DocumentState,
+  node: DocumentNode
+): number {
+  let depth = 0;
+  let parentId = node.parentId;
+  while (parentId) {
+    const parent = findNodeById(doc.nodes, parentId);
+    if (!parent) break;
+    depth++;
+    parentId = parent.parentId;
+  }
+  return depth;
+}
+
+/**
  * Suggests a relative subfolder path built from the node's ancestor folder names
  * (root-to-parent order). Returns "" for root-level nodes.
  */
@@ -258,6 +276,43 @@ export function suggestExportSubfolder(
   }
   parts.reverse();
   return parts.join("/");
+}
+
+/**
+ * Adapts a cloned ExportCropZone when copying or moving it onto another node:
+ * - Resets `frameRange` if the target is outside an animated hierarchy (or
+ *   initializes `{ mode: "auto" }` if the target is animated and the source
+ *   had no `frameRange`).
+ * - Clears `exportSettings.subfolder` when non-empty, or replaces it with the
+ *   target's ancestor subfolder when both nodes share the same non-root
+ *   folder depth.
+ */
+export function adaptExportCropZoneForTarget(
+  doc: DocumentState,
+  zone: ExportCropZone,
+  targetNode: DocumentNode,
+  sourceDepth?: number
+): ExportCropZone {
+  const next = cloneExportCropZone(zone);
+  const targetAnimated = isNodeInAnimatedHierarchy(doc, targetNode.id);
+
+  if (!targetAnimated) {
+    next.frameRange = undefined;
+  } else if (!next.frameRange) {
+    next.frameRange = { mode: "auto" };
+  }
+
+  if (next.exportSettings && next.exportSettings.subfolder) {
+    const targetSub = suggestExportSubfolder(doc, targetNode);
+    const targetDepth = getNodeFolderDepth(doc, targetNode);
+    const sameDepth =
+      sourceDepth !== undefined &&
+      sourceDepth > 0 &&
+      sourceDepth === targetDepth;
+    next.exportSettings.subfolder = sameDepth && targetSub ? targetSub : "";
+  }
+
+  return next;
 }
 
 /**

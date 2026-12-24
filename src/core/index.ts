@@ -71,6 +71,7 @@ export {
 export {
   ANCHOR_3X3_LIST,
   DEFAULT_CROP_PADDING,
+  adaptExportCropZoneForTarget,
   cloneExportCropZone,
   cloneExportZoneSettings,
   collectNodesWithCropZones,
@@ -81,6 +82,7 @@ export {
   createDefaultExportSettings,
   getAnchorRatios,
   getNodeAnimationFrameBounds,
+  getNodeFolderDepth,
   isNodeInAnimatedHierarchy,
   normalizeExportCropZone,
   normalizeExportSubfolder,

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  adaptExportCropZoneForTarget,
   attachLabelScrub,
   BLEND_MODE_LABELS,
   buildUnifiedLayerBuffer,
@@ -13,6 +14,7 @@ import {
   evaluateTimelineOverrides,
   extractWindowFromUnified,
   getIconSvg,
+  getNodeFolderDepth,
   getUiColors,
   isDefaultHsb,
   isDefaultLevels,
@@ -62,6 +64,7 @@ interface RowMeta {
 interface PointerDragState {
   sourceId: string;
   sourceRow: HTMLElement;
+  sourceBadge?: HTMLElement;
   label: string;
   startX: number;
   startY: number;
@@ -70,7 +73,9 @@ interface PointerDragState {
   targetRow: HTMLElement | null;
   dropPos: DropPosition | null;
   dropRootBottom: boolean;
+  dropDelete?: boolean;
   cloneCel?: { celId: string; trackNodeId: string };
+  cropZoneTransfer?: boolean;
 }
 
 type LayerClipboardItem =
@@ -1740,9 +1745,32 @@ export class LayersModule implements PrymaModule {
       }
       setIcon(cropBadge, "crop");
       cropBadge.title = node.cropZone.showOnCanvas
-        ? "Export Crop Zone (click to edit, right-click to hide on canvas)"
-        : "Export Crop Zone hidden on canvas (click to edit, right-click to show)";
+        ? "Export Crop Zone (click to edit, drag to move, Alt+drag to copy, right-click to hide)"
+        : "Export Crop Zone hidden on canvas (click to edit, drag to move, Alt+drag to copy, right-click to show)";
+      cropBadge.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        this.pointerDrag = {
+          sourceId: node.id,
+          sourceRow: row,
+          sourceBadge: cropBadge,
+          label: node.name,
+          startX: e.clientX,
+          startY: e.clientY,
+          active: false,
+          ghostEl: null,
+          targetRow: null,
+          dropPos: null,
+          dropRootBottom: false,
+          cropZoneTransfer: true,
+        };
+      });
       cropBadge.addEventListener("click", (e) => {
+        if (this.suppressNextClick) {
+          this.suppressNextClick = false;
+          e.stopPropagation();
+          return;
+        }
         e.stopPropagation();
         this.hub.events.emit("crop-zones:focus", { nodeId: node.id });
       });
@@ -1883,19 +1911,45 @@ export class LayersModule implements PrymaModule {
         return;
       }
       drag.active = true;
-      drag.sourceRow.classList.add("is-dragging");
+      if (drag.cropZoneTransfer) {
+        drag.sourceBadge?.classList.add("is-dragging");
+      } else {
+        drag.sourceRow.classList.add("is-dragging");
+      }
 
       const ghost = document.createElement("div");
       ghost.className = "pryma-right-drag-ghost";
-      ghost.textContent = drag.label;
+      if (drag.cropZoneTransfer) {
+        ghost.innerHTML = getIconSvg("crop");
+        const text = document.createElement("span");
+        text.textContent = drag.label;
+        ghost.appendChild(text);
+      } else {
+        ghost.textContent = drag.label;
+      }
       document.body.appendChild(ghost);
       drag.ghostEl = ghost;
     }
 
+    this.updatePointerDropTarget(e.clientX, e.clientY);
+
     if (drag.ghostEl) {
-      const isCopy = e.altKey && !drag.cloneCel;
-      drag.ghostEl.textContent = isCopy ? `+ ${drag.label}` : drag.label;
+      const isDelete = Boolean(drag.cropZoneTransfer && drag.dropDelete);
+      const isCopy = !isDelete && e.altKey && !drag.cloneCel;
+      if (drag.cropZoneTransfer) {
+        const textEl = drag.ghostEl.querySelector("span");
+        if (textEl) {
+          textEl.textContent = isDelete
+            ? `Delete: ${drag.label}`
+            : isCopy
+              ? `Copy: ${drag.label}`
+              : `Move: ${drag.label}`;
+        }
+      } else {
+        drag.ghostEl.textContent = isCopy ? `+ ${drag.label}` : drag.label;
+      }
       drag.ghostEl.classList.toggle("is-copy", isCopy);
+      drag.ghostEl.classList.toggle("is-danger", isDelete);
 
       const ghostRect = drag.ghostEl.getBoundingClientRect();
       const left =
@@ -1909,8 +1963,6 @@ export class LayersModule implements PrymaModule {
       drag.ghostEl.style.left = `${left}px`;
       drag.ghostEl.style.top = `${top}px`;
     }
-
-    this.updatePointerDropTarget(e.clientX, e.clientY);
   };
 
   private readonly onWindowPointerUp = (e: PointerEvent): void => {
@@ -1927,7 +1979,13 @@ export class LayersModule implements PrymaModule {
 
     drag.ghostEl?.remove();
     drag.sourceRow.classList.remove("is-dragging");
+    drag.sourceBadge?.classList.remove("is-dragging");
     this.clearDropIndicators();
+
+    if (drag.cropZoneTransfer) {
+      this.handleDropCropZone(drag, e.altKey);
+      return;
+    }
 
     if (drag.cloneCel) {
       this.handleDropCloneCel(drag.cloneCel.trackNodeId, drag.cloneCel.celId, drag);
@@ -2164,6 +2222,21 @@ export class LayersModule implements PrymaModule {
     drag.targetRow = null;
     drag.dropPos = null;
     drag.dropRootBottom = false;
+    drag.dropDelete = false;
+
+    if (drag.cropZoneTransfer && this.deleteBtn.isConnected) {
+      const delRect = this.deleteBtn.getBoundingClientRect();
+      if (
+        clientX >= delRect.left - 6 &&
+        clientX <= delRect.right + 6 &&
+        clientY >= delRect.top - 6 &&
+        clientY <= delRect.bottom + 6
+      ) {
+        drag.dropDelete = true;
+        this.deleteBtn.classList.add("is-drop-delete");
+        return;
+      }
+    }
 
     const treeRect = this.treeEl.getBoundingClientRect();
     if (clientX < treeRect.left - 24 || clientX > treeRect.right + 24) {
@@ -2171,6 +2244,22 @@ export class LayersModule implements PrymaModule {
     }
 
     const rows = Array.from(this.treeEl.querySelectorAll<HTMLElement>(".pryma-layer-row"));
+    if (drag.cropZoneTransfer) {
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        if (clientY >= rect.top - 1 && clientY <= rect.bottom + 1) {
+          const meta = this.rowMeta.get(row);
+          if (!meta || meta.cloneCelId) return;
+          if (meta.node.id === drag.sourceId) return;
+          drag.targetRow = row;
+          drag.dropPos = "inside";
+          row.classList.add("drop-inside");
+          return;
+        }
+      }
+      return;
+    }
+
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const rect = row.getBoundingClientRect();
@@ -2250,11 +2339,78 @@ export class LayersModule implements PrymaModule {
     return relY < 0.5 ? "above" : "below";
   }
 
+  private handleDropCropZone(drag: PointerDragState, isCopy: boolean): void {
+    const state = this.hub.doc.getState();
+    const srcNode = this.hub.doc.findNode(drag.sourceId);
+    if (!srcNode || !srcNode.cropZone) return;
+
+    const srcBefore = cloneExportCropZone(srcNode.cropZone);
+
+    if (drag.dropDelete) {
+      this.hub.history.execute(
+        createUpdateNodePropCommand(
+          this.hub.doc,
+          srcNode.id,
+          "Remove Export Crop Zone",
+          { cropZone: srcBefore },
+          { cropZone: undefined }
+        )
+      );
+      return;
+    }
+
+    if (!drag.targetRow) return;
+    const meta = this.rowMeta.get(drag.targetRow);
+    if (!meta || meta.cloneCelId) return;
+    const targetNode = meta.node;
+    if (targetNode.id === drag.sourceId) return;
+
+    const targetBefore = targetNode.cropZone
+      ? cloneExportCropZone(targetNode.cropZone)
+      : undefined;
+    const adapted = adaptExportCropZoneForTarget(
+      state,
+      srcBefore,
+      targetNode,
+      getNodeFolderDepth(state, srcNode)
+    );
+
+    if (isCopy) {
+      this.hub.history.execute(
+        createUpdateNodePropCommand(
+          this.hub.doc,
+          targetNode.id,
+          "Copy Export Crop Zone",
+          { cropZone: targetBefore },
+          { cropZone: adapted }
+        )
+      );
+      return;
+    }
+
+    const srcId = srcNode.id;
+    const targetId = targetNode.id;
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: "Move Export Crop Zone",
+      execute: () => {
+        this.hub.doc.updateNodeProps(srcId, { cropZone: undefined });
+        this.hub.doc.updateNodeProps(targetId, { cropZone: adapted });
+      },
+      undo: () => {
+        this.hub.doc.updateNodeProps(targetId, { cropZone: targetBefore });
+        this.hub.doc.updateNodeProps(srcId, { cropZone: srcBefore });
+      },
+    };
+    this.hub.history.execute(cmd);
+  }
+
   private clearDropIndicators(): void {
     const rows = this.treeEl.querySelectorAll(".pryma-layer-row");
     for (const r of rows) {
       r.classList.remove("drop-above", "drop-below", "drop-inside");
     }
+    this.deleteBtn?.classList.remove("is-drop-delete");
   }
 
   private findLocation(

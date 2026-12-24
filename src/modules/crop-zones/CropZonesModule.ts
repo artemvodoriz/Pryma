@@ -1,5 +1,6 @@
 import {
   ANCHOR_3X3_LIST,
+  adaptExportCropZoneForTarget,
   attachLabelScrub,
   cloneExportCropZone,
   collectNodesWithCropZones,
@@ -16,6 +17,7 @@ import {
   getAnchorRatios,
   getIconSvg,
   getNodeAnimationFrameBounds,
+  getNodeFolderDepth,
   isInputFocused,
   isNodeInAnimatedHierarchy,
   resolveExportCropZoneRect,
@@ -56,6 +58,8 @@ export class CropZonesModule implements PrymaModule {
   private emptyHintEl!: HTMLElement;
   private addBtn!: HTMLButtonElement;
   private toggleAllBtn!: HTMLButtonElement;
+  private copyZoneBtn!: HTMLButtonElement;
+  private pasteZoneBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
 
@@ -86,6 +90,12 @@ export class CropZonesModule implements PrymaModule {
 
   private selectedNodeId: string | null = null;
   private editingNodeId: string | null = null;
+  private copiedZone: {
+    zone: ExportCropZone;
+    sourceDepth: number;
+    sourceName: string;
+  } | null = null;
+  private copyFeedbackTimer: number | null = null;
   private activeTool: ToolId = "pencil";
   private isSpaceDown = false;
   private zoomHeldCode: string | null = null;
@@ -122,6 +132,10 @@ export class CropZonesModule implements PrymaModule {
 
   dispose(): void {
     this.stopEdit();
+    if (this.copyFeedbackTimer !== null) {
+      window.clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = null;
+    }
     window.removeEventListener("resize", this.onWindowResize);
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -139,7 +153,26 @@ export class CropZonesModule implements PrymaModule {
     header.className = "pryma-panel-header pryma-crop-zones-header";
     const title = document.createElement("span");
     title.textContent = "Crop Zones";
-    header.append(title);
+
+    const inspectorActions = document.createElement("div");
+    inspectorActions.className = "pryma-panel-actions";
+
+    this.copyZoneBtn = document.createElement("button");
+    this.copyZoneBtn.type = "button";
+    this.copyZoneBtn.className = "pryma-icon-btn pryma-crop-zones-icon-btn";
+    this.copyZoneBtn.title = "Copy selected crop zone settings";
+    setIcon(this.copyZoneBtn, "copy");
+    this.copyZoneBtn.addEventListener("click", () => this.copySelectedZone());
+
+    this.pasteZoneBtn = document.createElement("button");
+    this.pasteZoneBtn.type = "button";
+    this.pasteZoneBtn.className = "pryma-icon-btn pryma-crop-zones-icon-btn";
+    this.pasteZoneBtn.title = "Paste crop zone settings (replaces selected zone)";
+    setIcon(this.pasteZoneBtn, "paste");
+    this.pasteZoneBtn.addEventListener("click", () => this.pasteToSelectedZone());
+
+    inspectorActions.append(this.copyZoneBtn, this.pasteZoneBtn);
+    header.append(title, inspectorActions);
 
     // Separate floating mini-window for the crop zones list (matches Export & Shapes)
     this.zonesWinEl = document.createElement("div");
@@ -1026,6 +1059,52 @@ export class CropZonesModule implements PrymaModule {
     this.render();
   }
 
+  private copySelectedZone(): void {
+    if (!this.hub.doc.hasActiveDocument() || !this.selectedNodeId) return;
+    const state = this.hub.doc.getState();
+    const node = this.hub.doc.findNode(this.selectedNodeId);
+    if (!node || !node.cropZone) return;
+
+    this.copiedZone = {
+      zone: cloneExportCropZone(node.cropZone),
+      sourceDepth: getNodeFolderDepth(state, node),
+      sourceName: node.name,
+    };
+
+    if (this.copyFeedbackTimer !== null) {
+      window.clearTimeout(this.copyFeedbackTimer);
+    }
+    this.copyZoneBtn.classList.add("is-active");
+    this.copyFeedbackTimer = window.setTimeout(() => {
+      this.copyFeedbackTimer = null;
+      this.copyZoneBtn.classList.remove("is-active");
+    }, 650);
+
+    this.render();
+  }
+
+  private pasteToSelectedZone(): void {
+    if (!this.hub.doc.hasActiveDocument() || !this.selectedNodeId || !this.copiedZone) {
+      return;
+    }
+    const state = this.hub.doc.getState();
+    const node = this.hub.doc.findNode(this.selectedNodeId);
+    if (!node || !node.cropZone) return;
+
+    const adapted = adaptExportCropZoneForTarget(
+      state,
+      this.copiedZone.zone,
+      node,
+      this.copiedZone.sourceDepth
+    );
+    this.commitZoneChange(
+      node.id,
+      node.cropZone,
+      adapted,
+      "Paste Export Crop Zone"
+    );
+  }
+
   private toggleZoneVisibility(nodeId: string): void {
     this.stopEdit();
     const node = this.hub.doc.findNode(nodeId);
@@ -1314,6 +1393,8 @@ export class CropZonesModule implements PrymaModule {
     if (!this.hub.doc.hasActiveDocument()) {
       this.addBtn.disabled = true;
       this.toggleAllBtn.disabled = true;
+      this.copyZoneBtn.disabled = true;
+      this.pasteZoneBtn.disabled = true;
       this.listEl.innerHTML = "";
       this.zonesWinEl.hidden = true;
       this.emptyHintEl.style.display = "block";
@@ -1355,6 +1436,11 @@ export class CropZonesModule implements PrymaModule {
       empty.className = "pryma-crop-zones-empty";
       empty.append("No crop zones yet.", document.createElement("br"), "Select a layer or folder and click +.");
       this.listEl.appendChild(empty);
+      this.copyZoneBtn.disabled = true;
+      this.pasteZoneBtn.disabled = true;
+      this.pasteZoneBtn.title = this.copiedZone
+        ? "Select a crop zone to replace"
+        : "Copy a crop zone first";
       this.emptyHintEl.style.display = "block";
       this.inspectorEl.style.display = "none";
       if (this.isPanelVisible) {
@@ -1442,10 +1528,22 @@ export class CropZonesModule implements PrymaModule {
       this.zonesWinEl.hidden = true;
     }
     if (!selectedNode || !selectedNode.cropZone) {
+      this.copyZoneBtn.disabled = true;
+      this.pasteZoneBtn.disabled = true;
+      this.pasteZoneBtn.title = this.copiedZone
+        ? "Select a crop zone to replace"
+        : "Copy a crop zone first";
       this.emptyHintEl.style.display = "block";
       this.inspectorEl.style.display = "none";
       return;
     }
+
+    this.copyZoneBtn.disabled = false;
+    this.copyZoneBtn.title = `Copy crop zone settings from "${selectedNode.name}"`;
+    this.pasteZoneBtn.disabled = !this.copiedZone;
+    this.pasteZoneBtn.title = this.copiedZone
+      ? `Paste crop zone from "${this.copiedZone.sourceName}" (replaces "${selectedNode.name}")`
+      : "Copy a crop zone first";
 
     this.emptyHintEl.style.display = "none";
     this.inspectorEl.style.display = "flex";
