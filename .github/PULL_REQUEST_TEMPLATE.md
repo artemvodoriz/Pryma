@@ -6,7 +6,7 @@
 
 - [ ] Bug fix
 - [ ] Enhancement
-- [ ] New GPL-3.0 module (`src/modules/...`)
+- [ ] New built-in module (`src/modules/...`)
 - [ ] Core / Hub API change (`src/core/...`)
 - [ ] Documentation
 
@@ -16,4 +16,4 @@
 - [ ] `npm run build` completes cleanly
 - [ ] No direct imports between sibling modules (`src/modules/*` only imports from `src/core/`)
 - [ ] All code comments, JSDoc, UI labels, and documentation are in English
-- [ ] Contributions and new modules are compatible with `GPL-3.0-only`
+- [ ] Contributions merged into this repository are licensed under `GPL-3.0-only` together with the Pryma Plugin Exception (`LICENSE-EXCEPTION`)

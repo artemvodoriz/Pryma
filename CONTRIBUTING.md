@@ -6,8 +6,10 @@ Thank you for helping make **Pryma** better! Whether you are fixing a bug, refin
 
 ## 1. License Agreement
 
-Pryma is licensed under **GNU GPL v3.0 (`GPL-3.0-only`)**.
-By submitting a pull request or contributing code/modules to this repository, you agree that your contributions are licensed under the **GNU General Public License v3.0** (`GPL-3.0-only`), with source code freely available to everyone.
+Pryma is licensed under **GNU GPL v3.0 (`GPL-3.0-only`)** with the **[Pryma Plugin Exception](LICENSE-EXCEPTION)** (an Additional Permission under Section 7 of GPL-3.0).
+By submitting a pull request or contributing code/modules directly to this repository, you agree that your contributions are licensed under **`GPL-3.0-only` together with the Pryma Plugin Exception** (`LICENSE-EXCEPTION`), so Pryma's core stays open source while independent external plugins remain free to use any license.
+
+If you are building an **independent external plugin/module** outside this repository, you may distribute it under **any license of your choice** (including MIT, Apache-2.0, MPL-2.0, or closed-source/commercial terms), as long as it satisfies the conditions in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION).
 
 ---
 

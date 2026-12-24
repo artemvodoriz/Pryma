@@ -968,7 +968,7 @@ export class SettingsModal {
 
     const versionLine = document.createElement("div");
     versionLine.className = "pryma-about-version";
-    versionLine.textContent = `Version ${pkg.version}  •  GPL-3.0-only`;
+    versionLine.textContent = `Version ${pkg.version}  •  GPL-3.0-only + Plugin Exception`;
 
     const descLine = document.createElement("div");
     descLine.className = "pryma-settings-desc";
@@ -1000,6 +1000,16 @@ export class SettingsModal {
       );
     });
 
+    const exceptionBtn = document.createElement("button");
+    exceptionBtn.type = "button";
+    exceptionBtn.className = "pryma-btn-compact";
+    exceptionBtn.textContent = "Plugin Exception";
+    exceptionBtn.addEventListener("click", () => {
+      this.hub.openExternalUrl(
+        "https://github.com/artemvodoriz/Pryma/blob/main/LICENSE-EXCEPTION"
+      );
+    });
+
     const checkBtn = document.createElement("button");
     checkBtn.type = "button";
     checkBtn.className = "pryma-btn-compact is-active";
@@ -1011,7 +1021,7 @@ export class SettingsModal {
       });
     });
 
-    linksRow.append(checkBtn, repoBtn, licenseBtn);
+    linksRow.append(checkBtn, repoBtn, licenseBtn, exceptionBtn);
 
     const statusLine = document.createElement("div");
     statusLine.className = "pryma-settings-desc";
@@ -1045,7 +1055,7 @@ export class SettingsModal {
     const noticesIntro = document.createElement("div");
     noticesIntro.className = "pryma-settings-desc";
     noticesIntro.textContent =
-      "Artwork you create with Pryma belongs entirely to you. Modifications and distributed modules must remain open source under GPL-3.0-only.";
+      "Artwork you create with Pryma belongs entirely to you. Pryma core and forks remain GPL-3.0-only; independent external plugins may use any license (including closed-source or commercial) under LICENSE-EXCEPTION.";
 
     const items: Array<{ name: string; license: string; url: string }> = [
       {

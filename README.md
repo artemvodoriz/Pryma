@@ -93,10 +93,11 @@ npm run tauri build
 
 Copyright © 2026 Artem Vodoriz.
 
-Pryma is free and open-source software licensed under the **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)**. Third-party attributions (including **Tabler Icons** under MIT) are listed in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
+Pryma is free and open-source software licensed under the **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)** with the **[Pryma Plugin Exception](LICENSE-EXCEPTION)**. Third-party attributions (including **Tabler Icons** under MIT) are listed in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
 
 - **For artists & game developers:** You are completely free to use Pryma to create personal or commercial artwork, sprites, and animations. The GPL covers Pryma's source code, not the artwork you create with it.
-- **For module authors & forks:** Any module integrated into or distributed with Pryma must also be open source under **GPL-3.0-only**. Closed-source or proprietary paid modules are not permitted.
+- **For plugin & external module authors:** Under the **[Pryma Plugin Exception](LICENSE-EXCEPTION)** (Section 7 of GPL-3.0), independent plugins and external modules that interact with Pryma only through its public API may be licensed under **any license of your choice** — including MIT, Apache-2.0, MPL-2.0, or closed-source / commercial licenses.
+- **For forks & core modifications:** Pryma itself, its core engine, its built-in modules, and any modified forks of Pryma must remain open source under **GPL-3.0-only** (together with the Plugin Exception for contributions merged into this repository).
 - **Sustaining Pryma via Tips & Sponsorships:** Pryma is sustained by voluntary community tips and sponsorships for ongoing development. You can support the project via **GitHub Sponsors** or **[Ko-fi](https://ko-fi.com/artemvodoriz)** (see [`.github/FUNDING.yml`](.github/FUNDING.yml)).
 
 ---

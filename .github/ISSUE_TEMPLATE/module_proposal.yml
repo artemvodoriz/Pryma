@@ -1,5 +1,5 @@
 name: Module Proposal
-description: Propose a new GPL-3.0 module or core Hub API extension
+description: Propose a new built-in module or core Hub API extension
 title: "[Module]: "
 labels: ["module"]
 body:

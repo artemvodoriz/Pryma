@@ -34,7 +34,7 @@
     "license": "GPL-3.0-only",
     "licenseFile": "../LICENSE",
     "shortDescription": "Lightweight, modular pixel-art and animation editor",
-    "longDescription": "Pryma is a free, open-source (GPL-3.0-only) modular pixel-art and frame-by-frame animation editor built with TypeScript, Vite, and Tauri.",
+    "longDescription": "Pryma is a free, open-source (GPL-3.0-only with Plugin Exception) modular pixel-art and frame-by-frame animation editor built with TypeScript, Vite, and Tauri.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

@@ -1,0 +1,52 @@
+Pryma Plugin Exception to the GNU General Public License v3.0
+==============================================================
+
+Copyright (C) 2026 Artem Vodoriz
+
+As a special Additional Permission under Section 7 of the GNU General Public
+License, version 3 ("GPL-3.0-only"), the copyright holders of Pryma give you
+permission to create, distribute, link, load, run, and combine independent
+Plugins (also referred to as external Modules) with Pryma under ANY license
+terms of your choice, including permissive open-source licenses (such as MIT,
+Apache-2.0, or MPL-2.0) and proprietary, closed-source, or commercial licenses,
+provided that ALL of the following conditions are met:
+
+1. Independence & Public API Boundary
+   The Plugin is an independent work whose primary function is to extend Pryma
+   through Pryma's documented public plugin/module interfaces (such as
+   `PrymaModule`, `PrymaHub`, `CoreEventMap`, `LayoutSlots`, `UpdateProvider`,
+   and other exported interfaces/helpers of `src/core/`).
+
+2. No Pryma Core Source Inside Closed-Source Plugins
+   The Plugin does not contain copied or modified source code from Pryma's core
+   (`src/core/`, `src-tauri/`) or built-in modules (`src/modules/`), beyond
+   minimal interface/type declarations, imports, or stubs strictly necessary
+   to communicate with Pryma's public API.
+
+3. Core Modifications Remain GPL-3.0-only
+   This exception applies ONLY to independent Plugins. Pryma itself, its core
+   engine, its built-in modules, and any modified versions or forks of Pryma
+   must continue to be distributed strictly under the terms of GPL-3.0-only
+   (together with this Plugin Exception for compatibility with Plugins).
+
+4. No Re-licensing of Pryma
+   You may not claim or imply that Pryma itself is licensed under terms other
+   than GPL-3.0-only (with this Plugin Exception), nor restrict users' rights
+   under GPL-3.0-only with respect to Pryma's own source code and binaries.
+
+5. Optional Downstream Removal
+   In accordance with Section 7 of GPL-3.0-only, if you distribute a modified
+   version of Pryma, you may retain this exception or remove it for your own
+   modifications. Contributions submitted for inclusion in this official Pryma
+   repository are licensed under GPL-3.0-only together with this Plugin
+   Exception, as stated in `CONTRIBUTING.md`.
+
+Note on Artwork
+---------------
+Artwork, sprites, animations, palettes, and project files (`.pryma`) created
+by users with Pryma are NOT derivative works of Pryma and belong solely to
+their creators, with no GPL-3.0-only restrictions whatsoever.
+
+---
+Note: This document is provided in plain language alongside the standard FSF
+GPL-3.0-only text in `LICENSE`. It does not constitute formal legal advice.

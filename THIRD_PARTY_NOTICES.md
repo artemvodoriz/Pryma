@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Pryma is free and open-source software licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [`LICENSE`](LICENSE) for the full license text.
+Pryma is free and open-source software licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** with the **[Pryma Plugin Exception](LICENSE-EXCEPTION)**. See [`LICENSE`](LICENSE) for the full GPL text and [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) for the additional permission allowing independent plugins under any license.
 
 This project incorporates or relies on the following third-party open-source software and assets. All of them are used under licenses compatible with `GPL-3.0-only`.
 

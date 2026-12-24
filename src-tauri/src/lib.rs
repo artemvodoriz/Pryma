@@ -233,7 +233,7 @@ pub fn run() {
           version: Some(env!("CARGO_PKG_VERSION").to_string()),
           authors: Some(vec!["Artem Vodoriz".to_string()]),
           copyright: Some("Copyright © 2026 Artem Vodoriz".to_string()),
-          license: Some("GPL-3.0-only".to_string()),
+          license: Some("GPL-3.0-only + Pryma Plugin Exception".to_string()),
           website: Some("https://github.com/artemvodoriz/Pryma".to_string()),
           website_label: Some("GitHub Repository".to_string()),
           comments: Some(
