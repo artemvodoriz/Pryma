@@ -197,7 +197,7 @@ export class AppShell {
     switch (toolId) {
       case "pencil":
       case "airbrush":
-        return `Hold ${opt}: Eyedropper  •  Hold Shift: Line`;
+        return `Hold ${opt}: Eyedropper  •  Hold Shift: Line  •  Hold ${cmd}: Alpha Lock`;
       case "eraser":
         return "Hold Shift: Line";
       case "marquee":

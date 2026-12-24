@@ -5,6 +5,7 @@ import {
   collectNodesWithCropZones,
   compositeNodeTree,
   CURSOR_AIRBRUSH,
+  CURSOR_AIRBRUSH_ALPHA_LOCK,
   CURSOR_AIRBRUSH_BLOCKED,
   CURSOR_BUCKET,
   CURSOR_BUCKET_BLOCKED,
@@ -39,6 +40,7 @@ import {
   CURSOR_PEN_SELECT,
   CURSOR_PEN_SUBTRACT,
   CURSOR_PENCIL,
+  CURSOR_PENCIL_ALPHA_LOCK,
   CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
   CURSOR_ZOOM_OUT,
@@ -1607,6 +1609,20 @@ export class ViewportModule implements PrymaModule {
       nextCursor = contiguous
         ? TOOL_CURSORS.bucket!
         : BUCKET_ROLLER_CURSOR;
+    } else if (
+      this.activeTool === "pencil" &&
+      this.isCmdDown &&
+      !this.isShiftDown &&
+      !this.isAltDown
+    ) {
+      nextCursor = CURSOR_PENCIL_ALPHA_LOCK;
+    } else if (
+      this.activeTool === "airbrush" &&
+      this.isCmdDown &&
+      !this.isShiftDown &&
+      !this.isAltDown
+    ) {
+      nextCursor = CURSOR_AIRBRUSH_ALPHA_LOCK;
     } else if (this.activeTool === "pen") {
       if (this.penDragCursorLock) {
         nextCursor = this.penDragCursorLock;

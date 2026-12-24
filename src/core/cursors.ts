@@ -27,7 +27,7 @@ export interface SvgCursorOptions {
   strokeWidth?: number;
   outlineWidth?: number;
   fill?: string;
-  badge?: "add" | "subtract" | "select" | "marquee" | "close" | "move" | "notAllowed";
+  badge?: "add" | "subtract" | "select" | "marquee" | "close" | "move" | "notAllowed" | "alphaLock";
   stateBadge?: StateBadgeOptions;
   notAllowedBadge?: NotAllowedBadgeOptions;
 }
@@ -188,6 +188,26 @@ export function buildSvgCursor(
       `<circle cx="${cx}" cy="${cy}" r="${r}"/>` +
       `<path d="M${x1} ${y1}L${x2} ${y2}"/>` +
       `</g>`;
+  } else if (opts.badge === "alphaLock") {
+    const sb = opts.stateBadge;
+    const cx = sb?.cx ?? 4.6;
+    const cy = sb?.cy ?? 4.6;
+    const r = sb?.r ?? 3.0;
+    const size = r * 2;
+    const cell = size / 3;
+    const x0 = cx - r;
+    const y0 = cy - r;
+    const f = (n: number) => Number(n.toFixed(2));
+    // Compact 3x3 checkerboard with dark backing halo so it stays legible over both light and dark canvases.
+    const cells =
+      `<rect x="${f(x0)}" y="${f(y0)}" width="${f(cell)}" height="${f(cell)}"/>` +
+      `<rect x="${f(x0 + cell * 2)}" y="${f(y0)}" width="${f(cell)}" height="${f(cell)}"/>` +
+      `<rect x="${f(x0 + cell)}" y="${f(y0 + cell)}" width="${f(cell)}" height="${f(cell)}"/>` +
+      `<rect x="${f(x0)}" y="${f(y0 + cell * 2)}" width="${f(cell)}" height="${f(cell)}"/>` +
+      `<rect x="${f(x0 + cell * 2)}" y="${f(y0 + cell * 2)}" width="${f(cell)}" height="${f(cell)}"/>`;
+    badgeGroup =
+      `<rect x="${f(x0 - 0.6)}" y="${f(y0 - 0.6)}" width="${f(size + 1.2)}" height="${f(size + 1.2)}" rx="0.8" fill="#000" stroke="#000" stroke-width="0.9"/>` +
+      `<g fill="#fff" stroke="none">${cells}</g>`;
   }
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="-0.5 -0.5 25 25" fill="none">${body}${badgeGroup}</svg>`;
@@ -270,10 +290,12 @@ const CURSOR_PATHS = {
 
 export const CURSOR_MOVE = buildSvgCursor(CURSOR_PATHS.move, { hotX: 12, hotY: 12, fallback: "move" });
 export const CURSOR_PENCIL = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair" });
+export const CURSOR_PENCIL_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.6, cy: 4.6, r: 3.0 } });
 export const CURSOR_PENCIL_BLOCKED = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_ERASER = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "crosshair" });
 export const CURSOR_ERASER_BLOCKED = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
 export const CURSOR_AIRBRUSH = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair" });
+export const CURSOR_AIRBRUSH_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.7, cy: 17.6, r: 3.0 } });
 export const CURSOR_AIRBRUSH_BLOCKED = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "not-allowed", notAllowedBadge: { cx: 4.7, cy: 7, r: 3.5, strokeWidth: 1.4, outlineWidth: 4, color: "#fff", fill: "#000" } });
 export const CURSOR_BUCKET = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "crosshair" });
 export const CURSOR_BUCKET_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.9, cy: 18.9, r: 3.5, strokeWidth: 1.4, outlineWidth: 3.3, color: "#fff", fill: "#000" } });

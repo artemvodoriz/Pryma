@@ -2159,6 +2159,11 @@ export class ToolsModule implements PrymaModule {
       : 0;
     this.clearShiftLinePreview();
     const isAirbrush = this.activeTool === "airbrush";
+    // Holding Cmd/Ctrl (without Shift, which uses Shift+Cmd for pixel-step lines) enables temporary Alpha Lock for this stroke.
+    const tempAlphaLock =
+      (this.activeTool === "pencil" || isAirbrush) &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey;
     const activeOpacity = this.getActiveOpacity();
     const needTouched =
       isAirbrush ? !this.airbrushBuildUp : activeOpacity < 100;
@@ -2181,7 +2186,7 @@ export class ToolsModule implements PrymaModule {
         : 0;
       return {
         layerId: layer.id,
-        alphaLocked: Boolean(layer.alphaLocked),
+        alphaLocked: Boolean(layer.alphaLocked) || tempAlphaLock,
         startBuffer: new Uint32Array(layer.pixels),
         startOverscan: offCanvas ? cloneLayerOverscan(layer.overscan) : undefined,
         startUnified,
