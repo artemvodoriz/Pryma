@@ -106,6 +106,52 @@ fn path_exists(path: String) -> bool {
 }
 
 #[tauri::command]
+fn reveal_in_file_manager(path: String) -> Result<(), String> {
+  let target = std::path::Path::new(&path);
+  if !target.exists() {
+    return Err("Path does not exist".to_string());
+  }
+
+  #[cfg(target_os = "macos")]
+  {
+    let mut cmd = std::process::Command::new("open");
+    if target.is_file() {
+      cmd.arg("-R").arg(target);
+    } else {
+      cmd.arg(target);
+    }
+    cmd.spawn().map_err(|e| format!("Failed to reveal path: {e}"))?;
+    return Ok(());
+  }
+
+  #[cfg(target_os = "windows")]
+  {
+    let mut cmd = std::process::Command::new("explorer");
+    if target.is_file() {
+      cmd.arg(format!("/select,{}", target.display()));
+    } else {
+      cmd.arg(target);
+    }
+    cmd.spawn().map_err(|e| format!("Failed to reveal path: {e}"))?;
+    return Ok(());
+  }
+
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  {
+    let dir = if target.is_file() {
+      target.parent().unwrap_or(target)
+    } else {
+      target
+    };
+    std::process::Command::new("xdg-open")
+      .arg(dir)
+      .spawn()
+      .map_err(|e| format!("Failed to reveal path: {e}"))?;
+    return Ok(());
+  }
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
   ALLOW_EXIT.store(true, Ordering::SeqCst);
   app.exit(0);
@@ -121,6 +167,7 @@ pub fn run() {
       read_pryma_file,
       read_clipboard_image,
       path_exists,
+      reveal_in_file_manager,
       quit_app
     ])
     .on_window_event(|window, event| {

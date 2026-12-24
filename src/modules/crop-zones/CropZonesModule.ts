@@ -52,6 +52,8 @@ export class CropZonesModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private panelEl!: HTMLElement;
+  private zonesWinEl!: HTMLElement;
+  private emptyHintEl!: HTMLElement;
   private addBtn!: HTMLButtonElement;
   private toggleAllBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
@@ -106,7 +108,9 @@ export class CropZonesModule implements PrymaModule {
     lastDy: number;
     lockedAxis: AxisLock;
   } | null = null;
+  private isPanelVisible = false;
   private isSyncingInputs = false;
+  private readonly onWindowResize = () => this.positionZonesWindow();
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -118,10 +122,12 @@ export class CropZonesModule implements PrymaModule {
 
   dispose(): void {
     this.stopEdit();
+    window.removeEventListener("resize", this.onWindowResize);
     for (const unsub of this.unsubscribers) {
       unsub();
     }
     this.unsubscribers.length = 0;
+    this.zonesWinEl.remove();
     this.panelEl.remove();
   }
 
@@ -133,6 +139,19 @@ export class CropZonesModule implements PrymaModule {
     header.className = "pryma-panel-header pryma-crop-zones-header";
     const title = document.createElement("span");
     title.textContent = "Crop Zones";
+    header.append(title);
+
+    // Separate floating mini-window for the crop zones list (matches Export & Shapes)
+    this.zonesWinEl = document.createElement("div");
+    this.zonesWinEl.className = "pryma-crop-zones-win";
+    this.zonesWinEl.hidden = true;
+    this.zonesWinEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.zonesWinEl.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    const winHeader = document.createElement("div");
+    winHeader.className = "pryma-panel-header pryma-crop-zones-header";
+    const winTitle = document.createElement("span");
+    winTitle.textContent = "Zones";
 
     const headerActions = document.createElement("div");
     headerActions.className = "pryma-panel-actions";
@@ -152,13 +171,20 @@ export class CropZonesModule implements PrymaModule {
     this.addBtn.addEventListener("click", () => this.addZoneForActiveNode());
 
     headerActions.append(this.toggleAllBtn, this.addBtn);
-    header.append(title, headerActions);
+    winHeader.append(winTitle, headerActions);
 
     this.listEl = document.createElement("div");
     this.listEl.className = "pryma-crop-zones-list";
+    this.zonesWinEl.append(winHeader, this.listEl);
+    document.body.appendChild(this.zonesWinEl);
+    window.addEventListener("resize", this.onWindowResize);
+
+    this.emptyHintEl = document.createElement("div");
+    this.emptyHintEl.className = "pryma-crop-zones-empty";
+    this.emptyHintEl.textContent = "Select a zone or click + in Zones.";
 
     this.inspectorEl = this.buildInspector();
-    this.panelEl.append(header, this.listEl, this.inspectorEl);
+    this.panelEl.append(header, this.emptyHintEl, this.inspectorEl);
 
     this.hub.ui.registerRightPanel({
       id: "crop-zones",
@@ -166,7 +192,14 @@ export class CropZonesModule implements PrymaModule {
       iconId: "crop",
       iconSvg: getIconSvg("crop"),
       element: this.panelEl,
-      onShow: () => this.render(),
+      onShow: () => {
+        this.isPanelVisible = true;
+        this.render();
+      },
+      onHide: () => {
+        this.isPanelVisible = false;
+        this.zonesWinEl.hidden = true;
+      },
     });
   }
 
@@ -1254,12 +1287,36 @@ export class CropZonesModule implements PrymaModule {
     );
   }
 
+  private positionZonesWindow(): void {
+    if (this.zonesWinEl.hidden) return;
+    const host =
+      this.panelEl.closest<HTMLElement>(".pryma-right-flyout") ?? this.panelEl;
+    const rect = host.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) {
+      this.zonesWinEl.hidden = true;
+      return;
+    }
+    const winW = this.zonesWinEl.offsetWidth || 224;
+    const gap = 8;
+    const left = Math.max(8, Math.round(rect.left - winW - gap));
+    const top = Math.max(8, Math.round(rect.top));
+    const maxH = Math.max(120, Math.round(window.innerHeight - top - 12));
+    this.zonesWinEl.style.left = `${left}px`;
+    this.zonesWinEl.style.top = `${top}px`;
+    this.zonesWinEl.style.maxHeight = `${maxH}px`;
+  }
+
   private render(): void {
-    if (!this.panelEl.isConnected) return;
+    if (!this.panelEl.isConnected) {
+      this.zonesWinEl.hidden = true;
+      return;
+    }
     if (!this.hub.doc.hasActiveDocument()) {
       this.addBtn.disabled = true;
       this.toggleAllBtn.disabled = true;
       this.listEl.innerHTML = "";
+      this.zonesWinEl.hidden = true;
+      this.emptyHintEl.style.display = "block";
       this.inspectorEl.style.display = "none";
       return;
     }
@@ -1296,9 +1353,16 @@ export class CropZonesModule implements PrymaModule {
     if (nodes.length === 0) {
       const empty = document.createElement("div");
       empty.className = "pryma-crop-zones-empty";
-      empty.textContent = "No crop zones yet. Select a layer or folder and click +.";
+      empty.append("No crop zones yet.", document.createElement("br"), "Select a layer or folder and click +.");
       this.listEl.appendChild(empty);
+      this.emptyHintEl.style.display = "block";
       this.inspectorEl.style.display = "none";
+      if (this.isPanelVisible) {
+        this.zonesWinEl.hidden = false;
+        this.positionZonesWindow();
+      } else {
+        this.zonesWinEl.hidden = true;
+      }
       return;
     }
 
@@ -1371,11 +1435,19 @@ export class CropZonesModule implements PrymaModule {
     }
 
     const selectedNode = nodes.find((n) => n.id === this.selectedNodeId);
+    if (this.isPanelVisible) {
+      this.zonesWinEl.hidden = false;
+      this.positionZonesWindow();
+    } else {
+      this.zonesWinEl.hidden = true;
+    }
     if (!selectedNode || !selectedNode.cropZone) {
+      this.emptyHintEl.style.display = "block";
       this.inspectorEl.style.display = "none";
       return;
     }
 
+    this.emptyHintEl.style.display = "none";
     this.inspectorEl.style.display = "flex";
     const zone = selectedNode.cropZone;
     const resolved = resolveExportCropZoneRect(state, selectedNode, zone);

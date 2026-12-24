@@ -107,6 +107,7 @@ export function createDefaultExportSettings(
     gifFps,
     gifLoop: "forever",
     gifTransparent: true,
+    gifBgColor: 0xff000000,
   };
 }
 
@@ -133,6 +134,9 @@ export function cloneExportZoneSettings(
       : {}),
     gifLoop: settings.gifLoop === "once" ? "once" : "forever",
     gifTransparent: settings.gifTransparent !== false,
+    ...(typeof settings.gifBgColor === "number" && Number.isFinite(settings.gifBgColor)
+      ? { gifBgColor: ((settings.gifBgColor & 0x00ffffff) | 0xff000000) >>> 0 }
+      : {}),
   };
 }
 
@@ -187,6 +191,9 @@ export function normalizeExportZoneSettings(
     ...(gifFps !== undefined ? { gifFps } : {}),
     gifLoop,
     gifTransparent: r.gifTransparent !== false,
+    ...(typeof r.gifBgColor === "number" && Number.isFinite(r.gifBgColor)
+      ? { gifBgColor: ((r.gifBgColor & 0x00ffffff) | 0xff000000) >>> 0 }
+      : {}),
   };
 }
 

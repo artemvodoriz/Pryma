@@ -117,6 +117,8 @@ export interface ExportZoneSettings {
   gifFps?: number;
   gifLoop: ExportGifLoopMode;
   gifTransparent: boolean;
+  /** Packed opaque ABGR background color used when `gifTransparent` is false. */
+  gifBgColor?: PackedColor;
 }
 
 export interface ExportCropZone {

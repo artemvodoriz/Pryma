@@ -4,6 +4,8 @@ export interface GifEncodeOptions {
   fps: number;
   loop: ExportGifLoopMode;
   transparent: boolean;
+  /** Packed ABGR background color composited under semi-transparent pixels when `transparent` is false. */
+  bgColor?: number;
 }
 
 class ByteWriter {
@@ -75,17 +77,25 @@ function mergeIdenticalFrames(
   });
 }
 
-function opaqueRgbKey(px: number, transparent: boolean): number | null {
+function opaqueRgbKey(
+  px: number,
+  transparent: boolean,
+  bgR: number,
+  bgG: number,
+  bgB: number
+): number | null {
   const a = (px >>> 24) & 0xff;
   if (transparent) {
     if (a < 128) return null;
     return px & 0x00ffffff;
   }
-  if (a === 0) return 0x000000;
+  if (a === 0) return ((bgB << 16) | (bgG << 8) | bgR) >>> 0;
   if (a === 255) return px & 0x00ffffff;
-  const r = Math.round(((px & 0xff) * a) / 255);
-  const g = Math.round((((px >>> 8) & 0xff) * a) / 255);
-  const b = Math.round((((px >>> 16) & 0xff) * a) / 255);
+  const inv = 1 - a / 255;
+  const fa = a / 255;
+  const r = Math.round((px & 0xff) * fa + bgR * inv);
+  const g = Math.round(((px >>> 8) & 0xff) * fa + bgG * inv);
+  const b = Math.round(((px >>> 16) & 0xff) * fa + bgB * inv);
   return ((b << 16) | (g << 8) | r) >>> 0;
 }
 
@@ -165,7 +175,10 @@ function medianCut(colors: ColorEntry[], maxColors: number): Array<[number, numb
 
 function buildPalette(
   frames: MergedFrame[],
-  transparent: boolean
+  transparent: boolean,
+  bgR: number,
+  bgG: number,
+  bgB: number
 ): {
   palette: Array<[number, number, number]>;
   tableSizeBits: number;
@@ -176,7 +189,7 @@ function buildPalette(
   for (const frame of frames) {
     const px = frame.pixels;
     for (let i = 0; i < px.length; i++) {
-      const key = opaqueRgbKey(px[i], transparent);
+      const key = opaqueRgbKey(px[i], transparent, bgR, bgG, bgB);
       if (key === null) continue;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -195,7 +208,7 @@ function buildPalette(
 
   const opaquePalette =
     entries.length === 0
-      ? ([[0, 0, 0]] as Array<[number, number, number]>)
+      ? ([[bgR, bgG, bgB]] as Array<[number, number, number]>)
       : medianCut(entries, maxOpaque);
 
   const palette: Array<[number, number, number]> = transparent
@@ -339,9 +352,17 @@ export function encodeGif(
   const width = frames[0].width;
   const height = frames[0].height;
   const merged = mergeIdenticalFrames(frames, options.fps);
+  const bg = options.bgColor ?? 0xff000000;
+  const bgR = bg & 0xff;
+  const bgG = (bg >>> 8) & 0xff;
+  const bgB = (bg >>> 16) & 0xff;
+
   const { palette, tableSizeBits, lut, transparentIndex } = buildPalette(
     merged,
-    options.transparent
+    options.transparent,
+    bgR,
+    bgG,
+    bgB
   );
 
   const w = new ByteWriter();
@@ -401,7 +422,7 @@ export function encodeGif(
     const px = frame.pixels;
     const fallbackIdx = transparentIndex >= 0 ? 1 : 0;
     for (let i = 0; i < px.length; i++) {
-      const key = opaqueRgbKey(px[i], options.transparent);
+      const key = opaqueRgbKey(px[i], options.transparent, bgR, bgG, bgB);
       if (key === null) {
         pixelIndices[i] = transparentIndex;
       } else {

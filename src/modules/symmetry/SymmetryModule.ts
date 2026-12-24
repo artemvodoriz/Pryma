@@ -746,7 +746,7 @@ export class SymmetryModule implements PrymaModule {
     if (sym.sources.length === 0) {
       const empty = document.createElement("div");
       empty.className = "pryma-symmetry-empty";
-      empty.textContent = "No symmetry axes yet. Click + or press S.";
+      empty.append("No symmetry axes yet.", document.createElement("br"), "Click + or press S.");
       this.listEl.appendChild(empty);
     } else {
       for (const s of sym.sources) {
