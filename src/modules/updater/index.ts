@@ -1,0 +1,1 @@
+export { UpdaterModule } from "./UpdaterModule";

@@ -71,6 +71,8 @@ Inside `init(hub)`, you receive access to every core subsystem:
 | `hub.registry` | `ModuleRegistry` | Inspect active/installed modules and module toggles. |
 | `hub.registerLayerBadgeContributor(fn)` | `() => void` | Append custom status badges to rows in the `Layers` panel. |
 | `hub.registerLayerContextMenuContributor(fn)` | `() => void` | Add custom submenu actions to the `Layers` context menu. |
+| `hub.registerUpdateProvider(provider)` | `() => void` | Register an update check/install source for your module with `mod-updater`. |
+| `hub.openExternalUrl(url)` | `void` | Open an `http://` or `https://` link in the OS default browser. |
 
 ### UI Mounting Slots (`LayoutSlots`)
 

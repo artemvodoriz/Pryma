@@ -15,6 +15,8 @@ export interface ModuleMeta {
   description: string;
   builtin: boolean;
   locked: boolean;
+  /** When false, the module stays disabled until the user explicitly enables it. */
+  defaultEnabled?: boolean;
 }
 
 export interface ModuleInfo extends ModuleMeta {
@@ -23,6 +25,7 @@ export interface ModuleInfo extends ModuleMeta {
 }
 
 export const STORAGE_DISABLED_MODULES_KEY = "pryma:disabled-modules";
+export const STORAGE_ENABLED_MODULES_KEY = "pryma:enabled-modules";
 export const STORAGE_DELETED_MODULES_KEY = "pryma:deleted-modules";
 
 const BUILTIN_META: Record<string, ModuleMeta> = {
@@ -52,7 +55,7 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
   },
   "mod-tools": {
     name: "Tools",
-    description: "Drawing, erasing, airbrush, fill, move, and selection tools.",
+    description: "Drawing, erasing, airbrush, fill, move, shapes, and selection tools.",
     builtin: true,
     locked: true,
   },
@@ -70,13 +73,13 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
   },
   "mod-color": {
     name: "Color",
-    description: "Color wheel, sliders, and palette swatches.",
+    description: "Floating color HUD, adaptive picker, and MRU swatches.",
     builtin: true,
     locked: true,
   },
   "mod-layers": {
     name: "Layers",
-    description: "Layer stack, folders, clipping, and blend modes.",
+    description: "Layer stack, folders, clipping, effects, and blend modes.",
     builtin: true,
     locked: true,
   },
@@ -86,9 +89,15 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     builtin: true,
     locked: true,
   },
+  "mod-updater": {
+    name: "Updater",
+    description: "Checks GitHub Releases and registered module update sources.",
+    builtin: true,
+    locked: true,
+  },
   "mod-timeline": {
     name: "Timeline",
-    description: "Frame-by-frame animation timeline, cels, clones, and easing.",
+    description: "Frame-by-frame animation timeline, cels, clones, onion skin, and easing.",
     builtin: true,
     locked: false,
   },
@@ -97,6 +106,31 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     description: "Floating reference images above canvas and pasteboard.",
     builtin: true,
     locked: false,
+  },
+  "mod-symmetry": {
+    name: "Symmetry",
+    description: "Mirror and rotational symmetry sources for drawing and transforms.",
+    builtin: true,
+    locked: false,
+  },
+  "mod-crop-zones": {
+    name: "Crop Zones",
+    description: "Named export crop regions tied to layers and folders.",
+    builtin: true,
+    locked: false,
+  },
+  "mod-export": {
+    name: "Export",
+    description: "Export animated GIF, PNG sprite sheets, and frame sequences.",
+    builtin: true,
+    locked: false,
+  },
+  "mod-debug": {
+    name: "Debug Log",
+    description: "EventBus and input diagnostic panel for troubleshooting.",
+    builtin: true,
+    locked: false,
+    defaultEnabled: false,
   },
 };
 
@@ -109,6 +143,7 @@ export class ModuleRegistry {
   private readonly metaMap = new Map<string, ModuleMeta>();
   private readonly activeOrder: string[] = [];
   private readonly disabledIds = new Set<string>();
+  private readonly enabledIds = new Set<string>();
   private readonly deletedIds = new Set<string>();
 
   constructor() {
@@ -125,6 +160,7 @@ export class ModuleRegistry {
       description: meta?.description ?? base?.description ?? "External module.",
       builtin: meta?.builtin ?? base?.builtin ?? false,
       locked: meta?.locked ?? base?.locked ?? false,
+      defaultEnabled: meta?.defaultEnabled ?? base?.defaultEnabled ?? true,
     };
     // Skip previously deleted external modules
     if (!resolved.builtin && this.deletedIds.has(module.id)) {
@@ -138,7 +174,14 @@ export class ModuleRegistry {
     for (const [id, module] of this.registered) {
       const meta = this.metaMap.get(id);
       if (config.modules[id] !== true && meta?.builtin !== false) continue;
-      if (!meta?.locked && this.disabledIds.has(id)) continue;
+      if (!meta?.locked) {
+        const isDisabledByUser = this.disabledIds.has(id);
+        const isEnabledByUser = this.enabledIds.has(id);
+        const shouldEnable =
+          isEnabledByUser ||
+          (!isDisabledByUser && meta?.defaultEnabled !== false);
+        if (!shouldEnable) continue;
+      }
       if (this.activeOrder.includes(id)) continue;
 
       await module.init(hub);
@@ -188,12 +231,18 @@ export class ModuleRegistry {
 
     if (enabled) {
       this.disabledIds.delete(moduleId);
+      if (meta.defaultEnabled === false) {
+        this.enabledIds.add(moduleId);
+      }
       if (!this.activeOrder.includes(moduleId)) {
         await mod.init(hub);
         this.activeOrder.push(moduleId);
       }
     } else {
-      this.disabledIds.add(moduleId);
+      this.enabledIds.delete(moduleId);
+      if (meta.defaultEnabled !== false) {
+        this.disabledIds.add(moduleId);
+      }
       const idx = this.activeOrder.indexOf(moduleId);
       if (idx !== -1) {
         mod.dispose();
@@ -218,6 +267,7 @@ export class ModuleRegistry {
     this.registered.delete(moduleId);
     this.metaMap.delete(moduleId);
     this.disabledIds.delete(moduleId);
+    this.enabledIds.delete(moduleId);
     this.deletedIds.add(moduleId);
     this.savePrefs();
     hub.events.emit("modules:changed", {});
@@ -233,6 +283,15 @@ export class ModuleRegistry {
         if (Array.isArray(arr)) {
           for (const id of arr) {
             if (typeof id === "string") this.disabledIds.add(id);
+          }
+        }
+      }
+      const rawEnabled = localStorage.getItem(STORAGE_ENABLED_MODULES_KEY);
+      if (rawEnabled) {
+        const arr = JSON.parse(rawEnabled) as unknown;
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            if (typeof id === "string") this.enabledIds.add(id);
           }
         }
       }
@@ -255,6 +314,10 @@ export class ModuleRegistry {
       localStorage.setItem(
         STORAGE_DISABLED_MODULES_KEY,
         JSON.stringify(Array.from(this.disabledIds))
+      );
+      localStorage.setItem(
+        STORAGE_ENABLED_MODULES_KEY,
+        JSON.stringify(Array.from(this.enabledIds))
       );
       localStorage.setItem(
         STORAGE_DELETED_MODULES_KEY,

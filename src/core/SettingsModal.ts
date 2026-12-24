@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import pkg from "../../package.json";
 import {
   formatHotkeyCombo,
   keyboardEventToCombo,
@@ -11,6 +12,7 @@ import type { PrymaHub } from "./Hub";
 import {
   STORAGE_DELETED_MODULES_KEY,
   STORAGE_DISABLED_MODULES_KEY,
+  STORAGE_ENABLED_MODULES_KEY,
 } from "./ModuleRegistry";
 import { STORAGE_RIGHT_DOCK_KEY } from "./RightDockManager";
 import {
@@ -33,7 +35,7 @@ import {
   hasBlockingModalOpen,
 } from "./uiWidgets";
 
-export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules";
+export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules" | "about";
 
 const STORAGE_LANG_KEY = "pryma:language";
 
@@ -45,8 +47,10 @@ const EXPORTABLE_SETTINGS_KEYS = [
   STORAGE_HOTKEYS_KEY,
   STORAGE_RIGHT_DOCK_KEY,
   STORAGE_DISABLED_MODULES_KEY,
+  STORAGE_ENABLED_MODULES_KEY,
   STORAGE_DELETED_MODULES_KEY,
   "pryma:pasteboard-prefs",
+  "pryma:updater-prefs",
   STORAGE_TIMELINE_HEIGHT_KEY,
   STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   STORAGE_ONION_SKIN_KEY,
@@ -109,6 +113,7 @@ export class SettingsModal {
       { id: "animation", label: "Animation" },
       { id: "hotkeys", label: "Hotkeys" },
       { id: "modules", label: "Modules" },
+      { id: "about", label: "About" },
     ];
     this.tabBtns.clear();
     for (const t of tabs) {
@@ -197,8 +202,10 @@ export class SettingsModal {
       this.renderAnimationTab();
     } else if (this.activeTab === "hotkeys") {
       this.renderHotkeysTab();
-    } else {
+    } else if (this.activeTab === "modules") {
       this.renderModulesTab();
+    } else {
+      this.renderAboutTab();
     }
   }
 
@@ -947,5 +954,163 @@ export class SettingsModal {
     renderGroup("External Modules", externalMods);
 
     this.contentEl.appendChild(listWrap);
+  }
+
+  private renderAboutTab(): void {
+    const wrap = document.createElement("div");
+    wrap.className = "pryma-settings-scroll pryma-about-wrap";
+
+    const hero = document.createElement("div");
+    hero.className = "pryma-modal-field is-stacked";
+
+    const heroTitle = document.createElement("span");
+    heroTitle.textContent = "Pryma";
+
+    const versionLine = document.createElement("div");
+    versionLine.className = "pryma-about-version";
+    versionLine.textContent = `Version ${pkg.version}  •  GPL-3.0-only`;
+
+    const descLine = document.createElement("div");
+    descLine.className = "pryma-settings-desc";
+    descLine.textContent =
+      "Lightweight, modular pixel-art and frame-by-frame animation editor built with TypeScript and Tauri.";
+
+    const copyLine = document.createElement("div");
+    copyLine.className = "pryma-settings-desc";
+    copyLine.textContent = "Copyright © 2026 Artem Vodoriz";
+
+    const linksRow = document.createElement("div");
+    linksRow.className = "pryma-about-actions";
+
+    const repoBtn = document.createElement("button");
+    repoBtn.type = "button";
+    repoBtn.className = "pryma-btn-compact";
+    repoBtn.textContent = "GitHub Repository";
+    repoBtn.addEventListener("click", () => {
+      this.hub.openExternalUrl("https://github.com/artemvodoriz/Pryma");
+    });
+
+    const licenseBtn = document.createElement("button");
+    licenseBtn.type = "button";
+    licenseBtn.className = "pryma-btn-compact";
+    licenseBtn.textContent = "GPL-3.0 License";
+    licenseBtn.addEventListener("click", () => {
+      this.hub.openExternalUrl(
+        "https://github.com/artemvodoriz/Pryma/blob/main/LICENSE"
+      );
+    });
+
+    const checkBtn = document.createElement("button");
+    checkBtn.type = "button";
+    checkBtn.className = "pryma-btn-compact is-active";
+    checkBtn.textContent = "Check for Updates";
+    checkBtn.addEventListener("click", () => {
+      this.hub.events.emit("updates:check-request", {
+        silent: false,
+        openModalIfFound: true,
+      });
+    });
+
+    linksRow.append(checkBtn, repoBtn, licenseBtn);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "pryma-settings-desc";
+    statusLine.textContent = "Checks GitHub Releases and registered module sources.";
+
+    const unsubUpdates = this.hub.events.on("updates:changed", (state) => {
+      if (!wrap.isConnected) return;
+      checkBtn.disabled = state.checking;
+      if (state.checking) {
+        statusLine.textContent = "Checking for updates...";
+      } else if (state.lastError) {
+        statusLine.textContent = `Update check error: ${state.lastError}`;
+      } else if (state.available.length > 0) {
+        const names = state.available
+          .map((u) => `${u.provider.name} v${u.info.version}`)
+          .join(", ");
+        statusLine.textContent = `Update available: ${names}`;
+      } else if (state.lastCheckedAt !== null) {
+        statusLine.textContent = "You are up to date.";
+      }
+    });
+    this.unsubscribers.push(unsubUpdates);
+
+    hero.append(heroTitle, versionLine, descLine, copyLine, linksRow, statusLine);
+
+    const noticesBlock = document.createElement("div");
+    noticesBlock.className = "pryma-modal-field is-stacked";
+    const noticesTitle = document.createElement("span");
+    noticesTitle.textContent = "Open Source & Third-Party Notices";
+
+    const noticesIntro = document.createElement("div");
+    noticesIntro.className = "pryma-settings-desc";
+    noticesIntro.textContent =
+      "Artwork you create with Pryma belongs entirely to you. Modifications and distributed modules must remain open source under GPL-3.0-only.";
+
+    const items: Array<{ name: string; license: string; url: string }> = [
+      {
+        name: "Tabler Icons (Paweł Kuna)",
+        license: "MIT",
+        url: "https://github.com/tabler/tabler-icons",
+      },
+      {
+        name: "Tauri v2 & Plugins",
+        license: "Apache-2.0 OR MIT",
+        url: "https://github.com/tauri-apps/tauri",
+      },
+      {
+        name: "TypeScript",
+        license: "Apache-2.0",
+        url: "https://github.com/microsoft/TypeScript",
+      },
+      {
+        name: "Vite",
+        license: "MIT",
+        url: "https://github.com/vitejs/vite",
+      },
+      {
+        name: "Rust Crates (serde, log, etc.)",
+        license: "GPL-3.0-compatible",
+        url: "https://github.com/artemvodoriz/Pryma/blob/main/THIRD_PARTY_NOTICES.md",
+      },
+    ];
+
+    const list = document.createElement("div");
+    list.className = "pryma-about-licenses";
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "pryma-about-license-row";
+
+      const nameBtn = document.createElement("button");
+      nameBtn.type = "button";
+      nameBtn.className = "pryma-about-link";
+      nameBtn.textContent = item.name;
+      nameBtn.addEventListener("click", () => {
+        this.hub.openExternalUrl(item.url);
+      });
+
+      const badge = document.createElement("span");
+      badge.className = "pryma-module-lock";
+      badge.textContent = item.license;
+
+      row.append(nameBtn, badge);
+      list.appendChild(row);
+    }
+
+    const fullNoticesBtn = document.createElement("button");
+    fullNoticesBtn.type = "button";
+    fullNoticesBtn.className = "pryma-btn-compact";
+    fullNoticesBtn.style.alignSelf = "flex-start";
+    fullNoticesBtn.textContent = "View Full THIRD_PARTY_NOTICES.md";
+    fullNoticesBtn.addEventListener("click", () => {
+      this.hub.openExternalUrl(
+        "https://github.com/artemvodoriz/Pryma/blob/main/THIRD_PARTY_NOTICES.md"
+      );
+    });
+
+    noticesBlock.append(noticesTitle, noticesIntro, list, fullNoticesBtn);
+
+    wrap.append(hero, noticesBlock);
+    this.contentEl.appendChild(wrap);
   }
 }

@@ -229,6 +229,7 @@ export {
 export { PrymaHub } from "./Hub";
 export {
   ModuleRegistry,
+  STORAGE_ENABLED_MODULES_KEY,
   type ModuleConfig,
   type ModuleInfo,
   type ModuleMeta,
@@ -373,6 +374,11 @@ export {
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,
+  type UpdateCandidate,
+  type UpdateInfo,
+  type UpdateKind,
+  type UpdateProgress,
+  type UpdateProvider,
   type ViewportCamera,
   type ViewportPointerPayload,
   type ViewportTransform,

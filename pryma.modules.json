@@ -15,6 +15,7 @@
     "mod-color": true,
     "mod-history": true,
     "mod-file": true,
+    "mod-updater": true,
     "mod-debug": true
   }
 }

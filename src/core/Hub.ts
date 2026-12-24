@@ -20,6 +20,7 @@ import {
   type LayerContextSubmenu,
   type LayoutSlots,
   type UiColorScheme,
+  type UpdateProvider,
 } from "./types";
 
 /**
@@ -70,6 +71,7 @@ export class PrymaHub {
 
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();
+  private readonly updateProviders = new Map<string, UpdateProvider>();
   private isClosingApp = false;
   private isConfirmingTabClose = false;
   private unlistenAppClose: (() => void) | null = null;
@@ -159,7 +161,35 @@ export class PrymaHub {
       this.quitApp();
     });
 
-    dropdown.append(settingsBtn, sep, quitBtn);
+    const aboutBtn = document.createElement("button");
+    aboutBtn.type = "button";
+    aboutBtn.className = "pryma-menubar-option";
+    const aboutLbl = document.createElement("span");
+    aboutLbl.textContent = "About Pryma...";
+    aboutBtn.append(aboutLbl);
+    aboutBtn.addEventListener("click", () => {
+      menuCtrl.setOpen(false);
+      this.settings.open("about");
+    });
+
+    const checkUpdatesBtn = document.createElement("button");
+    checkUpdatesBtn.type = "button";
+    checkUpdatesBtn.className = "pryma-menubar-option";
+    const checkUpdatesLbl = document.createElement("span");
+    checkUpdatesLbl.textContent = "Check for Updates...";
+    checkUpdatesBtn.append(checkUpdatesLbl);
+    checkUpdatesBtn.addEventListener("click", () => {
+      menuCtrl.setOpen(false);
+      this.events.emit("updates:check-request", {
+        silent: false,
+        openModalIfFound: true,
+      });
+    });
+
+    const topSep = document.createElement("div");
+    topSep.className = "pryma-menubar-sep";
+
+    dropdown.append(aboutBtn, checkUpdatesBtn, topSep, settingsBtn, sep, quitBtn);
 
     window.addEventListener("keydown", (e) => {
       const target = e.target;
@@ -252,6 +282,44 @@ export class PrymaHub {
   }
 
   /**
+   * Prompts the user to save or discard every dirty tab.
+   * Returns true if it is safe to exit or restart the app, false if cancelled.
+   */
+  async confirmSaveDirtyTabs(): Promise<boolean> {
+    if (this.isConfirmingTabClose || hasBlockingModalOpen()) return false;
+    const dirtyTabs = this.doc.getTabs().filter((t) => t.dirty);
+    for (const tab of dirtyTabs) {
+      this.doc.switchTab(tab.id);
+      const choice = await showConfirmDialog({
+        title: "Unsaved Changes",
+        message: `Do you want to save changes to "${tab.name}" before closing?`,
+        buttons: [
+          { id: "discard", label: "Don't Save", variant: "danger" },
+          { id: "cancel", label: "Cancel" },
+          { id: "save", label: "Save", variant: "primary" },
+        ],
+        cancelId: "cancel",
+        focusId: "save",
+      });
+      if (choice === "cancel") {
+        return false;
+      }
+      if (choice === "discard") {
+        if (tab.filePath) {
+          await deleteRecovery(tab.filePath);
+          this.events.emit("recovery:changed", {});
+        }
+        continue;
+      }
+      const saved = await this.requestSaveTab(tab.id);
+      if (!saved) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Prompts for every dirty tab before exiting the application.
    */
   async requestCloseApp(): Promise<void> {
@@ -259,35 +327,8 @@ export class PrymaHub {
       return;
     this.isClosingApp = true;
     try {
-      const dirtyTabs = this.doc.getTabs().filter((t) => t.dirty);
-      for (const tab of dirtyTabs) {
-        this.doc.switchTab(tab.id);
-        const choice = await showConfirmDialog({
-          title: "Unsaved Changes",
-          message: `Do you want to save changes to "${tab.name}" before quitting?`,
-          buttons: [
-            { id: "discard", label: "Don't Save", variant: "danger" },
-            { id: "cancel", label: "Cancel" },
-            { id: "save", label: "Save", variant: "primary" },
-          ],
-          cancelId: "cancel",
-          focusId: "save",
-        });
-        if (choice === "cancel") {
-          return;
-        }
-        if (choice === "discard") {
-          if (tab.filePath) {
-            await deleteRecovery(tab.filePath);
-            this.events.emit("recovery:changed", {});
-          }
-          continue;
-        }
-        const saved = await this.requestSaveTab(tab.id);
-        if (!saved) {
-          return;
-        }
-      }
+      const canClose = await this.confirmSaveDirtyTabs();
+      if (!canClose) return;
 
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         void invoke("quit_app");
@@ -413,6 +454,37 @@ export class PrymaHub {
       if (sub && sub.items.length > 0) out.push(sub);
     }
     return out;
+  }
+
+  /**
+   * Registers an update provider for the app core or an external module.
+   * Returns an unsubscribe function to unregister the provider on dispose().
+   */
+  registerUpdateProvider(provider: UpdateProvider): () => void {
+    this.updateProviders.set(provider.id, provider);
+    return () => {
+      if (this.updateProviders.get(provider.id) === provider) {
+        this.updateProviders.delete(provider.id);
+      }
+    };
+  }
+
+  getUpdateProviders(): UpdateProvider[] {
+    return Array.from(this.updateProviders.values());
+  }
+
+  /**
+   * Opens an http(s) URL in the user's default system browser.
+   */
+  openExternalUrl(url: string): void {
+    if (!(url.startsWith("https://") || url.startsWith("http://"))) return;
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void invoke("open_external_url", { url }).catch(() => {
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 
   async start(config: ModuleConfig): Promise<void> {

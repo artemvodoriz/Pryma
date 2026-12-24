@@ -1,0 +1,156 @@
+name: Release (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to (e.g. v0.1.0)"
+        required: true
+        type: string
+
+jobs:
+  verify-version:
+    name: Verify Release Version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches package.json, tauri.conf.json, and Cargo.toml
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG_VER="${INPUT_TAG#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          echo "Tag: $TAG_VER | package.json: $PKG_VER | tauri.conf.json: $TAURI_VER | Cargo.toml: $CARGO_VER"
+          if [[ "$TAG_VER" != "$PKG_VER" || "$TAG_VER" != "$TAURI_VER" || "$TAG_VER" != "$CARGO_VER" ]]; then
+            echo "::error::Version mismatch between tag and manifests."
+            exit 1
+          fi
+
+  build-and-upload:
+    name: Build (${{ matrix.label }})
+    needs: verify-version
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon
+            platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - label: macOS Intel
+            platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+          - label: Windows x64
+            platform: windows-latest
+            target: ""
+            args: ""
+          - label: Linux x64
+            platform: ubuntu-22.04
+            target: ""
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VER="${INPUT_TAG#v}"
+          NOTES="$(node - "$VER" <<'EOF'
+            const fs = require("fs");
+            const ver = process.argv[2];
+            const md = fs.existsSync("CHANGELOG.md")
+              ? fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n")
+              : "";
+            const header = "## [" + ver + "]";
+            const start = md.indexOf("\n" + header);
+            const idx = md.startsWith(header) ? 0 : start === -1 ? -1 : start + 1;
+            let body = "See the repository commit history and CHANGELOG.md for details.";
+            if (idx !== -1) {
+              const bodyStart = md.indexOf("\n", idx);
+              if (bodyStart !== -1) {
+                const rest = md.slice(bodyStart + 1);
+                const nextIdx = rest.search(/^## \[/m);
+                const section = (nextIdx === -1 ? rest : rest.slice(0, nextIdx)).trim();
+                if (section) body = section;
+              }
+            }
+            const footer = [
+              "",
+              "---",
+              "**First launch note (unsigned builds):**",
+              "- **macOS:** If Gatekeeper blocks the first launch, open *System Settings -> Privacy & Security -> Open Anyway* (or run `xattr -cr /Applications/Pryma.app`).",
+              "- **Windows:** If SmartScreen warns, click *More info -> Run anyway*."
+            ].join("\n");
+            process.stdout.write(body + "\n" + footer);
+          EOF
+          )"
+          {
+            echo "body<<PRYMA_RELEASE_EOF"
+            echo "$NOTES"
+            echo "PRYMA_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and upload Tauri release artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ inputs.tag }}
+          releaseName: "Pryma v__VERSION__"
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+  publish-release:
+    name: Publish Draft Release
+    needs: build-and-upload
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark release as published and latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          gh release edit "$INPUT_TAG" --draft=false --latest --repo "${{ github.repository }}"

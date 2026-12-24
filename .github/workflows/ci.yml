@@ -36,3 +36,28 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Verify Rust dependency licenses
+        run: |
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          allowed = {
+            "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC",
+            "Zlib", "MPL-2.0", "Unicode-3.0", "Unicode-DFS-2016",
+            "Unlicense", "CC0-1.0", "0BSD", "MIT-0", "GPL-3.0-only",
+            "GPL-3.0-or-later", "LGPL-2.1-or-later", "LGPL-3.0-only",
+            "LGPL-3.0-or-later", "BSL-1.0", "CDLA-Permissive-2.0"
+          }
+          flagged = []
+          for pkg in data["packages"]:
+            lic = pkg.get("license")
+            if not lic:
+              continue
+            tokens = [t.strip("() ") for t in lic.replace("/", " OR ").split() if t not in ("OR", "AND")]
+            if not any(t in allowed for t in tokens):
+              flagged.append((pkg["name"], pkg["version"], lic))
+          if flagged:
+            for name, ver, lic in flagged:
+              print("::warning::Review license for " + name + "@" + ver + ": " + lic)
+          print("Checked", len(data["packages"]), "crates (" + str(len(flagged)) + " flagged).")
+          '

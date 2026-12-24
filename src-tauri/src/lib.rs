@@ -157,10 +157,52 @@ fn quit_app(app: tauri::AppHandle) {
   app.exit(0);
 }
 
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+  ALLOW_EXIT.store(true, Ordering::SeqCst);
+  app.restart();
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+  if !(url.starts_with("https://") || url.starts_with("http://")) {
+    return Err("Only http:// and https:// URLs are allowed".to_string());
+  }
+
+  #[cfg(target_os = "macos")]
+  {
+    std::process::Command::new("open")
+      .arg(&url)
+      .spawn()
+      .map_err(|e| format!("Failed to open URL: {e}"))?;
+    return Ok(());
+  }
+
+  #[cfg(target_os = "windows")]
+  {
+    std::process::Command::new("rundll32")
+      .arg("url.dll,FileProtocolHandler")
+      .arg(&url)
+      .spawn()
+      .map_err(|e| format!("Failed to open URL: {e}"))?;
+    return Ok(());
+  }
+
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  {
+    std::process::Command::new("xdg-open")
+      .arg(&url)
+      .spawn()
+      .map_err(|e| format!("Failed to open URL: {e}"))?;
+    return Ok(());
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
     .invoke_handler(tauri::generate_handler![
       write_pryma_file,
       write_binary_file,
@@ -168,7 +210,9 @@ pub fn run() {
       read_clipboard_image,
       path_exists,
       reveal_in_file_manager,
-      quit_app
+      quit_app,
+      restart_app,
+      open_external_url
     ])
     .on_window_event(|window, event| {
       if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -181,15 +225,29 @@ pub fn run() {
     .setup(|app| {
       #[cfg(target_os = "macos")]
       {
-        use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+        use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu};
 
         let handle = app.handle();
+        let about_meta = AboutMetadata {
+          name: Some("Pryma".to_string()),
+          version: Some(env!("CARGO_PKG_VERSION").to_string()),
+          authors: Some(vec!["Artem Vodoriz".to_string()]),
+          copyright: Some("Copyright © 2026 Artem Vodoriz".to_string()),
+          license: Some("GPL-3.0-only".to_string()),
+          website: Some("https://github.com/artemvodoriz/Pryma".to_string()),
+          website_label: Some("GitHub Repository".to_string()),
+          comments: Some(
+            "Lightweight, modular pixel-art and frame-by-frame animation editor."
+              .to_string(),
+          ),
+          ..Default::default()
+        };
         let app_menu = Submenu::with_items(
           handle,
           "Pryma",
           true,
           &[
-            &PredefinedMenuItem::about(handle, None, None)?,
+            &PredefinedMenuItem::about(handle, None, Some(about_meta))?,
             &PredefinedMenuItem::separator(handle)?,
             &PredefinedMenuItem::hide_others(handle, None)?,
             &PredefinedMenuItem::show_all(handle, None)?,

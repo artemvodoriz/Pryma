@@ -10,6 +10,6 @@ If you discover a security issue—such as unsafe file parsing in `.pryma` loadi
 
 Instead, report it privately via:
 - **GitHub Security Advisories** ("Report a vulnerability" in the repository's **Security** tab), or
-- Email to **artemvodorez@gmail.com** with reproduction steps and impact notes.
+- Email to **artemvodoriz@gmail.com** with reproduction steps and impact notes.
 
 We will acknowledge your report as soon as possible and coordinate a fix before public disclosure.

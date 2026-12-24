@@ -951,6 +951,42 @@ export type LayerBadgeContributor = (
   node: DocumentNode
 ) => HTMLElement | null;
 
+export type UpdateKind = "app" | "module";
+
+export interface UpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  phase: "downloading" | "installing" | "done";
+}
+
+export interface UpdateInfo {
+  version: string;
+  changelog: string;
+  date?: string;
+  sizeBytes?: number;
+  /** Optional provider-specific handle passed back into install(). */
+  payload?: unknown;
+}
+
+export interface UpdateProvider {
+  readonly id: string;
+  readonly kind: UpdateKind;
+  readonly name: string;
+  readonly currentVersion: string;
+  /** When true, Pryma will prompt to save unsaved tabs and restart after install. */
+  readonly requiresRestart?: boolean;
+  check(): Promise<UpdateInfo | null>;
+  install(
+    info: UpdateInfo,
+    onProgress: (progress: UpdateProgress) => void
+  ): Promise<void>;
+}
+
+export interface UpdateCandidate {
+  provider: UpdateProvider;
+  info: UpdateInfo;
+}
+
 export interface Command {
   id: string;
   label: string;
@@ -1116,7 +1152,15 @@ export interface CoreEventMap {
   "tool:move-overlay": MoveOverlayState | null;
   "hotkeys:changed": Record<string, never>;
   "modules:changed": Record<string, never>;
-  "settings:open": { tab?: "general" | "hotkeys" | "modules" };
+  "settings:open": { tab?: "general" | "animation" | "hotkeys" | "modules" | "about" };
+  "updates:check-request": { silent?: boolean; openModalIfFound?: boolean };
+  "updates:open-modal": { providerId?: string };
+  "updates:changed": {
+    checking: boolean;
+    available: UpdateCandidate[];
+    lastCheckedAt: number | null;
+    lastError: string | null;
+  };
   "refboard:changed": Record<string, never>;
   "refboard:transform-state": {
     active: boolean;

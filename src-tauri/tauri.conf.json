@@ -28,6 +28,13 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
+    "category": "GraphicsAndDesign",
+    "copyright": "Copyright © 2026 Artem Vodoriz",
+    "license": "GPL-3.0-only",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "Lightweight, modular pixel-art and animation editor",
+    "longDescription": "Pryma is a free, open-source (GPL-3.0-only) modular pixel-art and frame-by-frame animation editor built with TypeScript, Vite, and Tauri.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,6 +44,14 @@
     ],
     "android": {
       "debugApplicationIdSuffix": ".debug"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGNTNGRTFERjE3OTJFRkUKUldUK0xubnhIZjVUenkwWVZST3QwaUlBZHVVRitCS0RTNDZ6UTVMNlQ3Smhhc3RzeTBGdHRacXgK",
+      "endpoints": [
+        "https://github.com/artemvodoriz/Pryma/releases/latest/download/latest.json"
+      ]
     }
   }
 }

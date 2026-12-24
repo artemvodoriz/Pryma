@@ -19,4 +19,4 @@ We are committed to keeping the **Pryma** community welcoming, respectful, and f
 
 ## Reporting Issues
 
-If you experience or witness unacceptable behavior, please contact the maintainer via GitHub Issues (for public moderation matters) or email at `artemvodorez@gmail.com`. Reports will be reviewed promptly and fairly.
+If you experience or witness unacceptable behavior, please contact the maintainer via GitHub Issues (for public moderation matters) or email at `artemvodoriz@gmail.com`. Reports will be reviewed promptly and fairly.
