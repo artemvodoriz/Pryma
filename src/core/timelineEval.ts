@@ -35,9 +35,10 @@ export function createDefaultEaseSide(
 
 /**
  * Evaluates a cubic Bezier easing curve at normalized time `t` in [0, 1].
- * `outEase` defines P1 = (outEase.x, outEase.y).
- * `inEase` defines P2 = (1 - inEase.x, 1 - inEase.y) so symmetric ease-in/out
- * uses identical handle coordinates on both sides.
+ * `outEase` defines P1 = (outEase.x, outEase.y) leaving the left keyframe.
+ * `inEase` defines P2 = (1 - inEase.x, 1 - inEase.y) arriving at the right keyframe,
+ * so symmetric ease-in/out uses identical handle coordinates on both sides.
+ * Note: `hold` is outgoing-only; a legacy `inEase.type === "hold"` falls back to linear.
  */
 export function sampleCubicBezierEase(
   t: number,
@@ -47,24 +48,19 @@ export function sampleCubicBezierEase(
   if (t <= 0) return 0;
   if (t >= 1) return 1;
   if (outEase.type === "hold") return 0;
-  if (outEase.type === "linear" && inEase.type === "linear") return t;
+
+  const effectiveInType = inEase.type === "hold" ? "linear" : inEase.type;
+  if (outEase.type === "linear" && effectiveInType === "linear") return t;
 
   const p1x =
     outEase.type === "linear" ? 0.3333 : Math.max(0.01, Math.min(0.99, outEase.x));
   const p1y = outEase.type === "linear" ? 0.3333 : outEase.y;
 
   const p2x =
-    inEase.type === "linear"
+    effectiveInType === "linear"
       ? 0.6667
-      : inEase.type === "hold"
-        ? 0.99
-        : Math.max(0.01, Math.min(0.99, 1 - inEase.x));
-  const p2y =
-    inEase.type === "linear"
-      ? 0.6667
-      : inEase.type === "hold"
-        ? 0
-        : 1 - inEase.y;
+      : Math.max(0.01, Math.min(0.99, 1 - inEase.x));
+  const p2y = effectiveInType === "linear" ? 0.6667 : 1 - inEase.y;
 
   // Solve X(u) = t using Newton-Raphson with bisection fallback
   let lo = 0;

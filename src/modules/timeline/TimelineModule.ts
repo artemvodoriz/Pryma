@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import {
   cloneTimelineData,
   computePlaybackEndFrame,
@@ -924,6 +925,7 @@ export class TimelineModule implements PrymaModule {
         this.syncAndRender();
       }),
       this.hub.events.on("tabs:changed", () => {
+        this.bezierPopover?.close();
         if (!this.hub.doc.hasActiveDocument()) return;
         this.collapsed = !Boolean(this.getTimelineData().panelOpen);
         this.syncDockLayout();
@@ -953,7 +955,13 @@ export class TimelineModule implements PrymaModule {
         this.renderTracksAndGrid();
       }),
       this.hub.events.on("timeline:changed", () => this.syncAndRender()),
-      this.hub.events.on("timeline:frame-changed", () => this.render()),
+      this.hub.events.on("timeline:frame-changed", () => {
+        if (this.isPlaying) {
+          this.renderPlayheadOnly();
+        } else {
+          this.render();
+        }
+      }),
       this.hub.events.on("timeline:toggle-play", () => this.togglePlayback()),
       this.hub.events.on("timeline:clone-layer", ({ layerId }) => {
         const tl = this.getTimelineData();
@@ -1046,6 +1054,20 @@ export class TimelineModule implements PrymaModule {
     };
 
     window.addEventListener("keydown", onKeyDown);
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      let unlisten: (() => void) | null = null;
+      void listen<string>("menu-action", (event) => {
+        if (!this.bezierPopover) return;
+        if (event.payload === "edit-undo" || event.payload === "edit-redo") {
+          this.bezierPopover.handleMenuUndoRedo(event.payload);
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+      this.unsubscribers.push(() => {
+        if (unlisten) unlisten();
+      });
+    }
     this.unsubscribers.push(() => {
       window.removeEventListener("keydown", onKeyDown);
     });
@@ -2013,9 +2035,8 @@ export class TimelineModule implements PrymaModule {
     const { start, end } = this.getActivePlayRangeBounds(tl);
     if (tl.currentFrame < start || tl.currentFrame > end) {
       this.goToFrame(this.isReversed ? end : start);
-    } else {
-      this.renderTracksAndGrid();
     }
+    this.renderTracksAndGrid();
     this.syncTransportButtons();
     this.restartPlayInterval();
   }
@@ -2480,6 +2501,30 @@ export class TimelineModule implements PrymaModule {
         this.isSyncingNames = false;
       }
     }
+  }
+
+  /**
+   * Lightweight frame update used during playback so timeline DOM nodes (cels, handles,
+   * keyframes) are not destroyed and recreated on every tick — eliminates hover flashing.
+   */
+  private renderPlayheadOnly(): void {
+    const tl = this.getTimelineData();
+    const totalFrames = computeTimelineMaxFrame(tl);
+    this.frameReadoutEl.textContent = `F: ${tl.currentFrame + 1} / ${totalFrames}`;
+
+    const ticks = this.ticksRowEl.children;
+    for (let f = 0; f < ticks.length; f++) {
+      ticks[f].classList.toggle("is-current", f === tl.currentFrame);
+    }
+
+    const playheadLeft = tl.currentFrame * CELL_WIDTH + 1;
+    const playheadWidth = CELL_WIDTH - 3;
+    this.playheadStemEl.style.left = `${playheadLeft}px`;
+    this.playheadStemEl.style.width = `${playheadWidth}px`;
+    this.playheadCapEl.style.left = `${playheadLeft}px`;
+    this.playheadCapEl.style.width = `${playheadWidth}px`;
+    this.playheadEl.style.left = `${playheadLeft}px`;
+    this.playheadEl.style.width = `${playheadWidth}px`;
   }
 
   private render(): void {
@@ -3367,6 +3412,7 @@ export class TimelineModule implements PrymaModule {
 
   private renderTracksAndGrid(): void {
     this.trackListEl.innerHTML = "";
+    this.lanesEl.classList.toggle("is-playing", this.isPlaying);
     if (
       this.dragEdit &&
       this.dragEdit.kind !== "key-move" &&
@@ -4357,8 +4403,14 @@ export class TimelineModule implements PrymaModule {
       const x1 = a.frame * CELL_WIDTH + CELL_WIDTH * 0.5;
       const x2 = b.frame * CELL_WIDTH + CELL_WIDTH * 0.5;
       if (x2 <= x1) continue;
+      const segHit = document.createElement("div");
+      segHit.className = "pryma-timeline-key-seg";
+      segHit.style.left = `${x1}px`;
+      segHit.style.width = `${x2 - x1}px`;
+
       const line = document.createElement("span");
       line.className = "pryma-timeline-key-line";
+      const inLabel = b.inEase.type === "hold" ? "lin" : b.inEase.type;
       if (a.outEase.type === "hold") {
         line.classList.add("is-hold");
         line.style.borderTopColor = channelColor;
@@ -4368,10 +4420,20 @@ export class TimelineModule implements PrymaModule {
         }
         line.style.backgroundColor = channelColor;
       }
-      line.style.opacity = "0.65";
-      line.style.left = `${x1}px`;
-      line.style.width = `${x2 - x1}px`;
-      subLane.appendChild(line);
+      segHit.title = `Segment F${a.frame + 1}→F${b.frame + 1} (Start: ${a.outEase.type}, End: ${inLabel}) — Right-click / Shift+Click for segment ease, Double-click to add keyframe`;
+      segHit.addEventListener("click", (e) => {
+        if (!e.shiftKey) return;
+        e.stopPropagation();
+        this.openBezierForSegment(e.clientX, e.clientY, track.id, channel, a.frame, b.frame);
+      });
+      segHit.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.openBezierForSegment(e.clientX, e.clientY, track.id, channel, a.frame, b.frame);
+      });
+
+      segHit.appendChild(line);
+      subLane.appendChild(segHit);
     }
 
     for (let keyIdx = 0; keyIdx < keyframes.length; keyIdx++) {
@@ -4383,22 +4445,21 @@ export class TimelineModule implements PrymaModule {
       if (kf.frame === currentFrame) {
         diamond.classList.add("is-current");
       }
-      if (kf.outEase.type === "bezier" || kf.inEase.type === "bezier") {
-        diamond.classList.add("is-bezier");
-      } else if (kf.outEase.type === "hold") {
-        diamond.classList.add("is-hold");
-      }
+
+      const inType = kf.inEase.type === "hold" ? "linear" : kf.inEase.type;
+      const outType = kf.outEase.type;
+      diamond.appendChild(this.buildSplitKeyDiamondSvg(inType, outType, channelColor));
 
       diamond.style.left = `${kf.frame * CELL_WIDTH + CELL_WIDTH * 0.5}px`;
-      diamond.textContent = "◆";
+      const easeSummary = `In: ${inType} • Out: ${outType}`;
       diamond.title =
         channel === "T"
-          ? `M @ F${kf.frame + 1}: (${(kf as TimelineTransformKey).x}, ${(kf as TimelineTransformKey).y}) — Drag to move, Right-click for ease curve`
+          ? `M @ F${kf.frame + 1}: (${(kf as TimelineTransformKey).x}, ${(kf as TimelineTransformKey).y}) [${easeSummary}] — Drag to move, Right-click / Shift+Click for ease curve`
           : channel === "O"
-            ? `O @ F${kf.frame + 1}: ${(kf as TimelineOpacityKey).opacity}% — Drag to move, Right-click for ease curve`
+            ? `O @ F${kf.frame + 1}: ${(kf as TimelineOpacityKey).opacity}% [${easeSummary}] — Drag to move, Right-click / Shift+Click for ease curve`
             : channel === "L"
-              ? `L @ F${kf.frame + 1}: Levels (${Math.round((kf as TimelineLevelsKey).levels.inBlack)}/${(kf as TimelineLevelsKey).levels.gamma.toFixed(2)}/${Math.round((kf as TimelineLevelsKey).levels.inWhite)}) — Double-click to edit, Drag to move, Right-click for ease curve`
-              : `H @ F${kf.frame + 1}: HSB (${Math.round((kf as TimelineHsbKey).hsb.hue)}°/${Math.round((kf as TimelineHsbKey).hsb.saturation)}/${Math.round((kf as TimelineHsbKey).hsb.brightness)}) — Double-click to edit, Drag to move, Right-click for ease curve`;
+              ? `L @ F${kf.frame + 1}: Levels (${Math.round((kf as TimelineLevelsKey).levels.inBlack)}/${(kf as TimelineLevelsKey).levels.gamma.toFixed(2)}/${Math.round((kf as TimelineLevelsKey).levels.inWhite)}) [${easeSummary}] — Double-click to edit, Drag to move, Right-click / Shift+Click for ease curve`
+              : `H @ F${kf.frame + 1}: HSB (${Math.round((kf as TimelineHsbKey).hsb.hue)}°/${Math.round((kf as TimelineHsbKey).hsb.saturation)}/${Math.round((kf as TimelineHsbKey).hsb.brightness)}) [${easeSummary}] — Double-click to edit, Drag to move, Right-click / Shift+Click for ease curve`;
 
       if (channel === "L" || channel === "H") {
         diamond.addEventListener("dblclick", (e) => {
@@ -4762,6 +4823,74 @@ export class TimelineModule implements PrymaModule {
     this.syncAndRender();
   }
 
+  /**
+   * Builds a split 16x16 keyframe glyph icon in a single channel color:
+   * - linear -> diamond half
+   * - bezier -> circle half
+   * - hold   -> square half on the right
+   */
+  private buildSplitKeyDiamondSvg(
+    inType: "linear" | "bezier",
+    outType: "linear" | "bezier" | "hold",
+    channelColor: string
+  ): SVGSVGElement {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("class", "pryma-timeline-key-svg");
+
+    const leftPath = document.createElementNS(ns, "path");
+    leftPath.setAttribute("class", "pryma-timeline-key-half");
+    leftPath.setAttribute(
+      "d",
+      inType === "bezier"
+        ? "M8,1.5 A6.5,6.5 0 0 0 8,14.5 Z"
+        : "M1.5,8 L8,1.5 L8,14.5 Z"
+    );
+    leftPath.setAttribute("fill", channelColor);
+
+    const rightPath = document.createElementNS(ns, "path");
+    rightPath.setAttribute("class", "pryma-timeline-key-half");
+    rightPath.setAttribute(
+      "d",
+      outType === "hold"
+        ? "M8,2.2 L13.8,2.2 L13.8,13.8 L8,13.8 Z"
+        : outType === "bezier"
+          ? "M8,1.5 A6.5,6.5 0 0 1 8,14.5 Z"
+          : "M8,1.5 L14.5,8 L8,14.5 Z"
+    );
+    rightPath.setAttribute("fill", channelColor);
+
+    const splitLine = document.createElementNS(ns, "line");
+    splitLine.setAttribute("x1", "8");
+    splitLine.setAttribute("y1", "1.6");
+    splitLine.setAttribute("x2", "8");
+    splitLine.setAttribute("y2", "14.4");
+    splitLine.setAttribute("stroke", "rgba(0,0,0,0.45)");
+    splitLine.setAttribute("stroke-width", "0.9");
+
+    svg.append(leftPath, rightPath, splitLine);
+    return svg;
+  }
+
+  private getChannelKeyframes(
+    track: TimelineTrack | undefined,
+    channel: "T" | "O" | "L" | "H"
+  ): Array<{ frame: number; inEase: TimelineEaseSide; outEase: TimelineEaseSide }> {
+    if (!track) return [];
+    const list =
+      channel === "T"
+        ? track.keyframes
+        : channel === "O"
+          ? track.opacityKeyframes
+          : channel === "L"
+            ? (track.levelsKeyframes ?? [])
+            : (track.hsbKeyframes ?? []);
+    return list;
+  }
+
   private openBezierForKey(
     clientX: number,
     clientY: number,
@@ -4774,54 +4903,142 @@ export class TimelineModule implements PrymaModule {
     const track = beforeSnap.tracks.find((t) => t.id === trackId);
     if (!track) return;
 
-    const kf =
-      channel === "T"
-        ? track.keyframes.find((k) => k.frame === frame)
-        : channel === "O"
-          ? track.opacityKeyframes.find((k) => k.frame === frame)
-          : channel === "L"
-            ? track.levelsKeyframes?.find((k) => k.frame === frame)
-            : track.hsbKeyframes?.find((k) => k.frame === frame);
-    if (!kf) return;
+    const sorted = [...this.getChannelKeyframes(track, channel)].sort(
+      (a, b) => a.frame - b.frame
+    );
+    const idx = sorted.findIndex((k) => k.frame === frame);
+    if (idx === -1) return;
+    const kf = sorted[idx];
+    const prevKf = idx > 0 ? sorted[idx - 1] : undefined;
+    const nextKf = idx < sorted.length - 1 ? sorted[idx + 1] : undefined;
 
-    let changed = false;
+    const origOut = { ...kf.outEase };
+    const origIn = { ...kf.inEase };
+    const easeEqual = (a: TimelineEaseSide, b: TimelineEaseSide) =>
+      a.type === b.type &&
+      Math.abs(a.x - b.x) < 1e-4 &&
+      Math.abs(a.y - b.y) < 1e-4;
+    const prevHistoryLocked = this.hub.isGlobalHistoryLocked;
+    let historyLockRestored = false;
+    const restoreHistoryLock = () => {
+      if (historyLockRestored) return;
+      historyLockRestored = true;
+      this.hub.isGlobalHistoryLocked = prevHistoryLocked;
+    };
+    this.hub.isGlobalHistoryLocked = true;
+
+    let deleted = false;
     const chCode =
       channel === "T" ? "M" : channel === "O" ? "O" : channel === "L" ? "L" : "H";
     this.bezierPopover = new BezierPopover({
+      mode: "node",
       anchorX: clientX,
       anchorY: clientY,
-      title: `${chCode} Ease @ F${frame + 1}`,
+      title: `${chCode} Node @ F${frame + 1}`,
       outEase: kf.outEase,
       inEase: kf.inEase,
+      hasPrev: Boolean(prevKf),
+      prevOutEase: prevKf?.outEase,
+      hasNext: Boolean(nextKf),
+      nextInEase: nextKf?.inEase,
       onChange: (outEase: TimelineEaseSide, inEase: TimelineEaseSide) => {
-        changed = true;
         const next = cloneTimelineData(this.getTimelineData());
         const t = next.tracks.find((tr) => tr.id === trackId);
-        const k =
-          channel === "T"
-            ? t?.keyframes.find((item) => item.frame === frame)
-            : channel === "O"
-              ? t?.opacityKeyframes.find((item) => item.frame === frame)
-              : channel === "L"
-                ? t?.levelsKeyframes?.find((item) => item.frame === frame)
-                : t?.hsbKeyframes?.find((item) => item.frame === frame);
-        if (!k) return;
+        const k = this.getChannelKeyframes(t, channel).find((item) => item.frame === frame);
+        if (!t || !k) return;
         k.outEase = outEase;
         k.inEase = inEase;
         this.hub.doc.setTimelineData(next, false);
+        for (const r of this.rows) {
+          if (r.track.id === trackId) r.track = t;
+        }
         this.hub.events.emit("timeline:frame-changed", { frame: next.currentFrame });
-        this.renderTracksAndGrid();
+        if (this.isPlaying) this.renderTracksAndGrid();
       },
       onDelete: () => {
-        changed = false;
+        deleted = true;
+        restoreHistoryLock();
         this.removeKeyAtFrame(trackId, channel, frame);
       },
       onClose: () => {
         this.bezierPopover = null;
-        if (changed) {
-          const afterSnap = cloneTimelineData(this.getTimelineData());
-          this.pushTimelineCommand(`Timeline: Edit ${channel} Ease`, beforeSnap, afterSnap);
+        restoreHistoryLock();
+        if (deleted) return;
+        const afterSnap = cloneTimelineData(this.getTimelineData());
+        const t = afterSnap.tracks.find((tr) => tr.id === trackId);
+        const k = this.getChannelKeyframes(t, channel).find((item) => item.frame === frame);
+        if (!k || (easeEqual(origOut, k.outEase) && easeEqual(origIn, k.inEase))) {
+          return;
         }
+        this.pushTimelineCommand(`Timeline: Edit ${chCode} Node Ease`, beforeSnap, afterSnap);
+      },
+    });
+  }
+
+  private openBezierForSegment(
+    clientX: number,
+    clientY: number,
+    trackId: string,
+    channel: "T" | "O" | "L" | "H",
+    frameA: number,
+    frameB: number
+  ): void {
+    this.bezierPopover?.close();
+    const beforeSnap = cloneTimelineData(this.getTimelineData());
+    const track = beforeSnap.tracks.find((t) => t.id === trackId);
+    if (!track) return;
+
+    const list = this.getChannelKeyframes(track, channel);
+    const kA = list.find((item) => item.frame === frameA);
+    const kB = list.find((item) => item.frame === frameB);
+    if (!kA || !kB) return;
+
+    const origOut = { ...kA.outEase };
+    const origIn = { ...kB.inEase };
+    const easeEqual = (a: TimelineEaseSide, b: TimelineEaseSide) =>
+      a.type === b.type &&
+      Math.abs(a.x - b.x) < 1e-4 &&
+      Math.abs(a.y - b.y) < 1e-4;
+    const prevHistoryLocked = this.hub.isGlobalHistoryLocked;
+    this.hub.isGlobalHistoryLocked = true;
+
+    const chCode =
+      channel === "T" ? "M" : channel === "O" ? "O" : channel === "L" ? "L" : "H";
+    this.bezierPopover = new BezierPopover({
+      mode: "segment",
+      anchorX: clientX,
+      anchorY: clientY,
+      title: `${chCode} Seg F${frameA + 1}→F${frameB + 1}`,
+      outEase: kA.outEase,
+      inEase: kB.inEase,
+      onChange: (outEase: TimelineEaseSide, inEase: TimelineEaseSide) => {
+        const next = cloneTimelineData(this.getTimelineData());
+        const t = next.tracks.find((tr) => tr.id === trackId);
+        const curList = this.getChannelKeyframes(t, channel);
+        const a = curList.find((item) => item.frame === frameA);
+        const b = curList.find((item) => item.frame === frameB);
+        if (!t || !a || !b) return;
+        a.outEase = outEase;
+        b.inEase = inEase;
+        this.hub.doc.setTimelineData(next, false);
+        for (const r of this.rows) {
+          if (r.track.id === trackId) r.track = t;
+        }
+        this.hub.events.emit("timeline:frame-changed", { frame: next.currentFrame });
+        if (this.isPlaying) this.renderTracksAndGrid();
+      },
+      onClose: () => {
+        this.bezierPopover = null;
+        this.hub.isGlobalHistoryLocked = prevHistoryLocked;
+        const afterSnap = cloneTimelineData(this.getTimelineData());
+        const t = afterSnap.tracks.find((tr) => tr.id === trackId);
+        const curList = this.getChannelKeyframes(t, channel);
+        const a = curList.find((item) => item.frame === frameA);
+        const b = curList.find((item) => item.frame === frameB);
+        if (!a || !b || (easeEqual(origOut, a.outEase) && easeEqual(origIn, b.inEase))) {
+          return;
+        }
+        this.pushTimelineCommand(`Timeline: Edit ${chCode} Segment Ease`, beforeSnap, afterSnap);
       },
     });
   }

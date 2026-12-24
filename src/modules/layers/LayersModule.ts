@@ -13,6 +13,7 @@ import {
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
   extractWindowFromUnified,
+  findTrackAtNode,
   getIconSvg,
   getNodeFolderDepth,
   getUiColors,
@@ -1656,8 +1657,19 @@ export class LayersModule implements PrymaModule {
 
     const defaultBlend: BlendMode = node.kind === "folder" ? "pass-through" : "normal";
     const hasCustomBlend = node.blendMode !== defaultBlend;
-    const hasCustomLevels = Boolean(node.levels && !isDefaultLevels(node.levels));
-    const hasCustomHsb = Boolean(node.hsb && !isDefaultHsb(node.hsb));
+    const nodeTrack = this.hub.doc.hasActiveDocument()
+      ? findTrackAtNode(this.hub.doc.getState().timeline, node.id)
+      : undefined;
+    const hasStaticLevels = Boolean(node.levels && !isDefaultLevels(node.levels));
+    const hasAnimLevels = Boolean(
+      nodeTrack?.levelsKeyframes?.some((k) => !isDefaultLevels(k.levels))
+    );
+    const hasStaticHsb = Boolean(node.hsb && !isDefaultHsb(node.hsb));
+    const hasAnimHsb = Boolean(
+      nodeTrack?.hsbKeyframes?.some((k) => !isDefaultHsb(k.hsb))
+    );
+    const hasCustomLevels = hasStaticLevels || hasAnimLevels;
+    const hasCustomHsb = hasStaticHsb || hasAnimHsb;
     const hasCustomMask = node.maskMode !== "normal";
 
     if (fxWarning) {
@@ -1683,8 +1695,8 @@ export class LayersModule implements PrymaModule {
       fxIndicator.textContent = "fx";
       const fxParts: string[] = [];
       if (hasCustomBlend) fxParts.push(`Blend Mode: ${BLEND_MODE_LABELS[node.blendMode]}`);
-      if (hasCustomLevels) fxParts.push("Levels");
-      if (hasCustomHsb) fxParts.push("Hue / Saturation");
+      if (hasCustomLevels) fxParts.push(hasAnimLevels && !hasStaticLevels ? "Levels (animated)" : "Levels");
+      if (hasCustomHsb) fxParts.push(hasAnimHsb && !hasStaticHsb ? "Hue / Saturation (animated)" : "Hue / Saturation");
       fxIndicator.title = fxParts.join(" • ");
       row.appendChild(fxIndicator);
     }
