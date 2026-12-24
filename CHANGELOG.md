@@ -4,6 +4,19 @@ All notable changes to **Pryma** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-24
+
+### Added
+- **Pen Pressure Sizing (`mod-tools`, `mod-viewport`, macOS native bridge):** Optional per-tool `Pressure` toggle for `Pencil (B)`, `Eraser (E)`, and `Airbrush (A)` (in both the tool options bar and brush right-click menu), parity-preserving dynamic brush scaling (`odd` / `even`), live canvas cursor preview without mutating the `Size` field, `pryma-settings.json` backup support, and a native macOS AppKit `NSEvent` tablet pressure bridge (`src-tauri/src/tablet_pressure.rs`) for `WKWebView`.
+- **Lossless WebP & JPG Export (`mod-export`):** Added native Rust lossless `WebP` encoding (`src-tauri/src/webp_encoder.rs` using `image-webp`) and `JPG` export alongside `GIF`, `PNG Sprite Sheet`, and `PNG Frames`, with Layers-style crop zone selection.
+- **Crop Zones Copy/Paste & Drag Transfer (`mod-crop-zones`, `mod-layers`):** Added copy/paste support for export crop zones, drag-and-drop transfer between nodes (`Alt/Option + drag` to copy), and drag-to-trash deletion in the `Layers` footer.
+
+### Changed
+- **Layers Dock UX (`RightDockManager`):** The `Layers` panel now always opens pinned to the right edge (never as a flyout) and can be toggled on/off by clicking its icon. Its button always remains visible in the icon rail — at the top when collapsed and at the far right when open — keeping the toggle anchored in the top-right corner.
+- **Full-Height Flyout Panels:** Right-dock flyout popovers now expand over the timeline dock to maximize vertical space and reduce unnecessary scrolling.
+- **Timeline Empty Hint:** Updated the empty timeline hint from `Animate Folder` to `Add to Timeline`.
+- **Licensing & Docs:** Added `LICENSE-EXCEPTION` (GPL-3.0-only Pryma Plugin Exception allowing external plugins under any license), updated sponsorship/tip wording across repository docs, and updated CI release workflows (`uploadUpdaterJson`, `macos-15`).
+
 ## [0.1.0] - 2026-12-24
 
 Initial public open-source release under **GNU GPL v3.0 (`GPL-3.0-only`)**.
