@@ -530,7 +530,7 @@ export class TimelineModule implements PrymaModule {
     this.emptyHintEl = document.createElement("div");
     this.emptyHintEl.className = "pryma-timeline-empty";
     this.emptyHintEl.textContent =
-      "Select a folder and click + Anim (or right-click folder → Animate Folder)";
+      "Select a folder and click + Anim (or right-click folder → Add to Timeline)";
 
     this.gridInnerEl.append(
       this.rangeHighlightEl,

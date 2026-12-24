@@ -117,9 +117,7 @@ export class RightDockManager {
     const iconBtn = document.createElement("button");
     iconBtn.type = "button";
     iconBtn.className = "pryma-right-icon-btn";
-    iconBtn.title = dockable
-      ? `${config.title} (Click to open, drag to dock)`
-      : config.title;
+    iconBtn.title = config.title;
     if (config.iconId) {
       setIcon(iconBtn, config.iconId);
     } else {
@@ -130,30 +128,33 @@ export class RightDockManager {
         this.suppressNextClick = false;
         return;
       }
-      this.toggleFlyout(config.id);
+      this.togglePanel(config.id);
     });
 
     const headerEl = config.element.querySelector<HTMLElement>(".pryma-panel-header");
     const pinBtn = dockable ? this.injectPinButton(headerEl, config.id) : null;
-    if (!dockable && headerEl) {
-      headerEl.classList.add("is-not-dockable");
+    if (headerEl) {
+      if (!dockable) {
+        headerEl.classList.add("is-not-dockable");
+      } else {
+        headerEl.classList.add("is-fixed-dock");
+      }
     }
 
     const entry: RegisteredPanel = { config, iconBtn, pinBtn, headerEl };
     this.panels.set(config.id, entry);
 
-    this.bindDragSource(iconBtn, config.id, () => "icon");
-    if (dockable && headerEl) {
-      this.bindDragSource(headerEl, config.id, () => this.getZone(config.id));
+    if (!dockable) {
+      this.bindDragSource(iconBtn, config.id, () => "icon");
     }
+
+    this.iconOrder.push(config.id);
+    this.sortOrderBySaved(this.iconOrder, this.savedLayout.iconOrder);
+    this.partitionIconOrder();
 
     if (dockable && this.savedLayout.pinnedOrder.includes(config.id)) {
       this.pinnedOrder.push(config.id);
       this.sortOrderBySaved(this.pinnedOrder, this.savedLayout.pinnedOrder);
-    } else {
-      this.iconOrder.push(config.id);
-      this.sortOrderBySaved(this.iconOrder, this.savedLayout.iconOrder);
-      this.partitionIconOrder();
     }
 
     this.render();
@@ -199,17 +200,28 @@ export class RightDockManager {
     return this.pinnedOrder.includes(panelId) ? "pinned" : "icon";
   }
 
-  private toggleFlyout(panelId: string): void {
-    if (!this.canvasActive || this.getZone(panelId) !== "icon") return;
+  private togglePanel(panelId: string): void {
+    if (!this.canvasActive || !this.panels.has(panelId)) return;
+    if (this.isDockable(panelId)) {
+      this.togglePin(panelId);
+      return;
+    }
     this.openFlyoutId = this.openFlyoutId === panelId ? null : panelId;
     this.render();
   }
 
   /**
-   * Opens the requested panel if it is currently collapsed in the icon rail.
+   * Opens the requested panel. Dockable panels (e.g. Layers) always open pinned
+   * on the right; non-dockable panels open as a flyout popover.
    */
   openPanel(panelId: string): void {
     if (!this.canvasActive || !this.panels.has(panelId)) return;
+    if (this.isDockable(panelId)) {
+      if (this.getZone(panelId) !== "pinned") {
+        this.movePanel(panelId, "pinned", this.pinnedOrder.length);
+      }
+      return;
+    }
     if (this.getZone(panelId) === "icon") {
       this.openFlyoutId = panelId;
       this.render();
@@ -217,9 +229,15 @@ export class RightDockManager {
   }
 
   /**
-   * Closes the requested panel if it is currently open as a flyout.
+   * Closes the requested panel (unpins dockable panels or closes flyouts).
    */
   closePanel(panelId: string): void {
+    if (this.isDockable(panelId)) {
+      if (this.getZone(panelId) === "pinned") {
+        this.movePanel(panelId, "icon", this.getIconGroup(panelId).length);
+      }
+      return;
+    }
     if (this.openFlyoutId === panelId) {
       this.openFlyoutId = null;
       this.render();
@@ -240,8 +258,10 @@ export class RightDockManager {
     if (targetZone === "pinned" && !this.isDockable(panelId)) return;
 
     const dockable = this.isDockable(panelId);
-    this.iconOrder = this.iconOrder.filter((id) => id !== panelId);
     this.pinnedOrder = this.pinnedOrder.filter((id) => id !== panelId);
+    if (!dockable) {
+      this.iconOrder = this.iconOrder.filter((id) => id !== panelId);
+    }
 
     if (targetZone === "pinned") {
       const clampedIndex = Math.max(0, Math.min(this.pinnedOrder.length, targetIndex));
@@ -249,12 +269,11 @@ export class RightDockManager {
       if (this.openFlyoutId === panelId) {
         this.openFlyoutId = null;
       }
-    } else {
+    } else if (!dockable) {
       const dockableIcons = this.iconOrder.filter((id) => this.isDockable(id));
       const flyoutIcons = this.iconOrder.filter((id) => !this.isDockable(id));
-      const group = dockable ? dockableIcons : flyoutIcons;
-      const clampedIndex = Math.max(0, Math.min(group.length, targetIndex));
-      group.splice(clampedIndex, 0, panelId);
+      const clampedIndex = Math.max(0, Math.min(flyoutIcons.length, targetIndex));
+      flyoutIcons.splice(clampedIndex, 0, panelId);
       this.iconOrder = [...dockableIcons, ...flyoutIcons];
     }
 
@@ -601,27 +620,42 @@ export class RightDockManager {
     const hasPinned = this.pinnedOrder.length > 0;
     this.hostEl.classList.toggle("has-pinned", hasPinned);
 
-    // 1. Render icon strip (dockable group separated from flyout-only group)
+    // 1. Render icon strip:
+    // - Collapsed (vertical): dockable buttons (e.g. Layers) at the very top
+    // - Open (horizontal): dockable buttons (e.g. Layers) at the far right
     this.iconDockEl.innerHTML = "";
     const dockableIcons = this.iconOrder.filter((id) => this.isDockable(id));
     const flyoutIcons = this.iconOrder.filter((id) => !this.isDockable(id));
-    const appendIcon = (id: string) => {
+    const appendIcon = (id: string, isFirstDockable = false) => {
       const entry = this.panels.get(id);
       if (!entry) return;
-      entry.iconBtn.classList.toggle("is-active", this.openFlyoutId === id);
+      const dockable = this.isDockable(id);
+      const isActive = dockable
+        ? this.pinnedOrder.includes(id)
+        : this.openFlyoutId === id;
+      entry.iconBtn.classList.toggle("is-active", isActive);
+      entry.iconBtn.classList.toggle("is-dockable-first", isFirstDockable);
       if (entry.pinBtn) {
-        setIcon(entry.pinBtn, "dockExpand");
-        entry.pinBtn.title = "Pin to right panel";
+        setIcon(entry.pinBtn, "dockCollapse");
+        entry.pinBtn.title = "Collapse to icon strip";
       }
       this.iconDockEl.appendChild(entry.iconBtn);
     };
-    for (const id of dockableIcons) appendIcon(id);
-    if (dockableIcons.length > 0 && flyoutIcons.length > 0) {
+    const appendSep = () => {
       const sep = document.createElement("div");
       sep.className = "pryma-right-icon-sep";
       this.iconDockEl.appendChild(sep);
+    };
+
+    if (hasPinned) {
+      for (const id of flyoutIcons) appendIcon(id);
+      if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
+      dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
+    } else {
+      dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
+      if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();
+      for (const id of flyoutIcons) appendIcon(id);
     }
-    for (const id of flyoutIcons) appendIcon(id);
     this.iconDockEl.appendChild(this.iconInsertLineEl);
     this.iconDockWrap.hidden = this.iconOrder.length === 0;
 
@@ -629,6 +663,7 @@ export class RightDockManager {
     const activeFlyout =
       this.canvasActive &&
       this.openFlyoutId &&
+      !this.isDockable(this.openFlyoutId) &&
       this.iconOrder.includes(this.openFlyoutId)
         ? this.panels.get(this.openFlyoutId)
         : undefined;
@@ -644,7 +679,23 @@ export class RightDockManager {
       }
     }
 
-    // 2. Render flyout if an icon panel is open and canvas is active
+    // 2. Render pinned far-right dock first so flyout positioning sees the updated viewport rect
+    this.pinnedDockEl.innerHTML = "";
+    this.pinnedDockEl.appendChild(this.pinnedResizeEl);
+    for (const id of this.pinnedOrder) {
+      const entry = this.panels.get(id);
+      if (!entry) continue;
+      if (entry.pinBtn) {
+        setIcon(entry.pinBtn, "dockCollapse");
+        entry.pinBtn.title = "Collapse to icon strip";
+      }
+      this.pinnedDockEl.appendChild(entry.config.element);
+      entry.config.onShow?.();
+    }
+    this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
+    this.pinnedDockEl.hidden = !hasPinned;
+
+    // 3. Render flyout if a non-dockable icon panel is open and canvas is active
     this.flyoutEl.innerHTML = "";
     if (activeFlyout) {
       this.flyoutEl.append(this.flyoutResizeEl, activeFlyout.config.element);
@@ -659,24 +710,8 @@ export class RightDockManager {
       this.flyoutEl.hidden = true;
     }
 
-    // 3. Render pinned far-right dock
-    this.pinnedDockEl.innerHTML = "";
-    this.pinnedDockEl.appendChild(this.pinnedResizeEl);
-    for (const id of this.pinnedOrder) {
-      const entry = this.panels.get(id);
-      if (!entry) continue;
-      if (entry.pinBtn) {
-        setIcon(entry.pinBtn, "dockCollapse");
-        entry.pinBtn.title = "Collapse to icon strip";
-      }
-      this.pinnedDockEl.appendChild(entry.config.element);
-      entry.config.onShow?.();
-    }
-
     this.visiblePanelIds.clear();
     for (const id of nextVisibleIds) this.visiblePanelIds.add(id);
-    this.pinnedDockEl.appendChild(this.pinnedInsertLineEl);
-    this.pinnedDockEl.hidden = !hasPinned;
   }
 
   private createResizeHandle(): HTMLElement {
