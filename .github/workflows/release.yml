@@ -39,11 +39,11 @@ jobs:
       matrix:
         include:
           - label: macOS Apple Silicon
-            platform: macos-latest
+            platform: macos-15
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
           - label: macOS Intel
-            platform: macos-latest
+            platform: macos-15
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
           - label: Windows x64
@@ -138,7 +138,7 @@ jobs:
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           args: ${{ matrix.args }}
 
   publish-release:
