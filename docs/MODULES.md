@@ -2,7 +2,7 @@
 
 Pryma is built on a decoupled **Hub-and-Spoke** architecture. Every editor capability—from brushes and layers to the animation timeline—is implemented as an independent module under `src/modules/` that communicates exclusively through the central `PrymaHub` (`src/core/`).
 
-Under Pryma's **GNU GPL v3.0** license, any module integrated into or distributed with Pryma must also be open source under **GPL-3.0-only**. Contributors are encouraged to accept voluntary donations for their work, just like the core project.
+Under Pryma's **GNU GPL v3.0** license, any module integrated into or distributed with Pryma must also be open source under **GPL-3.0-only**. Contributors are encouraged to accept voluntary tips and sponsorships for their work, just like the core project.
 
 ---
 
