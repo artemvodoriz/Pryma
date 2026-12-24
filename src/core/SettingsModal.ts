@@ -3,16 +3,24 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import {
   formatHotkeyCombo,
   keyboardEventToCombo,
+  STORAGE_HOTKEYS_KEY,
   type HotkeyActionDef,
   type HotkeyCategory,
 } from "./HotkeysRegistry";
 import type { PrymaHub } from "./Hub";
+import {
+  STORAGE_DELETED_MODULES_KEY,
+  STORAGE_DISABLED_MODULES_KEY,
+} from "./ModuleRegistry";
+import { STORAGE_RIGHT_DOCK_KEY } from "./RightDockManager";
 import {
   getOnionSkinPrefs,
   getUiColors,
   ONION_SKIN_COLOR_PAIRS,
   setOnionSkinPrefs,
   STORAGE_ONION_SKIN_KEY,
+  STORAGE_TIMELINE_HEIGHT_KEY,
+  STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   type Handedness,
   type OnionSkinColorPreset,
   type OnionSkinRange,
@@ -34,13 +42,13 @@ const EXPORTABLE_SETTINGS_KEYS = [
   "pryma:handedness",
   "pryma:color-scheme",
   "pryma:history-prefs",
-  "pryma:hotkeys:v1",
-  "pryma:right-dock-layout",
-  "pryma:modules:disabled",
-  "pryma:modules:deleted",
+  STORAGE_HOTKEYS_KEY,
+  STORAGE_RIGHT_DOCK_KEY,
+  STORAGE_DISABLED_MODULES_KEY,
+  STORAGE_DELETED_MODULES_KEY,
   "pryma:pasteboard-prefs",
-  "pryma:timeline:height",
-  "pryma:timeline:tracks-width",
+  STORAGE_TIMELINE_HEIGHT_KEY,
+  STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   STORAGE_ONION_SKIN_KEY,
 ] as const;
 
@@ -935,8 +943,8 @@ export class SettingsModal {
     };
 
     renderGroup("Core Modules", coreMods);
-    renderGroup("External Modules", externalMods);
     renderGroup("Optional Modules", optionalMods);
+    renderGroup("External Modules", externalMods);
 
     this.contentEl.appendChild(listWrap);
   }

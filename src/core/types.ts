@@ -317,6 +317,8 @@ export const GUIDE_BLACK = "#000000";
 let activeUiColorScheme: UiColorScheme = "pastel";
 
 export const STORAGE_ONION_SKIN_KEY = "pryma:onion-skin-prefs";
+export const STORAGE_TIMELINE_HEIGHT_KEY = "pryma:timeline-height";
+export const STORAGE_TIMELINE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 
 export const ONION_SKIN_COLOR_PAIRS: Record<
   OnionSkinColorPreset,
@@ -641,6 +643,8 @@ export interface DocumentState {
   selectionBounds: Rect | null;
   primaryColor: PackedColor;
   secondaryColor: PackedColor;
+  /** Up to 10 most recently used colors saved with the document (.pryma) */
+  colorHistory: PackedColor[];
   tabColor: string | null;
   camera: ViewportCamera | null;
   rulers: RulerSettings;
@@ -1272,6 +1276,51 @@ export function hexToPacked(hex: string, alpha = 255): PackedColor {
     Number.isNaN(b) ? 0 : b,
     alpha
   );
+}
+
+export const MAX_COLOR_HISTORY = 10;
+
+/**
+ * Default 10-color starter row shown whenever a document has no (or fewer than 10)
+ * saved MRU colors so the top strip of the color picker is never empty.
+ */
+export const DEFAULT_COLOR_HISTORY: readonly PackedColor[] = [
+  hexToPacked("#FFFFFF"),
+  hexToPacked("#9CA3AF"),
+  hexToPacked("#374151"),
+  hexToPacked("#000000"),
+  hexToPacked("#EF4444"),
+  hexToPacked("#F97316"),
+  hexToPacked("#EAB308"),
+  hexToPacked("#22C55E"),
+  hexToPacked("#3B82F6"),
+  hexToPacked("#A855F7"),
+];
+
+/**
+ * Normalizes a document's MRU color history: deduplicates opaque colors, caps at
+ * MAX_COLOR_HISTORY (10), and pads any missing slots from DEFAULT_COLOR_HISTORY.
+ */
+export function normalizeColorHistory(raw?: readonly number[]): PackedColor[] {
+  const result: PackedColor[] = [];
+  const seen = new Set<number>();
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry !== "number" || !Number.isFinite(entry)) continue;
+      const opaque = (entry | 0xff000000) >>> 0;
+      if (seen.has(opaque)) continue;
+      seen.add(opaque);
+      result.push(opaque);
+      if (result.length >= MAX_COLOR_HISTORY) return result;
+    }
+  }
+  for (const fallback of DEFAULT_COLOR_HISTORY) {
+    if (seen.has(fallback)) continue;
+    seen.add(fallback);
+    result.push(fallback);
+    if (result.length >= MAX_COLOR_HISTORY) break;
+  }
+  return result;
 }
 
 const brushMaskCache = new Map<string, Uint8Array>();

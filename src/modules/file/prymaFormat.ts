@@ -9,6 +9,7 @@ import {
   detectCompressionMethod,
   encodePixelBlob,
   hashUint32Array,
+  normalizeColorHistory,
   normalizeExportCropZone,
   normalizeExportZoneSettings,
   normalizeGridGuidelineDiag,
@@ -106,6 +107,7 @@ interface PrymaManifestV1 {
   activeNodeId: string | null;
   primaryColor: number;
   secondaryColor: number;
+  colorHistory?: number[];
   nodes: SerializedNode[];
   tabColor?: string | null;
   camera?: ViewportCamera | null;
@@ -487,6 +489,7 @@ export async function serializePrymaDocument(
     activeNodeId: state.activeNodeId,
     primaryColor: state.primaryColor,
     secondaryColor: state.secondaryColor,
+    colorHistory: normalizeColorHistory(state.colorHistory),
     nodes: state.nodes.map((n) => serializeNodeV2(n, state.width, state.height, pool)),
     tabColor: state.tabColor ?? null,
     camera: state.camera ? { ...state.camera } : null,
@@ -623,6 +626,7 @@ export async function deserializePrymaDocument(
     selectionBounds: null,
     primaryColor: parsed.primaryColor >>> 0,
     secondaryColor: parsed.secondaryColor >>> 0,
+    colorHistory: normalizeColorHistory(parsed.colorHistory),
     tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
     camera: normalizeCamera(parsed.camera),
     rulers: normalizeRulerSettings(parsed.rulers),
@@ -708,6 +712,7 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     selectionBounds: null,
     primaryColor: parsed.primaryColor >>> 0,
     secondaryColor: parsed.secondaryColor >>> 0,
+    colorHistory: normalizeColorHistory(parsed.colorHistory),
     tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
     camera: normalizeCamera(parsed.camera),
     rulers: normalizeRulerSettings(parsed.rulers),

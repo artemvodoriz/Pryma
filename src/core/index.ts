@@ -251,6 +251,7 @@ export {
 } from "./symmetry";
 export {
   ACID_UI_COLORS,
+  DEFAULT_COLOR_HISTORY,
   DEFAULT_GUIDE_COLOR,
   getDiagonalGridStepUnit,
   GRID_GUIDELINE_MAX_STEP,
@@ -264,6 +265,8 @@ export {
   GUIDE_COLORS,
   GUIDE_GRAY,
   hexToPacked,
+  MAX_COLOR_HISTORY,
+  normalizeColorHistory,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
@@ -275,6 +278,8 @@ export {
   setOnionSkinPrefs,
   setUiColorScheme,
   STORAGE_ONION_SKIN_KEY,
+  STORAGE_TIMELINE_HEIGHT_KEY,
+  STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   UI_COLORS,
   unpackRgba,
   VIVID_UI_COLORS,

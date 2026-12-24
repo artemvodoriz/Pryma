@@ -22,8 +22,8 @@ export interface ModuleInfo extends ModuleMeta {
   enabled: boolean;
 }
 
-const STORAGE_DISABLED_KEY = "pryma:disabled-modules";
-const STORAGE_DELETED_KEY = "pryma:deleted-modules";
+export const STORAGE_DISABLED_MODULES_KEY = "pryma:disabled-modules";
+export const STORAGE_DELETED_MODULES_KEY = "pryma:deleted-modules";
 
 const BUILTIN_META: Record<string, ModuleMeta> = {
   "mod-file": {
@@ -227,7 +227,7 @@ export class ModuleRegistry {
 
   private loadPrefs(): void {
     try {
-      const rawDisabled = localStorage.getItem(STORAGE_DISABLED_KEY);
+      const rawDisabled = localStorage.getItem(STORAGE_DISABLED_MODULES_KEY);
       if (rawDisabled) {
         const arr = JSON.parse(rawDisabled) as unknown;
         if (Array.isArray(arr)) {
@@ -236,7 +236,7 @@ export class ModuleRegistry {
           }
         }
       }
-      const rawDeleted = localStorage.getItem(STORAGE_DELETED_KEY);
+      const rawDeleted = localStorage.getItem(STORAGE_DELETED_MODULES_KEY);
       if (rawDeleted) {
         const arr = JSON.parse(rawDeleted) as unknown;
         if (Array.isArray(arr)) {
@@ -253,11 +253,11 @@ export class ModuleRegistry {
   private savePrefs(): void {
     try {
       localStorage.setItem(
-        STORAGE_DISABLED_KEY,
+        STORAGE_DISABLED_MODULES_KEY,
         JSON.stringify(Array.from(this.disabledIds))
       );
       localStorage.setItem(
-        STORAGE_DELETED_KEY,
+        STORAGE_DELETED_MODULES_KEY,
         JSON.stringify(Array.from(this.deletedIds))
       );
     } catch {

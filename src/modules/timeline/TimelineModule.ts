@@ -38,6 +38,8 @@ import {
   lockEwResizeCursor,
   resolveUiColor,
   setIcon,
+  STORAGE_TIMELINE_HEIGHT_KEY,
+  STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   UI_COLORS,
   unpackRgba,
   type Command,
@@ -58,9 +60,6 @@ import {
   type TimelineTransformKey,
 } from "../../core";
 import { BezierPopover } from "./BezierPopover";
-
-const STORAGE_HEIGHT_KEY = "pryma:timeline-height";
-const STORAGE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 
 const DEFAULT_HEIGHT = 220;
 const MIN_HEIGHT = 120;
@@ -233,11 +232,11 @@ export class TimelineModule implements PrymaModule {
 
   private loadLayoutPrefs(): void {
     try {
-      const savedH = Number(localStorage.getItem(STORAGE_HEIGHT_KEY));
+      const savedH = Number(localStorage.getItem(STORAGE_TIMELINE_HEIGHT_KEY));
       if (Number.isFinite(savedH) && savedH >= MIN_HEIGHT && savedH <= 4000) {
         this.dockHeight = Math.round(savedH);
       }
-      const savedW = Number(localStorage.getItem(STORAGE_TRACKS_WIDTH_KEY));
+      const savedW = Number(localStorage.getItem(STORAGE_TIMELINE_TRACKS_WIDTH_KEY));
       if (
         Number.isFinite(savedW) &&
         savedW >= MIN_TRACKS_WIDTH &&
@@ -590,7 +589,7 @@ export class TimelineModule implements PrymaModule {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         try {
-          localStorage.setItem(STORAGE_HEIGHT_KEY, String(this.dockHeight));
+          localStorage.setItem(STORAGE_TIMELINE_HEIGHT_KEY, String(this.dockHeight));
         } catch {
           // Ignore
         }
@@ -620,7 +619,7 @@ export class TimelineModule implements PrymaModule {
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
         try {
-          localStorage.setItem(STORAGE_TRACKS_WIDTH_KEY, String(this.tracksWidth));
+          localStorage.setItem(STORAGE_TIMELINE_TRACKS_WIDTH_KEY, String(this.tracksWidth));
         } catch {
           // Ignore
         }

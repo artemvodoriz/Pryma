@@ -1,9 +1,10 @@
 import {
-  attachFloatingWindowDrag,
+  attachBlockingModalGuards,
   attachLabelScrub,
-  getViewportBottomRightPos,
   hexToPacked,
+  isInputFocused,
   lockEwResizeCursor,
+  normalizeColorHistory,
   packedToHex,
   packRgba,
   setIcon,
@@ -32,6 +33,7 @@ type ColorTab = "oklch" | "hsl" | "rgb";
 
 interface ChannelControl {
   labelEl: HTMLElement;
+  barWrapEl: HTMLElement;
   barEl: HTMLElement;
   handleEl: HTMLDivElement;
   numberEl: HTMLInputElement;
@@ -41,7 +43,6 @@ interface ChannelControl {
 }
 
 let activeColorModal: HTMLElement | null = null;
-let lastColorModalPos: { left: number; top: number } | null = null;
 
 /**
  * Parses a pasted or typed color string in #RRGGBB, RRGGBB, #RRGGBBAA,
@@ -94,21 +95,25 @@ export interface CustomColorPickerOptions {
 export function openCustomColorPickerModal(
   hub: PrymaHub,
   options: CustomColorPickerOptions,
-  initialTab: ColorTab = "oklch"
+  initialTab: ColorTab = "oklch",
+  recentColors: readonly PackedColor[] = []
 ): void {
-  openColorPickerModal(hub, "primary", initialTab, options);
+  openColorPickerModal(hub, "primary", initialTab, options, recentColors);
 }
 
 /**
- * Opens the expanded floating color picker modal for Primary, Secondary, or a custom target,
- * with a large 2D picker, OKLCH/HSL/RGB sliders, Current vs New comparison,
- * local Cmd/Ctrl+Z history while open, and a single global history Command on OK.
+ * Opens the expanded anchored color picker flyout panel to the left of the
+ * bottom-right viewport color HUD, with a top MRU swatch strip, a large 2D picker,
+ * OKLCH/HSL/RGB sliders with generous hit areas, Current vs New comparison,
+ * blocking click-outside-to-commit overlay (no OK/Cancel buttons), local Cmd/Ctrl+Z
+ * history, and a single global history Command on close/commit.
  */
 export function openColorPickerModal(
   hub: PrymaHub,
   target: "primary" | "secondary",
   initialTab: ColorTab = "oklch",
-  custom?: CustomColorPickerOptions
+  custom?: CustomColorPickerOptions,
+  recentColors: readonly PackedColor[] = []
 ): void {
   if (!hub.doc.hasActiveDocument()) return;
   if (activeColorModal) {
@@ -137,11 +142,15 @@ export function openColorPickerModal(
 
   hub.isGlobalHistoryLocked = true;
 
+  const overlay = document.createElement("div");
+  overlay.className = "pryma-modal-overlay";
+
   const modal = document.createElement("div");
   modal.className = "pryma-modal pryma-levels-modal pryma-color-modal";
   modal.tabIndex = -1;
   activeColorModal = modal;
   modal.addEventListener("pointerdown", (e) => e.stopPropagation());
+  modal.addEventListener("pointerup", (e) => e.stopPropagation());
 
   const titleEl = document.createElement("div");
   titleEl.className = "pryma-modal-title";
@@ -229,19 +238,24 @@ export function openColorPickerModal(
   topMeta.append(hexRow, tabsEl);
   topRow.append(compareBox, topMeta);
 
-  // Large 2D picker canvas
+  // Large square 2D picker canvas (1:1 Saturation × Brightness)
   const pickerCanvas = document.createElement("canvas");
   pickerCanvas.className = "pryma-color-modal-rect";
-  pickerCanvas.width = 308;
-  pickerCanvas.height = 200;
+  pickerCanvas.width = 240;
+  pickerCanvas.height = 240;
   const pickerCtx = pickerCanvas.getContext("2d")!;
   const rectOffscreen = document.createElement("canvas");
-  rectOffscreen.width = 160;
-  rectOffscreen.height = 110;
+  rectOffscreen.width = 128;
+  rectOffscreen.height = 128;
   const rectOffscreenCtx = rectOffscreen.getContext("2d")!;
-  const rectOffscreenImage = rectOffscreenCtx.createImageData(160, 110);
+  const rectOffscreenImage = rectOffscreenCtx.createImageData(128, 128);
 
-  modal.append(titleEl, topRow, pickerCanvas);
+  // Headerless 10-color MRU swatch row at the top of the panel (always populated)
+  const historyRowEl = document.createElement("div");
+  historyRowEl.className = "pryma-color-modal-history";
+  const displayHistory = normalizeColorHistory(recentColors);
+
+  modal.append(titleEl, historyRowEl, topRow, pickerCanvas);
 
   // Standard Levels/HSB-style channel bars + diamond handles
   const channelControls: ChannelControl[] = [];
@@ -279,6 +293,7 @@ export function openColorPickerModal(
 
     channelControls.push({
       labelEl,
+      barWrapEl: barWrap,
       barEl,
       handleEl,
       numberEl,
@@ -288,23 +303,8 @@ export function openColorPickerModal(
     });
   }
 
-  // Standard modal footer (Cancel / OK)
-  const footer = document.createElement("div");
-  footer.className = "pryma-modal-footer";
-
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.className = "pryma-btn-compact";
-  cancelBtn.textContent = "Cancel";
-
-  const okBtn = document.createElement("button");
-  okBtn.type = "button";
-  okBtn.className = "pryma-btn-compact is-active";
-  okBtn.textContent = "OK";
-
-  footer.append(cancelBtn, okBtn);
-  modal.appendChild(footer);
-  document.body.appendChild(modal);
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
 
   const pushLocalSnapshot = () => {
     const current = localHistory[localHistoryIndex];
@@ -588,11 +588,11 @@ export function openColorPickerModal(
       return ctrl.min + ratio * (ctrl.max - ctrl.min);
     };
 
-    ctrl.barEl.addEventListener("pointerdown", (e) => {
+    ctrl.barWrapEl.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      ctrl.barEl.setPointerCapture(e.pointerId);
+      ctrl.barWrapEl.setPointerCapture(e.pointerId);
       const releaseCursor = lockEwResizeCursor();
       applyChannelValue(idx, valueFromPointer(e.clientX), false);
 
@@ -601,15 +601,17 @@ export function openColorPickerModal(
       };
       const onUp = (ev: PointerEvent) => {
         releaseCursor();
-        ctrl.barEl.releasePointerCapture(ev.pointerId);
-        ctrl.barEl.removeEventListener("pointermove", onMove);
-        ctrl.barEl.removeEventListener("pointerup", onUp);
-        ctrl.barEl.removeEventListener("pointercancel", onUp);
+        if (ctrl.barWrapEl.hasPointerCapture(ev.pointerId)) {
+          ctrl.barWrapEl.releasePointerCapture(ev.pointerId);
+        }
+        ctrl.barWrapEl.removeEventListener("pointermove", onMove);
+        ctrl.barWrapEl.removeEventListener("pointerup", onUp);
+        ctrl.barWrapEl.removeEventListener("pointercancel", onUp);
         pushLocalSnapshot();
       };
-      ctrl.barEl.addEventListener("pointermove", onMove);
-      ctrl.barEl.addEventListener("pointerup", onUp);
-      ctrl.barEl.addEventListener("pointercancel", onUp);
+      ctrl.barWrapEl.addEventListener("pointermove", onMove);
+      ctrl.barWrapEl.addEventListener("pointerup", onUp);
+      ctrl.barWrapEl.addEventListener("pointercancel", onUp);
     });
 
     ctrl.numberEl.addEventListener("input", () => {
@@ -658,6 +660,21 @@ export function openColorPickerModal(
     setFromRgb({ r: ir, g: ig, b: ib }, "external", true);
   });
 
+  // Populate top 10-color MRU swatch strip
+  for (const packed of displayHistory) {
+    const hex = packedToHex(packed);
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "pryma-color-modal-history-cell";
+    cell.style.backgroundColor = hex;
+    cell.title = hex.toUpperCase();
+    cell.addEventListener("click", () => {
+      const [r, g, b] = unpackRgba(packed);
+      setFromRgb({ r, g, b }, "external", true);
+    });
+    historyRowEl.appendChild(cell);
+  }
+
   const undoLocal = () => {
     if (localHistoryIndex <= 0) return;
     localHistoryIndex--;
@@ -672,12 +689,40 @@ export function openColorPickerModal(
     setFromRgb({ r, g, b }, "external", false);
   };
 
+  const positionNextToHud = () => {
+    const modalRect = modal.getBoundingClientRect();
+    const vpRect = hub.ui.viewport.getBoundingClientRect();
+    const hudEl = hub.ui.viewport.querySelector<HTMLElement>(
+      ".pryma-viewport-color-hud"
+    );
+    const hudRect = hudEl ? hudEl.getBoundingClientRect() : null;
+    const gap = 10;
+
+    let left: number;
+    let top: number;
+    if (hudRect && hudRect.width > 0 && hudRect.height > 0) {
+      left = hudRect.left - modalRect.width - gap;
+      top = hudRect.bottom - modalRect.height;
+    } else {
+      left = vpRect.right - modalRect.width - 12;
+      top = vpRect.bottom - modalRect.height - 12;
+    }
+
+    left = Math.max(8, Math.min(window.innerWidth - modalRect.width - 8, left));
+    top = Math.max(8, Math.min(window.innerHeight - modalRect.height - 8, top));
+    modal.style.left = `${Math.round(left)}px`;
+    modal.style.top = `${Math.round(top)}px`;
+  };
+
   const cleanup = () => {
     unsubWillChange();
     unsubTabsChanged();
-    window.removeEventListener("keydown", onKeyDown, true);
-    detachDrag();
-    modal.remove();
+    window.removeEventListener("resize", positionNextToHud);
+    overlay.removeEventListener("pointerdown", onOverlayPointerDown);
+    overlay.removeEventListener("pointerup", onOverlayPointerUp);
+    overlay.removeEventListener("pointercancel", onOverlayPointerCancel);
+    detachGuards();
+    overlay.remove();
     activeColorModal = null;
     hub.isGlobalHistoryLocked = false;
   };
@@ -688,6 +733,12 @@ export function openColorPickerModal(
   };
 
   const commit = () => {
+    if (document.activeElement === hexInput) {
+      const parsed = parseColorText(hexInput.value);
+      if (parsed) {
+        setFromRgb(parsed, "external", false);
+      }
+    }
     const before = (initialColor | 0xff000000) >>> 0;
     const after = workingColor;
     cleanup();
@@ -720,42 +771,68 @@ export function openColorPickerModal(
       },
     };
     hub.history.execute(cmd);
+    hub.events.emit("color:used", { color: after });
   };
 
-  cancelBtn.addEventListener("click", cancel);
-  okBtn.addEventListener("click", commit);
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+  // Clicking outside the panel on the transparent blocking overlay confirms and closes.
+  // Absorb both pointerdown and pointerup so nothing draws or clicks underneath.
+  let pressedOverlay = false;
+  const onOverlayPointerDown = (e: PointerEvent) => {
+    if (e.target === overlay && e.button === 0) {
       e.preventDefault();
       e.stopPropagation();
-      cancel();
-      return;
+      pressedOverlay = true;
     }
+  };
+  const onOverlayPointerUp = (e: PointerEvent) => {
+    if (!pressedOverlay) return;
+    pressedOverlay = false;
+    if (e.target === overlay && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    }
+  };
+  const onOverlayPointerCancel = () => {
+    pressedOverlay = false;
+  };
+  overlay.addEventListener("pointerdown", onOverlayPointerDown);
+  overlay.addEventListener("pointerup", onOverlayPointerUp);
+  overlay.addEventListener("pointercancel", onOverlayPointerCancel);
+
+  const onKeyDown = (e: KeyboardEvent): boolean => {
     if (e.key === "Enter" && !(document.activeElement instanceof HTMLButtonElement)) {
       e.preventDefault();
       e.stopPropagation();
       commit();
-      return;
+      return true;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.shiftKey) {
-        redoLocal();
-      } else {
-        undoLocal();
+    if (!isInputFocused(e.target)) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          redoLocal();
+        } else {
+          undoLocal();
+        }
+        return true;
       }
-      return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        e.stopPropagation();
+        redoLocal();
+        return true;
+      }
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
-      e.preventDefault();
-      e.stopPropagation();
-      redoLocal();
-    }
+    return false;
   };
 
-  window.addEventListener("keydown", onKeyDown, true);
+  const detachGuards = attachBlockingModalGuards(overlay, modal, {
+    onEscape: cancel,
+    allowInputKeys: true,
+    onKeyDown,
+  });
   const unsubWillChange = hub.events.on("tabs:will-change", () => {
     cancel();
   });
@@ -766,16 +843,8 @@ export function openColorPickerModal(
   });
 
   syncAllUI();
-
-  const defaultPos = getViewportBottomRightPos(hub.ui.viewport, modal);
-  const detachDrag = attachFloatingWindowDrag(
-    modal,
-    titleEl,
-    lastColorModalPos ?? defaultPos,
-    (pos) => {
-      lastColorModalPos = pos;
-    }
-  );
+  positionNextToHud();
+  window.addEventListener("resize", positionNextToHud);
 
   modal.focus();
 }

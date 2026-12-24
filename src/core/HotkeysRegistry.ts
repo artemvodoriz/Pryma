@@ -75,7 +75,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   { id: "timeline.next-frame", category: "Timeline", label: "Next Frame", defaultCombo: "Period", moduleId: "mod-timeline" },
 ];
 
-const STORAGE_HOTKEYS_KEY = "pryma:hotkeys";
+export const STORAGE_HOTKEYS_KEY = "pryma:hotkeys";
 const IS_MAC =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 

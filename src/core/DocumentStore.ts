@@ -20,6 +20,8 @@ import {
 import { rasterizeShapeLayerData } from "./shapeRasterizer";
 import {
   DEFAULT_GUIDE_COLOR,
+  MAX_COLOR_HISTORY,
+  normalizeColorHistory,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
@@ -1000,6 +1002,20 @@ export class DocumentStore {
     });
   }
 
+  recordColorHistory(color: PackedColor): void {
+    const opaque = (color | 0xff000000) >>> 0;
+    const list = this.state.colorHistory;
+    if (list[0] === opaque) return;
+    const existingIdx = list.indexOf(opaque);
+    if (existingIdx > 0) {
+      list.splice(existingIdx, 1);
+    }
+    list.unshift(opaque);
+    if (list.length > MAX_COLOR_HISTORY) {
+      list.length = MAX_COLOR_HISTORY;
+    }
+  }
+
   markDirty(rect?: Rect): void {
     this.events.emit("document:dirty", { rect });
   }
@@ -1169,6 +1185,7 @@ export class DocumentStore {
       selectionBounds: null,
       primaryColor: DEFAULT_PRIMARY,
       secondaryColor: DEFAULT_SECONDARY,
+      colorHistory: normalizeColorHistory([]),
       tabColor: null,
       camera: null,
       rulers: {

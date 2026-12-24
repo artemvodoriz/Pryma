@@ -375,6 +375,7 @@ interface BlockingModalEntry {
   overlay: HTMLElement;
   modal: HTMLElement;
   onEscape?: () => void;
+  onKeyDown?: (e: KeyboardEvent) => boolean;
   allowInputKeys: boolean;
 }
 
@@ -434,6 +435,10 @@ export function initBlockingModalKeyGuard(): void {
       const insideModal =
         e.target instanceof Node && top.modal.contains(e.target);
 
+      if (top.onKeyDown?.(e)) {
+        return;
+      }
+
       if (top.allowInputKeys && insideModal && isInputFocused(e.target)) {
         return;
       }
@@ -478,6 +483,7 @@ export function attachBlockingModalGuards(
   modal: HTMLElement,
   options: {
     onEscape?: () => void;
+    onKeyDown?: (e: KeyboardEvent) => boolean;
     allowInputKeys?: boolean;
   } = {}
 ): () => void {
@@ -490,6 +496,7 @@ export function attachBlockingModalGuards(
     overlay,
     modal,
     onEscape: options.onEscape,
+    onKeyDown: options.onKeyDown,
     allowInputKeys: Boolean(options.allowInputKeys),
   };
   blockingModalStack.push(entry);

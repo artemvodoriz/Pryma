@@ -17,7 +17,7 @@ interface RegisteredPanel {
   headerEl: HTMLElement | null;
 }
 
-const STORAGE_KEY = "pryma.rightDockLayout.v1";
+export const STORAGE_RIGHT_DOCK_KEY = "pryma.rightDockLayout.v1";
 const MIN_DOCK_WIDTH = 240;
 const MAX_DOCK_WIDTH = 520;
 
@@ -715,7 +715,7 @@ export class RightDockManager {
 
   private loadLayout(): SavedDockLayout {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_RIGHT_DOCK_KEY);
       if (!raw) return { iconOrder: [], pinnedOrder: [] };
       const parsed = JSON.parse(raw) as Partial<SavedDockLayout>;
       return {
@@ -735,7 +735,7 @@ export class RightDockManager {
         pinnedOrder: [...this.pinnedOrder],
         dockWidth: this.dockWidth,
       };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(STORAGE_RIGHT_DOCK_KEY, JSON.stringify(data));
     } catch {
       // Ignore storage quota errors
     }
