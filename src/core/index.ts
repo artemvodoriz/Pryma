@@ -283,6 +283,7 @@ export {
   setOnionSkinPrefs,
   setUiColorScheme,
   STORAGE_ONION_SKIN_KEY,
+  STORAGE_PRESSURE_PREFS_KEY,
   STORAGE_TIMELINE_HEIGHT_KEY,
   STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   UI_COLORS,
@@ -382,6 +383,7 @@ export {
   type UpdateProgress,
   type UpdateProvider,
   type ViewportCamera,
+  type ViewportPointerCoalescedSample,
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "./types";

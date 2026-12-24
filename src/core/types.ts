@@ -331,6 +331,7 @@ let activeUiColorScheme: UiColorScheme = "pastel";
 export const STORAGE_ONION_SKIN_KEY = "pryma:onion-skin-prefs";
 export const STORAGE_TIMELINE_HEIGHT_KEY = "pryma:timeline-height";
 export const STORAGE_TIMELINE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
+export const STORAGE_PRESSURE_PREFS_KEY = "pryma:pressure-prefs";
 
 export const ONION_SKIN_COLOR_PAIRS: Record<
   OnionSkinColorPreset,
@@ -1021,6 +1022,15 @@ export interface AirbrushParams {
 
 export type PixelGridMode = "auto" | "on" | "off";
 
+export interface ViewportPointerCoalescedSample {
+  /** Pixel X in document space (floored integer) */
+  x: number;
+  /** Pixel Y in document space (floored integer) */
+  y: number;
+  /** Normalized raw pointer pressure (0..1) */
+  pressure: number;
+}
+
 export interface ViewportPointerPayload {
   /** Pixel X in document space (floored integer) */
   x: number;
@@ -1040,6 +1050,12 @@ export interface ViewportPointerPayload {
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
+  /** Raw PointerEvent pressure (0..1) */
+  pressure?: number;
+  /** PointerEvent pointerType ("mouse" | "pen" | "touch") */
+  pointerType?: string;
+  /** High-frequency coalesced pen samples for smooth pressure transitions */
+  coalesced?: ViewportPointerCoalescedSample[];
 }
 
 export type SelectionPreview =
@@ -1152,6 +1168,7 @@ export interface CoreEventMap {
   "tool:changed": { toolId: ToolId; temporary: boolean };
   "tool:select": { toolId: ToolId };
   "tool:brush-size": { size: number };
+  "tool:pressure-size": { size: number | null };
   "tool:brush-shape": { shape: BrushShape };
   "tool:brush-opacity": { opacity: number };
   "tool:airbrush-params": AirbrushParams;

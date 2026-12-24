@@ -23,6 +23,7 @@ import {
   sampleReferenceColorAt,
   setIcon,
   shiftLayerNonDestructive,
+  STORAGE_PRESSURE_PREFS_KEY,
   syncUnifiedToLayer,
   translateShapeItem,
   translateShapeLayerData,
@@ -67,6 +68,15 @@ import {
   type FloodFillSectorClip,
   type Point,
 } from "./pixelOps";
+import {
+  computeEffectiveBrushSize,
+  lerpBrushSize,
+  loadPressurePrefs,
+  normalizePressure,
+  savePressurePrefs,
+  smoothPressure,
+  type PressureToolPrefs,
+} from "./pressureMath";
 import {
   buildLassoMask,
   buildRectMask,
@@ -130,6 +140,11 @@ export class ToolsModule implements PrymaModule {
   private airbrushTimer: number | null = null;
   private pixelPerfect = true;
   private eraserPixelPerfect = true;
+  private pressurePrefs: PressureToolPrefs = {
+    pencil: false,
+    eraser: false,
+    airbrush: false,
+  };
   private selectionMode: SelectionMode = "replace";
 
   private readonly buttonMap = new Map<ToolId, HTMLButtonElement>();
@@ -148,6 +163,7 @@ export class ToolsModule implements PrymaModule {
   private opacityInput!: HTMLInputElement;
   private buildUpSwitch!: ToggleSwitchHandle;
   private ppSwitch!: ToggleSwitchHandle;
+  private pressureSwitch!: ToggleSwitchHandle;
   private bucketMode: "fill" | "replace" = "fill";
   private bucketModeGroup!: HTMLElement;
   private readonly bucketModeButtons = new Map<
@@ -216,8 +232,13 @@ export class ToolsModule implements PrymaModule {
   }> = [];
   private strokeColor: PackedColor = 0;
   private strokeOrigin: Point = { x: 0, y: 0 };
+  private strokeOriginSize = 1;
   private strokeIsShiftClickLine = false;
   private strokeLastPoint: Point = { x: 0, y: 0 };
+  private strokeLastEffectiveSize = 1;
+  private strokePressureActive = false;
+  private strokeRawPressure = 1;
+  private lastEmittedPressureSize: number | null = null;
   private strokeRawPath: Point[] = [];
   private strokeDirty: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
   private lastStrokeEnd: { targetKey: string; point: Point } | null = null;
@@ -285,6 +306,7 @@ export class ToolsModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
+    this.pressurePrefs = loadPressurePrefs(STORAGE_PRESSURE_PREFS_KEY);
     this.mountToolbar();
     this.mountOptions();
 
@@ -493,6 +515,16 @@ export class ToolsModule implements PrymaModule {
       },
     });
 
+    this.pressureSwitch = createToggleSwitch({
+      label: "Pressure",
+      checked: this.getPressureEnabledForTool(this.activeTool),
+      title: "Scale brush size with pen pressure (max = current Size)",
+      onChange: (checked) => {
+        const target = this.isTemporaryTool ? this.primaryTool : this.activeTool;
+        this.setPressureEnabledForTool(target, checked);
+      },
+    });
+
     this.buildUpSwitch = createToggleSwitch({
       label: "Airbrush",
       checked: this.airbrushBuildUp,
@@ -660,6 +692,7 @@ export class ToolsModule implements PrymaModule {
       this.softnessGroup,
       this.buildUpSwitch.row,
       this.ppSwitch.row,
+      this.pressureSwitch.row,
       this.bucketModeGroup,
       this.bucketContiguousSwitch.row,
       this.selModeGroup,
@@ -1225,6 +1258,10 @@ export class ToolsModule implements PrymaModule {
     const showSel = optionsTool === "marquee" || optionsTool === "lasso";
 
     this.sizeGroup.style.display = showAnyBrush ? "flex" : "none";
+    this.pressureSwitch.row.style.display = showAnyBrush ? "flex" : "none";
+    if (showAnyBrush) {
+      this.pressureSwitch.setChecked(this.getPressureEnabledForTool(optionsTool));
+    }
     this.shapeGroup.style.display = showSolidBrush ? "flex" : "none";
     this.airShapeGroup.style.display = showAirbrush ? "flex" : "none";
     this.angleGroup.style.display =
@@ -1292,6 +1329,33 @@ export class ToolsModule implements PrymaModule {
     if (toolId === "eraser") return this.eraserSize;
     if (toolId === "airbrush") return this.airbrushSize;
     return this.pencilSize;
+  }
+
+  private getPressureEnabledForTool(toolId: ToolId = this.activeTool): boolean {
+    if (toolId === "eraser") return this.pressurePrefs.eraser;
+    if (toolId === "airbrush") return this.pressurePrefs.airbrush;
+    if (toolId === "pencil") return this.pressurePrefs.pencil;
+    return false;
+  }
+
+  private setPressureEnabledForTool(toolId: ToolId, enabled: boolean): void {
+    if (toolId === "eraser") {
+      this.pressurePrefs.eraser = enabled;
+    } else if (toolId === "airbrush") {
+      this.pressurePrefs.airbrush = enabled;
+    } else if (toolId === "pencil") {
+      this.pressurePrefs.pencil = enabled;
+    } else {
+      return;
+    }
+    savePressurePrefs(STORAGE_PRESSURE_PREFS_KEY, this.pressurePrefs);
+    this.pressureSwitch.setChecked(enabled);
+  }
+
+  private emitPressureSize(size: number | null): void {
+    if (this.lastEmittedPressureSize === size) return;
+    this.lastEmittedPressureSize = size;
+    this.hub.events.emit("tool:pressure-size", { size });
   }
 
   private get brushSize(): number {
@@ -2199,6 +2263,22 @@ export class ToolsModule implements PrymaModule {
     this.strokeLastPoint = { x: e.x, y: e.y };
     this.strokeDirty = null;
 
+    const pressureEnabled = this.getPressureEnabledForTool(this.activeTool);
+    const isPen = e.pointerType === "pen";
+    this.strokePressureActive = pressureEnabled && isPen && this.brushSize > 1;
+    const normPressure = normalizePressure(
+      e.pressure,
+      e.pointerType,
+      pressureEnabled && isPen
+    );
+    this.strokeRawPressure = normPressure;
+    const initialSize = this.strokePressureActive
+      ? computeEffectiveBrushSize(this.brushSize, normPressure)
+      : this.brushSize;
+    this.strokeOriginSize = initialSize;
+    this.strokeLastEffectiveSize = initialSize;
+    this.emitPressureSize(this.strokePressureActive ? initialSize : null);
+
     const targetKey = layers.map((l) => l.id).join(",");
     if (
       e.shiftKey &&
@@ -2223,7 +2303,12 @@ export class ToolsModule implements PrymaModule {
           );
       this.strokeRawPath = linePts;
       for (let i = 0; i < layers.length; i++) {
-        this.stampPoints(layers[i].pixels, linePts, this.strokeTargets[i]);
+        this.stampPoints(
+          layers[i].pixels,
+          linePts,
+          this.strokeTargets[i],
+          initialSize
+        );
         if (offCanvas && this.strokeTargets[i].unified) {
           syncUnifiedToLayer(
             this.strokeTargets[i].unified!,
@@ -2241,9 +2326,21 @@ export class ToolsModule implements PrymaModule {
       this.strokeRawPath = [{ x: e.x, y: e.y }];
       for (let i = 0; i < layers.length; i++) {
         if (isAirbrush) {
-          this.stampAirbrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+          this.stampAirbrushAt(
+            layers[i].pixels,
+            e.x,
+            e.y,
+            this.strokeTargets[i],
+            initialSize
+          );
         } else {
-          this.stampBrushAt(layers[i].pixels, e.x, e.y, this.strokeTargets[i]);
+          this.stampBrushAt(
+            layers[i].pixels,
+            e.x,
+            e.y,
+            this.strokeTargets[i],
+            initialSize
+          );
         }
         if (offCanvas && this.strokeTargets[i].unified) {
           syncUnifiedToLayer(
@@ -2289,11 +2386,35 @@ export class ToolsModule implements PrymaModule {
             })();
       this.strokeRawPath = linePts;
       const state = this.hub.doc.getState();
+      let lineSizes: number | number[] = this.brushSize;
+      if (this.strokePressureActive) {
+        const norm = normalizePressure(e.pressure, e.pointerType, true);
+        this.strokeRawPressure = smoothPressure(this.strokeRawPressure, norm);
+        const endSize = computeEffectiveBrushSize(
+          this.brushSize,
+          this.strokeRawPressure
+        );
+        this.strokeLastEffectiveSize = endSize;
+        this.emitPressureSize(endSize);
+        if (linePts.length > 0) {
+          const maxLen = Math.max(1, linePts.length - 1);
+          lineSizes = linePts.map((_, idx) =>
+            lerpBrushSize(
+              this.strokeOriginSize,
+              endSize,
+              idx / maxLen,
+              this.brushSize
+            )
+          );
+        } else {
+          lineSizes = endSize;
+        }
+      }
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
         this.resetStrokeTargetToStart(target, layer);
-        this.stampPoints(layer.pixels, linePts, target);
+        this.stampPoints(layer.pixels, linePts, target, lineSizes);
         if (this.strokeOffCanvas && target.unified) {
           syncUnifiedToLayer(target.unified, layer, state.width, state.height);
         }
@@ -2304,61 +2425,132 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    if (e.x === this.strokeLastPoint.x && e.y === this.strokeLastPoint.y) {
-      return;
-    }
-
-    const segment = bresenhamLine(
-      this.strokeLastPoint.x,
-      this.strokeLastPoint.y,
-      e.x,
-      e.y
-    );
+    const samples =
+      this.strokePressureActive && e.coalesced && e.coalesced.length > 1
+        ? e.coalesced
+        : [{ x: e.x, y: e.y, pressure: e.pressure ?? 1 }];
     const state = this.hub.doc.getState();
-
     const usePixelPerfect =
       (this.activeTool === "pencil" && this.pixelPerfect) ||
       (this.activeTool === "eraser" && this.eraserPixelPerfect);
+    let anyChanged = false;
 
-    if (usePixelPerfect && this.brushSize === 1) {
-      for (let i = 1; i < segment.length; i++) {
-        this.strokeRawPath.push(segment[i]);
+    for (const sample of samples) {
+      let nextSize = this.brushSize;
+      if (this.strokePressureActive) {
+        const norm = normalizePressure(sample.pressure, "pen", true);
+        this.strokeRawPressure = smoothPressure(this.strokeRawPressure, norm);
+        nextSize = computeEffectiveBrushSize(
+          this.brushSize,
+          this.strokeRawPressure
+        );
+        this.emitPressureSize(nextSize);
       }
-      this.strokeDirty = null;
-      const filtered = filterPixelPerfect(this.strokeRawPath);
-      for (const target of this.strokeTargets) {
-        const layer = this.hub.doc.findNode(target.layerId);
-        if (!layer || layer.kind !== "layer") continue;
-        this.resetStrokeTargetToStart(target, layer);
-        this.stampPoints(layer.pixels, filtered, target);
-        if (this.strokeOffCanvas && target.unified) {
-          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+
+      if (
+        sample.x === this.strokeLastPoint.x &&
+        sample.y === this.strokeLastPoint.y
+      ) {
+        if (
+          this.strokePressureActive &&
+          nextSize !== this.strokeLastEffectiveSize
+        ) {
+          for (const target of this.strokeTargets) {
+            const layer = this.hub.doc.findNode(target.layerId);
+            if (!layer || layer.kind !== "layer") continue;
+            if (this.activeTool === "airbrush") {
+              this.stampAirbrushAt(
+                layer.pixels,
+                sample.x,
+                sample.y,
+                target,
+                nextSize
+              );
+            } else {
+              this.stampBrushAt(
+                layer.pixels,
+                sample.x,
+                sample.y,
+                target,
+                nextSize
+              );
+            }
+            if (this.strokeOffCanvas && target.unified) {
+              syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+            }
+          }
+          this.strokeLastEffectiveSize = nextSize;
+          anyChanged = true;
+        }
+        continue;
+      }
+
+      const segment = bresenhamLine(
+        this.strokeLastPoint.x,
+        this.strokeLastPoint.y,
+        sample.x,
+        sample.y
+      );
+
+      if (usePixelPerfect && this.brushSize === 1) {
+        for (let i = 1; i < segment.length; i++) {
+          this.strokeRawPath.push(segment[i]);
+        }
+        this.strokeDirty = null;
+        const filtered = filterPixelPerfect(this.strokeRawPath);
+        for (const target of this.strokeTargets) {
+          const layer = this.hub.doc.findNode(target.layerId);
+          if (!layer || layer.kind !== "layer") continue;
+          this.resetStrokeTargetToStart(target, layer);
+          this.stampPoints(layer.pixels, filtered, target, 1);
+          if (this.strokeOffCanvas && target.unified) {
+            syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+          }
+        }
+      } else {
+        const size0 = this.strokeLastEffectiveSize;
+        const size1 = nextSize;
+        const maxLen = Math.max(1, segment.length - 1);
+        const step =
+          this.activeTool === "airbrush" && this.airbrushBuildUp
+            ? Math.max(1, Math.floor(Math.min(size0, size1) / 4))
+            : 1;
+        const sampledSegment: Point[] = [];
+        const sampledSizes: number[] = [];
+        for (let idx = 0; idx < segment.length; idx++) {
+          if (
+            step > 1 &&
+            (idx === 0 || (idx % step !== 0 && idx !== segment.length - 1))
+          ) {
+            continue;
+          }
+          sampledSegment.push(segment[idx]);
+          sampledSizes.push(
+            this.strokePressureActive
+              ? lerpBrushSize(size0, size1, idx / maxLen, this.brushSize)
+              : this.brushSize
+          );
+        }
+        for (const target of this.strokeTargets) {
+          const layer = this.hub.doc.findNode(target.layerId);
+          if (!layer || layer.kind !== "layer") continue;
+          this.stampPoints(layer.pixels, sampledSegment, target, sampledSizes);
+          if (this.strokeOffCanvas && target.unified) {
+            syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+          }
         }
       }
-      this.hub.doc.markDirty();
-    } else {
-      const step =
-        this.activeTool === "airbrush" && this.airbrushBuildUp
-          ? Math.max(1, Math.floor(this.brushSize / 4))
-          : 1;
-      const sampledSegment =
-        step > 1
-          ? segment.filter((_, idx) => idx > 0 && (idx % step === 0 || idx === segment.length - 1))
-          : segment;
-      for (const target of this.strokeTargets) {
-        const layer = this.hub.doc.findNode(target.layerId);
-        if (!layer || layer.kind !== "layer") continue;
-        this.stampPoints(layer.pixels, sampledSegment, target);
-        if (this.strokeOffCanvas && target.unified) {
-          syncUnifiedToLayer(target.unified, layer, state.width, state.height);
-        }
-      }
+
+      this.strokeLastPoint = { x: sample.x, y: sample.y };
+      this.strokeLastEffectiveSize = nextSize;
+      anyChanged = true;
+    }
+
+    if (anyChanged) {
       this.hub.doc.markDirty(
         this.strokeOffCanvas ? undefined : (this.getDirtyRect() ?? undefined)
       );
     }
-
-    this.strokeLastPoint = { x: e.x, y: e.y };
   }
 
   private finishStroke(): void {
@@ -2532,7 +2724,8 @@ export class ToolsModule implements PrymaModule {
           layer.pixels,
           this.strokeLastPoint.x,
           this.strokeLastPoint.y,
-          target
+          target,
+          this.strokeLastEffectiveSize
         );
         if (this.strokeOffCanvas && target.unified) {
           syncUnifiedToLayer(target.unified, layer, state.width, state.height);
@@ -2554,6 +2747,11 @@ export class ToolsModule implements PrymaModule {
   private cancelStroke(): void {
     this.stopAirbrushTimer();
     this.isDrawing = false;
+    this.strokePressureActive = false;
+    this.strokeRawPressure = 1;
+    this.strokeOriginSize = this.brushSize;
+    this.strokeLastEffectiveSize = this.brushSize;
+    this.emitPressureSize(null);
     this.strokeOffCanvas = false;
     this.strokeSymmetry = null;
     this.strokeSymmetrySector = 0;
@@ -2796,6 +2994,15 @@ export class ToolsModule implements PrymaModule {
         },
       });
 
+      const pressureMenuSwitch = createToggleSwitch({
+        label: "Pressure",
+        checked: this.getPressureEnabledForTool("airbrush"),
+        title: "Scale brush size with pen pressure (max = current Size)",
+        onChange: (checked) => {
+          this.setPressureEnabledForTool("airbrush", checked);
+        },
+      });
+
       menu.append(
         title,
         shapeRow,
@@ -2803,7 +3010,8 @@ export class ToolsModule implements PrymaModule {
         sizeRowObj.row,
         opRowObj.row,
         softRowObj.row,
-        buildSwitch.row
+        buildSwitch.row,
+        pressureMenuSwitch.row
       );
     } else {
       const ppMenuSwitch = createToggleSwitch({
@@ -2822,7 +3030,23 @@ export class ToolsModule implements PrymaModule {
           this.ppSwitch.setChecked(checked);
         },
       });
-      menu.append(title, shapeRow, sizeRowObj.row, opRowObj.row, ppMenuSwitch.row);
+      const targetTool = this.activeTool === "eraser" ? "eraser" : "pencil";
+      const pressureMenuSwitch = createToggleSwitch({
+        label: "Pressure",
+        checked: this.getPressureEnabledForTool(targetTool),
+        title: "Scale brush size with pen pressure (max = current Size)",
+        onChange: (checked) => {
+          this.setPressureEnabledForTool(targetTool, checked);
+        },
+      });
+      menu.append(
+        title,
+        shapeRow,
+        sizeRowObj.row,
+        opRowObj.row,
+        ppMenuSwitch.row,
+        pressureMenuSwitch.row
+      );
     }
     document.body.appendChild(menu);
 
@@ -2856,14 +3080,17 @@ export class ToolsModule implements PrymaModule {
   private stampPoints(
     pixels: Uint32Array,
     points: Point[],
-    target: ToolsModule["strokeTargets"][number]
+    target: ToolsModule["strokeTargets"][number],
+    sizeOrSizes: number | number[] = this.brushSize
   ): void {
     const isAirbrush = this.activeTool === "airbrush";
+    const isArray = Array.isArray(sizeOrSizes);
     for (let i = 0; i < points.length; i++) {
+      const s = isArray ? sizeOrSizes[i] : sizeOrSizes;
       if (isAirbrush) {
-        this.stampAirbrushAt(pixels, points[i].x, points[i].y, target);
+        this.stampAirbrushAt(pixels, points[i].x, points[i].y, target, s);
       } else {
-        this.stampBrushAt(pixels, points[i].x, points[i].y, target);
+        this.stampBrushAt(pixels, points[i].x, points[i].y, target, s);
       }
     }
   }
@@ -2872,11 +3099,12 @@ export class ToolsModule implements PrymaModule {
     pixels: Uint32Array,
     cx: number,
     cy: number,
-    target: ToolsModule["strokeTargets"][number]
+    target: ToolsModule["strokeTargets"][number],
+    size: number = this.brushSize
   ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
-    const s = this.brushSize;
+    const s = Math.max(1, Math.round(size));
     const half = Math.floor((s - 1) / 2);
     const xBase = cx - half;
     const yBase = cy - half;
@@ -3012,11 +3240,12 @@ export class ToolsModule implements PrymaModule {
     pixels: Uint32Array,
     cx: number,
     cy: number,
-    target: ToolsModule["strokeTargets"][number]
+    target: ToolsModule["strokeTargets"][number],
+    size: number = this.brushSize
   ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
-    const s = this.brushSize;
+    const s = Math.max(1, Math.round(size));
     const half = Math.floor((s - 1) / 2);
     const xBase = cx - half;
     const yBase = cy - half;

@@ -1,7 +1,8 @@
+mod tablet_pressure;
 mod webp_encoder;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -294,6 +295,10 @@ pub fn run() {
 
         let menu = Menu::with_items(handle, &[&app_menu, &edit_menu])?;
         app.set_menu(menu)?;
+      }
+
+      if let Some(main_window) = app.get_webview_window("main") {
+        tablet_pressure::install(main_window);
       }
 
       if cfg!(debug_assertions) {

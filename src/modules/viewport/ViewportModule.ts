@@ -196,6 +196,7 @@ export class ViewportModule implements PrymaModule {
   private showActivePixelIndicator = false;
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
+  private activePressureSize: number | null = null;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
   private airbrushParams: AirbrushParams = {
@@ -515,6 +516,38 @@ export class ViewportModule implements PrymaModule {
     this.scheduleRender();
   }
 
+  private readNativeTablet(e: PointerEvent): {
+    pointerType: string;
+    pressure: number;
+    fromNative: boolean;
+  } {
+    // Prefer standard Web PointerEvent when the WebView already exposes a real pen.
+    if (e.pointerType === "pen") {
+      return {
+        pointerType: "pen",
+        pressure: e.pressure,
+        fromNative: false,
+      };
+    }
+    const native = (
+      window as unknown as {
+        __prymaTablet?: { pen?: boolean; p?: number };
+      }
+    ).__prymaTablet;
+    if (native?.pen && typeof native.p === "number" && Number.isFinite(native.p)) {
+      return {
+        pointerType: "pen",
+        pressure: native.p,
+        fromNative: true,
+      };
+    }
+    return {
+      pointerType: e.pointerType,
+      pressure: e.pressure,
+      fromNative: false,
+    };
+  }
+
   private bindEvents(): void {
     const onDocumentCreated = () => {
       this.allocateOffscreenBuffers();
@@ -551,7 +584,10 @@ export class ViewportModule implements PrymaModule {
     };
 
     this.unsubscribers.push(
-      this.hub.events.on("document:created", onDocumentCreated),
+      this.hub.events.on("document:created", () => {
+        this.activePressureSize = null;
+        onDocumentCreated();
+      }),
       this.hub.events.on("document:dirty", onDocumentDirty),
       this.hub.events.on("timeline:frame-changed", onDocumentDirty),
       this.hub.events.on("timeline:changed", onDocumentDirty),
@@ -587,6 +623,7 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
         this.isTemporaryTool = temporary;
+        this.activePressureSize = null;
         if (toolId !== "move") {
           this.hoveredGuideId = null;
           this.guideHoverCursor = null;
@@ -654,6 +691,13 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("tool:brush-size", ({ size }) => {
         this.brushSize = Math.max(1, size);
         this.scheduleRender();
+      }),
+      this.hub.events.on("tool:pressure-size", ({ size }) => {
+        const next = size === null ? null : Math.max(1, Math.round(size));
+        if (this.activePressureSize !== next) {
+          this.activePressureSize = next;
+          this.scheduleRender();
+        }
       }),
       this.hub.events.on("tool:brush-shape", ({ shape }) => {
         this.brushShape = shape;
@@ -881,6 +925,7 @@ export class ViewportModule implements PrymaModule {
       }
       this.canvas.setPointerCapture(e.pointerId);
       const { px, py, exactX, exactY } = this.clientToDocCoords(e.clientX, e.clientY);
+      const nativeTablet = this.readNativeTablet(e);
       this.hub.events.emit("viewport:pointerdown", {
         x: px,
         y: py,
@@ -894,6 +939,8 @@ export class ViewportModule implements PrymaModule {
         altKey: e.altKey,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
+        pressure: nativeTablet.pressure,
+        pointerType: nativeTablet.pointerType,
       });
     };
 
@@ -935,6 +982,21 @@ export class ViewportModule implements PrymaModule {
         this.scheduleRender();
       }
       const { px, py, exactX, exactY } = this.clientToDocCoords(e.clientX, e.clientY);
+      const nativeTablet = this.readNativeTablet(e);
+      let coalesced: Array<{ x: number; y: number; pressure: number }> | undefined;
+      if (
+        !nativeTablet.fromNative &&
+        e.pointerType === "pen" &&
+        typeof e.getCoalescedEvents === "function"
+      ) {
+        const rawEvents = e.getCoalescedEvents();
+        if (rawEvents.length > 1) {
+          coalesced = rawEvents.map((ev) => {
+            const pt = this.clientToDocCoords(ev.clientX, ev.clientY);
+            return { x: pt.px, y: pt.py, pressure: ev.pressure };
+          });
+        }
+      }
       this.hub.events.emit("viewport:pointermove", {
         x: px,
         y: py,
@@ -948,6 +1010,9 @@ export class ViewportModule implements PrymaModule {
         altKey: e.altKey,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
+        pressure: nativeTablet.pressure,
+        pointerType: nativeTablet.pointerType,
+        coalesced,
       });
     };
 
@@ -976,6 +1041,7 @@ export class ViewportModule implements PrymaModule {
       }
 
       const { px, py, exactX, exactY } = this.clientToDocCoords(e.clientX, e.clientY);
+      const nativeTablet = this.readNativeTablet(e);
       this.hub.events.emit("viewport:pointerup", {
         x: px,
         y: py,
@@ -989,6 +1055,8 @@ export class ViewportModule implements PrymaModule {
         altKey: e.altKey,
         ctrlKey: e.ctrlKey,
         metaKey: e.metaKey,
+        pressure: nativeTablet.pressure,
+        pointerType: nativeTablet.pointerType,
       });
     };
 
@@ -1978,6 +2046,7 @@ export class ViewportModule implements PrymaModule {
           ctx.rect(drawX, drawY, docW * this.zoom, docH * this.zoom);
           ctx.clip();
         }
+        const liveBrushSize = this.activePressureSize ?? this.brushSize;
         if (this.activeTool === "airbrush") {
           this.renderAirbrushPreview(
             ctx,
@@ -1985,11 +2054,11 @@ export class ViewportModule implements PrymaModule {
             drawY,
             this.cursorPx,
             this.cursorPy,
-            this.brushSize,
+            liveBrushSize,
             state.primaryColor
           );
         } else {
-          const size = showBrush ? this.brushSize : 1;
+          const size = showBrush ? liveBrushSize : 1;
           const shape = showBrush ? this.brushShape : "square";
           const previewMode =
             this.activeTool === "pencil"

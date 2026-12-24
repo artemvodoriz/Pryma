@@ -1,5 +1,6 @@
 import {
   isShapeLayer,
+  STORAGE_PRESSURE_PREFS_KEY,
   type CoreEventMap,
   type PrymaHub,
   type PrymaModule,
@@ -21,6 +22,8 @@ const FOCUS_EVENTS = new Set<string>([
   "viewport:pointerdown",
   "viewport:pointerup",
   "tool:changed",
+  "tool:brush-size",
+  "tool:pressure-size",
   "layer:selected",
   "layer:updated",
   "layer:added",
@@ -71,12 +74,31 @@ export class DebugModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private panelEl!: HTMLElement;
+  private pressureBoxEl!: HTMLElement;
+  private pressureBarFillEl!: HTMLElement;
+  private pressureTextEl!: HTMLElement;
+  private pressureNativeEl!: HTMLElement;
+  private pressureToolEl!: HTMLElement;
   private listEl!: HTMLElement;
   private countEl!: HTMLElement;
   private pauseBtn!: HTMLButtonElement;
   private copyBtn!: HTMLButtonElement;
   private moveToggle!: HTMLInputElement;
   private allToggle!: HTMLInputElement;
+
+  private lastRawEvent = "-";
+  private lastRawType = "-";
+  private lastRawPressure = 0;
+  private strokeMinPressure = 0;
+  private strokeMaxPressure = 0;
+  private lastRawButtons = 0;
+  private lastRawTilt = "0,0";
+  private lastRawCoalesced = 0;
+  private seenTypes = new Set<string>();
+  private lastBrushSize: number | null = null;
+  private lastPressureSize: number | null = null;
+  private lastToolId = "-";
+  private pressureRaf = 0;
 
   private entries: DebugEntry[] = [];
   private isPaused = false;
@@ -130,6 +152,29 @@ export class DebugModule implements PrymaModule {
 
     toolbar.append(this.pauseBtn, clearBtn, this.copyBtn);
 
+    // Live raw PointerEvent pressure telemetry box
+    this.pressureBoxEl = document.createElement("div");
+    this.pressureBoxEl.className = "pryma-debug-pressure";
+    const barTrack = document.createElement("div");
+    barTrack.className = "pryma-debug-pressure-bar";
+    this.pressureBarFillEl = document.createElement("div");
+    this.pressureBarFillEl.className = "pryma-debug-pressure-fill";
+    barTrack.appendChild(this.pressureBarFillEl);
+
+    this.pressureTextEl = document.createElement("div");
+    this.pressureTextEl.className = "pryma-debug-pressure-text";
+    this.pressureNativeEl = document.createElement("div");
+    this.pressureNativeEl.className = "pryma-debug-pressure-text";
+    this.pressureToolEl = document.createElement("div");
+    this.pressureToolEl.className = "pryma-debug-pressure-text";
+    this.pressureBoxEl.append(
+      barTrack,
+      this.pressureTextEl,
+      this.pressureNativeEl,
+      this.pressureToolEl
+    );
+    this.updatePressureBox();
+
     // Filter row
     const filters = document.createElement("div");
     filters.className = "pryma-debug-filters";
@@ -166,7 +211,7 @@ export class DebugModule implements PrymaModule {
     this.listEl = document.createElement("div");
     this.listEl.className = "pryma-debug-list";
 
-    this.panelEl.append(toolbar, filters, this.listEl);
+    this.panelEl.append(toolbar, this.pressureBoxEl, filters, this.listEl);
 
     this.hub.ui.registerRightPanel({
       id: "debug",
@@ -181,6 +226,20 @@ export class DebugModule implements PrymaModule {
 
   private bindListeners(): void {
     const unsubAny = this.hub.events.onAny((event, payload) => {
+      if (event === "tool:brush-size") {
+        const p = payload as { size?: number };
+        this.lastBrushSize = typeof p.size === "number" ? p.size : null;
+        this.schedulePressureRender();
+      } else if (event === "tool:pressure-size") {
+        const p = payload as { size?: number | null };
+        this.lastPressureSize = typeof p.size === "number" ? p.size : null;
+        this.schedulePressureRender();
+      } else if (event === "tool:changed") {
+        const p = payload as { toolId?: string };
+        this.lastToolId = String(p.toolId ?? "-");
+        this.schedulePressureRender();
+      }
+
       if (this.isPaused) return;
       if (event === "viewport:cursor" && !this.showMove) return;
       const detail = this.formatEvent(event, payload);
@@ -191,6 +250,38 @@ export class DebugModule implements PrymaModule {
           : "other";
       this.push(event, detail, kind);
     });
+
+    const onRawPointer = (kind: "down" | "move" | "up") => (e: PointerEvent) => {
+      this.lastRawEvent = kind;
+      this.lastRawType = e.pointerType || "(empty)";
+      this.seenTypes.add(this.lastRawType);
+      this.lastRawPressure = Number.isFinite(e.pressure) ? e.pressure : -1;
+      this.lastRawButtons = e.buttons;
+      this.lastRawTilt = `${Math.round(e.tiltX ?? 0)},${Math.round(e.tiltY ?? 0)}`;
+      this.lastRawCoalesced =
+        typeof e.getCoalescedEvents === "function"
+          ? e.getCoalescedEvents().length
+          : 0;
+      if (kind === "down") {
+        this.strokeMinPressure = this.lastRawPressure;
+        this.strokeMaxPressure = this.lastRawPressure;
+      } else if (kind === "move" && e.buttons !== 0) {
+        if (this.lastRawPressure < this.strokeMinPressure) {
+          this.strokeMinPressure = this.lastRawPressure;
+        }
+        if (this.lastRawPressure > this.strokeMaxPressure) {
+          this.strokeMaxPressure = this.lastRawPressure;
+        }
+      }
+      this.schedulePressureRender();
+    };
+
+    const onRawDown = onRawPointer("down");
+    const onRawMove = onRawPointer("move");
+    const onRawUp = onRawPointer("up");
+    window.addEventListener("pointerdown", onRawDown, true);
+    window.addEventListener("pointermove", onRawMove, true);
+    window.addEventListener("pointerup", onRawUp, true);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (this.isPaused) return;
@@ -217,7 +308,13 @@ export class DebugModule implements PrymaModule {
     };
 
     window.addEventListener("keydown", onKeyDown, true);
-    this.unsubscribers.push(unsubAny, () => window.removeEventListener("keydown", onKeyDown, true));
+    this.unsubscribers.push(
+      unsubAny,
+      () => window.removeEventListener("pointerdown", onRawDown, true),
+      () => window.removeEventListener("pointermove", onRawMove, true),
+      () => window.removeEventListener("pointerup", onRawUp, true),
+      () => window.removeEventListener("keydown", onKeyDown, true)
+    );
   }
 
   private formatEvent(event: keyof CoreEventMap, raw: unknown): string {
@@ -232,7 +329,21 @@ export class DebugModule implements PrymaModule {
       ]
         .filter(Boolean)
         .join("+");
-      return `btn=${String(p.button)} px=(${r2(p.x as number)},${r2(p.y as number)}) exact=(${r2(p.exactX as number)},${r2(p.exactY as number)})${mods ? ` [${mods}]` : ""}`;
+      const coal = Array.isArray(p.coalesced) ? p.coalesced.length : 0;
+      const pType = typeof p.pointerType === "string" && p.pointerType ? p.pointerType : "(none)";
+      const press =
+        typeof p.pressure === "number" && Number.isFinite(p.pressure)
+          ? p.pressure.toFixed(3)
+          : "?";
+      return `type=${pType} p=${press} btn=${String(p.button)} btns=${String(p.buttons)} coal=${coal} px=(${r2(p.x as number)},${r2(p.y as number)})${mods ? ` [${mods}]` : ""}`;
+    }
+
+    if (event === "tool:brush-size") {
+      return `maxSize=${String(p.size)}`;
+    }
+
+    if (event === "tool:pressure-size") {
+      return `effectiveSize=${String(p.size)}`;
     }
 
     if (event === "tool:changed") {
@@ -361,10 +472,89 @@ export class DebugModule implements PrymaModule {
     this.listEl.appendChild(frag);
   }
 
+  private schedulePressureRender(): void {
+    if (this.pressureRaf !== 0) return;
+    this.pressureRaf = requestAnimationFrame(() => {
+      this.pressureRaf = 0;
+      this.updatePressureBox();
+    });
+  }
+
+  private readPressurePrefsSummary(): string {
+    try {
+      const raw = localStorage.getItem(STORAGE_PRESSURE_PREFS_KEY);
+      if (!raw) return "P:0 E:0 A:0";
+      const parsed = JSON.parse(raw) as {
+        pencil?: boolean;
+        eraser?: boolean;
+        airbrush?: boolean;
+      };
+      return `P:${parsed.pencil ? 1 : 0} E:${parsed.eraser ? 1 : 0} A:${parsed.airbrush ? 1 : 0}`;
+    } catch {
+      return "err";
+    }
+  }
+
+  private readNativeTabletInfo(): {
+    pen: boolean;
+    p: number;
+    summary: string;
+  } {
+    const nt = (
+      window as unknown as {
+        __prymaTablet?: {
+          pen?: boolean;
+          p?: number;
+          src?: string;
+          sub?: number;
+          ev?: number;
+          seq?: number;
+        };
+      }
+    ).__prymaTablet;
+    if (!nt) {
+      return { pen: false, p: 0, summary: "none" };
+    }
+    const pen = Boolean(nt.pen);
+    const p = typeof nt.p === "number" && Number.isFinite(nt.p) ? nt.p : 0;
+    return {
+      pen,
+      p,
+      summary: `pen=${pen ? 1 : 0} p=${p.toFixed(3)} src=${nt.src ?? "?"} sub=${nt.sub ?? "?"} seq=${nt.seq ?? 0}`,
+    };
+  }
+
+  private formatPressureSummary(): string {
+    const pct = Math.max(0, Math.min(100, Math.round(this.lastRawPressure * 100)));
+    const seen = this.seenTypes.size > 0 ? [...this.seenTypes].join(",") : "-";
+    const native = this.readNativeTabletInfo();
+    return [
+      `RAW ev=${this.lastRawEvent} type=${this.lastRawType} seen=[${seen}] p=${this.lastRawPressure.toFixed(3)} (${pct}%) range=[${this.strokeMinPressure.toFixed(3)}..${this.strokeMaxPressure.toFixed(3)}] btns=${this.lastRawButtons} tilt=${this.lastRawTilt} coal=${this.lastRawCoalesced}`,
+      `NATIVE ${native.summary}`,
+      `TOOL id=${this.lastToolId} maxSize=${this.lastBrushSize ?? "?"} effSize=${this.lastPressureSize ?? "null"} prefs=[${this.readPressurePrefsSummary()}]`,
+    ].join("\n");
+  }
+
+  private updatePressureBox(): void {
+    const native = this.readNativeTabletInfo();
+    const isPen = native.pen || this.lastRawType === "pen";
+    const displayP = native.pen ? native.p : this.lastRawPressure;
+    const clamped = Math.max(0, Math.min(1, displayP));
+    this.pressureBarFillEl.style.width = `${(clamped * 100).toFixed(1)}%`;
+    this.pressureBarFillEl.classList.toggle("is-pen", isPen);
+    this.pressureTextEl.textContent =
+      `raw=${this.lastRawEvent} ${this.lastRawType} p=${this.lastRawPressure.toFixed(3)} [${this.strokeMinPressure.toFixed(2)}..${this.strokeMaxPressure.toFixed(2)}]`;
+    this.pressureNativeEl.textContent = `nat: ${native.summary}`;
+    this.pressureToolEl.textContent =
+      `tool=${this.lastToolId} max=${this.lastBrushSize ?? "?"} eff=${this.lastPressureSize ?? "null"} prefs=[${this.readPressurePrefsSummary()}]`;
+  }
+
   private formatTextDump(): string {
-    return this.getVisibleEntries()
+    const header = `[Pressure Telemetry]\n${this.formatPressureSummary()}\n[Events]`;
+    const body = this.getVisibleEntries()
       .map((e) => `${e.timeStr} | ${e.event}${e.detail ? ` | ${e.detail}` : ""}`)
       .join("\n");
+    return `${header}\n${body}`;
   }
 
   private async copyLog(): Promise<void> {
@@ -396,6 +586,10 @@ export class DebugModule implements PrymaModule {
     if (this.renderRaf !== 0) {
       cancelAnimationFrame(this.renderRaf);
       this.renderRaf = 0;
+    }
+    if (this.pressureRaf !== 0) {
+      cancelAnimationFrame(this.pressureRaf);
+      this.pressureRaf = 0;
     }
     for (const unsub of this.unsubscribers) unsub();
     this.unsubscribers.length = 0;
