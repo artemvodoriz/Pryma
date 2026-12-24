@@ -6,9 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **Hybrid Timeline Bezier Editor (`mod-timeline`):** Redesigned `BezierPopover` with a single unified canvas (`312px`) and side controls for both **Node mode** (right-click / `Shift+Click` on a keyframe glyph — split keyframe in the center with `In` on the left, `Out` on the right, and ghost neighbor handles) and **Segment mode** (right-click / `Shift+Click` on the line between keyframes — half-glyphs on the edges with `Lin`, `Ease`, `Out`, `In`, `Over`, and `Hold` presets). Added default-locked angle-preserving rotation in Node mode (no lock in Segment mode), `Shift` angle snapping to horizontal (`0°`), the exact `Linear` diagonal (`atan2(h, w)`), or vertical (`90°`), symmetric vertical handle range (`[-1.5, 1.5]`) in Node mode, outgoing-only `Hold` enforcement (legacy incoming `hold` falls back to `linear`), and isolated local Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z` / `Cmd/Ctrl+Y`, and macOS menu actions) while the popover is open.
+- **Split Shape Keyframe Glyphs (`mod-timeline`):** Keyframe nodes now render as larger single-color `16×16` SVG glyphs matching each side's interpolation method — half-diamond (`linear`), half-circle (`bezier`), and half-square on the right (`hold`).
+
 ### Changed
 - **Trackpad & Mouse Wheel Navigation (`mod-viewport`, macOS native bridge):** Trackpad two-finger swipes now pan the canvas in both axes and pinch gestures (`ctrlKey`) perform smooth exponential zoom anchored to the cursor, while notched mouse wheel scrolling continues to zoom in crisp steps (and middle-click drag continues to pan). On macOS, scroll device detection uses `NSEvent.hasPreciseScrollingDeltas()` via the existing AppKit monitor (`window.__prymaScroll`); other platforms fall back to a `WheelEvent` heuristic.
 - **Release Workflow:** Restored `includeUpdaterJson: true` in `.github/workflows/release.yml` to match the active `tauri-apps/tauri-action@v0` inputs without warnings.
+
+### Fixed
+- **Timeline Playback Hover Flicker & Live Bezier Updates (`mod-timeline`):** Added a lightweight `renderPlayheadOnly()` path during playback so timeline DOM nodes are not rebuilt on every tick (eliminating white hover flashing on long cels), synced `row.track` immediately on Bezier edits for instant glyph updates, and replaced nested CSS filters with clean SVG strokes to prevent hovered nodes from disappearing in `WKWebView`.
+- **Animated `fx` Badge in `Layers` (`mod-layers`):** The `fx` indicator now also appears when a layer or folder has any non-default animated `Levels` or `Hue / Saturation` keyframes on the timeline, regardless of the current frame.
+- **Shapes, Timeline & Crop Bounds (`mod-tools`, `mod-viewport`, `mod-crop-zones`):** Synced vector shapes with timeline playback/transforms and fixed export crop zone bounds handling.
 
 ## [0.2.0] - 2026-12-24
 

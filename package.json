@@ -1,7 +1,7 @@
 {
   "name": "pryma",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lightweight, modular pixel-art and frame-by-frame animation editor built with TypeScript and Tauri.",
   "type": "module",
   "author": "Artem Vodoriz",
