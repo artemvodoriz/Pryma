@@ -86,6 +86,18 @@ export function normalizeExportSubfolder(raw: string): string {
     .join("/");
 }
 
+function normalizeExportFormat(raw: unknown): ExportFormat {
+  if (raw === "gif" || raw === "webp" || raw === "jpg" || raw === "spritesheet") {
+    return raw;
+  }
+  return "spritesheet";
+}
+
+function normalizeOpaqueColor(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined;
+  return ((raw & 0x00ffffff) | 0xff000000) >>> 0;
+}
+
 /**
  * Returns default ExportZoneSettings for a node or full canvas.
  */
@@ -108,6 +120,12 @@ export function createDefaultExportSettings(
     gifLoop: "forever",
     gifTransparent: true,
     gifBgColor: 0xff000000,
+    webpFps: gifFps,
+    webpLoop: "forever",
+    webpTransparent: true,
+    webpBgColor: 0xff000000,
+    jpgQuality: 90,
+    jpgBgColor: 0xffffffff,
   };
 }
 
@@ -117,8 +135,11 @@ export function createDefaultExportSettings(
 export function cloneExportZoneSettings(
   settings: ExportZoneSettings
 ): ExportZoneSettings {
+  const gifBgColor = normalizeOpaqueColor(settings.gifBgColor);
+  const webpBgColor = normalizeOpaqueColor(settings.webpBgColor);
+  const jpgBgColor = normalizeOpaqueColor(settings.jpgBgColor);
   return {
-    format: settings.format === "gif" ? "gif" : "spritesheet",
+    format: normalizeExportFormat(settings.format),
     includePngSequence: Boolean(settings.includePngSequence),
     scale: Math.max(1, Math.min(16, Math.round(settings.scale || 1))),
     subfolder: settings.subfolder,
@@ -134,9 +155,18 @@ export function cloneExportZoneSettings(
       : {}),
     gifLoop: settings.gifLoop === "once" ? "once" : "forever",
     gifTransparent: settings.gifTransparent !== false,
-    ...(typeof settings.gifBgColor === "number" && Number.isFinite(settings.gifBgColor)
-      ? { gifBgColor: ((settings.gifBgColor & 0x00ffffff) | 0xff000000) >>> 0 }
+    ...(gifBgColor !== undefined ? { gifBgColor } : {}),
+    ...(settings.webpFps !== undefined
+      ? { webpFps: Math.max(1, Math.min(120, Math.round(settings.webpFps))) }
       : {}),
+    webpLoop: settings.webpLoop === "once" ? "once" : "forever",
+    webpTransparent: settings.webpTransparent !== false,
+    ...(webpBgColor !== undefined ? { webpBgColor } : {}),
+    jpgQuality:
+      settings.jpgQuality !== undefined
+        ? Math.max(1, Math.min(100, Math.round(settings.jpgQuality)))
+        : 90,
+    ...(jpgBgColor !== undefined ? { jpgBgColor } : {}),
   };
 }
 
@@ -148,10 +178,11 @@ export function normalizeExportZoneSettings(
 ): ExportZoneSettings | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const r = raw as Record<string, unknown>;
-  const format: ExportFormat = r.format === "gif" ? "gif" : "spritesheet";
+  const format = normalizeExportFormat(r.format);
   const spriteLayout: ExportSpriteLayoutMode =
     r.spriteLayout === "custom" ? "custom" : "auto";
   const gifLoop: ExportGifLoopMode = r.gifLoop === "once" ? "once" : "forever";
+  const webpLoop: ExportGifLoopMode = r.webpLoop === "once" ? "once" : "forever";
   const intClamped = (
     v: unknown,
     fallback: number,
@@ -165,6 +196,13 @@ export function normalizeExportZoneSettings(
     typeof r.gifFps === "number" && Number.isFinite(r.gifFps)
       ? Math.max(1, Math.min(120, Math.round(r.gifFps)))
       : undefined;
+  const webpFps =
+    typeof r.webpFps === "number" && Number.isFinite(r.webpFps)
+      ? Math.max(1, Math.min(120, Math.round(r.webpFps)))
+      : undefined;
+  const gifBgColor = normalizeOpaqueColor(r.gifBgColor);
+  const webpBgColor = normalizeOpaqueColor(r.webpBgColor);
+  const jpgBgColor = normalizeOpaqueColor(r.jpgBgColor);
 
   const frameSource: ExportFrameSource =
     r.frameSource === "range" ? "range" : "folder";
@@ -191,9 +229,13 @@ export function normalizeExportZoneSettings(
     ...(gifFps !== undefined ? { gifFps } : {}),
     gifLoop,
     gifTransparent: r.gifTransparent !== false,
-    ...(typeof r.gifBgColor === "number" && Number.isFinite(r.gifBgColor)
-      ? { gifBgColor: ((r.gifBgColor & 0x00ffffff) | 0xff000000) >>> 0 }
-      : {}),
+    ...(gifBgColor !== undefined ? { gifBgColor } : {}),
+    ...(webpFps !== undefined ? { webpFps } : {}),
+    webpLoop,
+    webpTransparent: r.webpTransparent !== false,
+    ...(webpBgColor !== undefined ? { webpBgColor } : {}),
+    jpgQuality: intClamped(r.jpgQuality, 90, 1, 100),
+    ...(jpgBgColor !== undefined ? { jpgBgColor } : {}),
   };
 }
 

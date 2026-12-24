@@ -30,8 +30,10 @@ import {
   type ToggleSwitchHandle,
 } from "../../core";
 import { encodeGif } from "./gifEncoder";
+import { encodeFrameJpg } from "./jpgEncoder";
 import { encodeFramePng, formatSequenceFileName } from "./pngSequence";
 import { encodeSpriteSheetPng, resolveSpriteSheetGrid } from "./spritesheetEncoder";
+import { encodeWebp } from "./webpEncoder";
 
 const FULL_CANVAS_ID = "__full_canvas__";
 const DEFAULT_ZONE_COLOR = "#649AF2";
@@ -127,14 +129,14 @@ export class ExportModule implements PrymaModule {
   private zonesWinEl!: HTMLElement;
   private listEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
-  private inspectorTitleEl!: HTMLElement;
   private subfolderInput!: HTMLInputElement;
   private subfolderSuggestBtn!: HTMLButtonElement;
   private subfolderHintEl!: HTMLElement;
   private frameSourceToggle!: SegmentedToggleHandle<ExportFrameSource>;
   private playRangeSelect!: HTMLSelectElement;
   private playRangeHintEl!: HTMLElement;
-  private formatToggle!: SegmentedToggleHandle<ExportFormat>;
+  private formatToggleEl!: HTMLElement;
+  private formatButtons = new Map<ExportFormat, HTMLButtonElement>();
   private scaleInput!: HTMLInputElement;
   private pngSeqToggle!: ToggleSwitchHandle;
 
@@ -157,11 +159,31 @@ export class ExportModule implements PrymaModule {
   private gifBgSwatchBtn!: HTMLButtonElement;
   private gifHintEl!: HTMLElement;
 
+  private webpCardEl!: HTMLElement;
+  private webpFpsInput!: HTMLInputElement;
+  private webpLoopToggle!: SegmentedToggleHandle<ExportGifLoopMode>;
+  private webpTransparentToggle!: ToggleSwitchHandle;
+  private webpBgRowEl!: HTMLElement;
+  private webpBgSwatchBtn!: HTMLButtonElement;
+  private webpHintEl!: HTMLElement;
+
+  private jpgCardEl!: HTMLElement;
+  private jpgQualityRange!: HTMLInputElement;
+  private jpgQualityInput!: HTMLInputElement;
+  private jpgBgSwatchBtn!: HTMLButtonElement;
+  private jpgHintEl!: HTMLElement;
+
   private exportBtn!: HTMLButtonElement;
   private statusEl!: HTMLElement;
 
-  private checkedIds = new Set<string>();
+  private selectedIds = new Set<string>();
   private inspectedId: string = FULL_CANVAS_ID;
+  private selectionAnchorId: string | null = null;
+  private visibleRows: Array<{
+    key: string;
+    targetIds: string[];
+    primaryId: string;
+  }> = [];
   private collapsedFolderIds = new Set<string>();
   private hasInitializedSelectionForDocId: string | null = null;
   private lastBaseDirByDocId = new Map<string, string>();
@@ -334,10 +356,6 @@ export class ExportModule implements PrymaModule {
     const wrap = document.createElement("div");
     wrap.className = "pryma-export-inspector";
 
-    this.inspectorTitleEl = document.createElement("div");
-    this.inspectorTitleEl.className = "pryma-export-inspector-title";
-    wrap.appendChild(this.inspectorTitleEl);
-
     const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
       const block = document.createElement("div");
       block.className = "pryma-modal-field is-stacked";
@@ -406,24 +424,42 @@ export class ExportModule implements PrymaModule {
     );
 
     // Format card
-    const formatRow = document.createElement("div");
-    formatRow.className = "pryma-export-row";
-    const formatLbl = document.createElement("span");
-    formatLbl.className = "pryma-export-label";
-    formatLbl.textContent = "Type";
-    this.formatToggle = createSegmentedToggle<ExportFormat>({
-      options: [
-        { value: "gif", label: "GIF", title: "Export as animated GIF89a" },
-        { value: "spritesheet", label: "Sheet", title: "Export as PNG sprite sheet" },
-      ],
-      value: "spritesheet",
-      onChange: (format) => {
-        this.patchInspectedSettings((s) => {
-          s.format = format;
-        });
+    this.formatToggleEl = document.createElement("div");
+    this.formatToggleEl.className =
+      "pryma-segmented-toggle pryma-export-format-toggle";
+    this.formatToggleEl.setAttribute("role", "group");
+    const formatOptions: Array<{
+      value: ExportFormat;
+      label: string;
+      title: string;
+    }> = [
+      { value: "gif", label: "GIF", title: "Export as animated GIF89a" },
+      {
+        value: "webp",
+        label: "WebP",
+        title: "Export as lossless animated or static WebP",
       },
-    });
-    formatRow.append(formatLbl, this.formatToggle.element);
+      {
+        value: "spritesheet",
+        label: "Sheet",
+        title: "Export as PNG sprite sheet",
+      },
+      { value: "jpg", label: "JPG", title: "Export current frame as JPEG" },
+    ];
+    for (const opt of formatOptions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-segmented-btn";
+      btn.textContent = opt.label;
+      btn.title = opt.title;
+      btn.addEventListener("click", () => {
+        this.patchInspectedSettings((s) => {
+          s.format = opt.value;
+        });
+      });
+      this.formatButtons.set(opt.value, btn);
+      this.formatToggleEl.appendChild(btn);
+    }
 
     const scaleField = this.makeNumberField("Scale (x)", 1, 16, (v) => {
       this.patchInspectedSettings((s) => {
@@ -442,7 +478,9 @@ export class ExportModule implements PrymaModule {
         });
       },
     });
-    wrap.appendChild(createBlock("Format", formatRow, scaleField.el, this.pngSeqToggle.row));
+    wrap.appendChild(
+      createBlock("Format", this.formatToggleEl, scaleField.el, this.pngSeqToggle.row)
+    );
 
     // Sprite sheet card
     const sheetModeRow = document.createElement("div");
@@ -591,34 +629,14 @@ export class ExportModule implements PrymaModule {
     this.gifBgSwatchBtn.className = "pryma-shape-color-swatch";
     this.gifBgSwatchBtn.title = "GIF background color";
     this.gifBgSwatchBtn.addEventListener("click", () => {
-      if (!this.hub.doc.hasActiveDocument()) return;
-      const doc = this.hub.doc.getState();
-      const isFull = this.inspectedId === FULL_CANVAS_ID;
-      const node = isFull ? null : this.hub.doc.findNode(this.inspectedId);
-      if (!isFull && (!node || !node.cropZone)) return;
-      const settings = this.getEffectiveSettings(doc, node);
-      const initialColor = settings.gifBgColor ?? 0xff000000;
-      const targetId = this.inspectedId;
-      this.hub.events.emit("color:pick-custom", {
-        initialColor,
-        title: "GIF Background Color",
-        onPreview: (color) => {
-          this.gifBgSwatchBtn.style.backgroundColor = packedToHex(color);
-        },
-        onCancel: () => {
-          this.gifBgSwatchBtn.style.backgroundColor = packedToHex(initialColor);
-        },
-        onCommit: (color) => {
-          const opaque = ((color & 0x00ffffff) | 0xff000000) >>> 0;
-          const prevInspected = this.inspectedId;
-          this.inspectedId = targetId;
-          this.patchInspectedSettings((s) => {
-            s.gifBgColor = opaque;
-          });
-          this.inspectedId = prevInspected;
-          this.render();
-        },
-      });
+      this.openBgColorPicker(
+        "GIF Background Color",
+        this.gifBgSwatchBtn,
+        (s) => s.gifBgColor ?? 0xff000000,
+        (s, color) => {
+          s.gifBgColor = color;
+        }
+      );
     });
     this.gifBgRowEl.append(bgLbl, this.gifBgSwatchBtn);
 
@@ -635,7 +653,187 @@ export class ExportModule implements PrymaModule {
     );
     wrap.appendChild(this.gifCardEl);
 
+    // WebP card (lossless VP8L static/animated)
+    const webpFpsField = this.makeNumberField("FPS", 1, 120, (v) => {
+      this.patchInspectedSettings((s) => {
+        s.webpFps = v;
+      });
+    });
+    this.webpFpsInput = webpFpsField.input;
+
+    const webpLoopRow = document.createElement("div");
+    webpLoopRow.className = "pryma-export-row";
+    const webpLoopLbl = document.createElement("span");
+    webpLoopLbl.className = "pryma-export-label";
+    webpLoopLbl.textContent = "Loop";
+    this.webpLoopToggle = createSegmentedToggle<ExportGifLoopMode>({
+      options: [
+        { value: "forever", label: "Forever", title: "Loop animation infinitely" },
+        { value: "once", label: "Once", title: "Play animation once" },
+      ],
+      value: "forever",
+      onChange: (loop) => {
+        this.patchInspectedSettings((s) => {
+          s.webpLoop = loop;
+        });
+      },
+    });
+    webpLoopRow.append(webpLoopLbl, this.webpLoopToggle.element);
+
+    this.webpTransparentToggle = createToggleSwitch({
+      label: "Transparent",
+      checked: true,
+      title: "Preserve full 8-bit alpha channel in lossless WebP output",
+      onChange: (checked) => {
+        this.patchInspectedSettings((s) => {
+          s.webpTransparent = checked;
+        });
+      },
+    });
+
+    this.webpBgRowEl = document.createElement("div");
+    this.webpBgRowEl.className = "pryma-export-row";
+    const webpBgLbl = document.createElement("span");
+    webpBgLbl.className = "pryma-export-label";
+    webpBgLbl.textContent = "Background";
+    this.webpBgSwatchBtn = document.createElement("button");
+    this.webpBgSwatchBtn.type = "button";
+    this.webpBgSwatchBtn.className = "pryma-shape-color-swatch";
+    this.webpBgSwatchBtn.title = "WebP background color";
+    this.webpBgSwatchBtn.addEventListener("click", () => {
+      this.openBgColorPicker(
+        "WebP Background Color",
+        this.webpBgSwatchBtn,
+        (s) => s.webpBgColor ?? 0xff000000,
+        (s, color) => {
+          s.webpBgColor = color;
+        }
+      );
+    });
+    this.webpBgRowEl.append(webpBgLbl, this.webpBgSwatchBtn);
+
+    this.webpHintEl = document.createElement("div");
+    this.webpHintEl.className = "pryma-export-hint";
+
+    this.webpCardEl = createBlock(
+      "WebP Options",
+      webpFpsField.el,
+      webpLoopRow,
+      this.webpTransparentToggle.row,
+      this.webpBgRowEl,
+      this.webpHintEl
+    );
+    wrap.appendChild(this.webpCardEl);
+
+    // JPG card (static frame with quality slider and matte background)
+    const jpgQualityField = this.makeNumberField("Quality (%)", 1, 100, (v) => {
+      this.patchInspectedSettings((s) => {
+        s.jpgQuality = v;
+      });
+    });
+    this.jpgQualityInput = jpgQualityField.input;
+
+    this.jpgQualityRange = document.createElement("input");
+    this.jpgQualityRange.type = "range";
+    this.jpgQualityRange.className = "pryma-export-range";
+    this.jpgQualityRange.min = "1";
+    this.jpgQualityRange.max = "100";
+    this.jpgQualityRange.step = "1";
+    this.jpgQualityRange.value = "90";
+    this.jpgQualityRange.title = "JPEG compression quality (1–100%)";
+    this.jpgQualityRange.addEventListener("input", () => {
+      if (this.isSyncingInputs) return;
+      this.jpgQualityInput.value = this.jpgQualityRange.value;
+    });
+    this.jpgQualityRange.addEventListener("change", () => {
+      if (this.isSyncingInputs) return;
+      const v = Math.max(1, Math.min(100, Math.round(Number(this.jpgQualityRange.value))));
+      this.patchInspectedSettings((s) => {
+        s.jpgQuality = v;
+      });
+    });
+
+    const jpgBgRow = document.createElement("div");
+    jpgBgRow.className = "pryma-export-row";
+    const jpgBgLbl = document.createElement("span");
+    jpgBgLbl.className = "pryma-export-label";
+    jpgBgLbl.textContent = "Background";
+    this.jpgBgSwatchBtn = document.createElement("button");
+    this.jpgBgSwatchBtn.type = "button";
+    this.jpgBgSwatchBtn.className = "pryma-shape-color-swatch";
+    this.jpgBgSwatchBtn.title = "JPEG background matte color (no transparency)";
+    this.jpgBgSwatchBtn.addEventListener("click", () => {
+      this.openBgColorPicker(
+        "JPEG Background Color",
+        this.jpgBgSwatchBtn,
+        (s) => s.jpgBgColor ?? 0xffffffff,
+        (s, color) => {
+          s.jpgBgColor = color;
+        }
+      );
+    });
+    jpgBgRow.append(jpgBgLbl, this.jpgBgSwatchBtn);
+
+    this.jpgHintEl = document.createElement("div");
+    this.jpgHintEl.className = "pryma-export-hint";
+
+    this.jpgCardEl = createBlock(
+      "JPG Options",
+      jpgQualityField.el,
+      this.jpgQualityRange,
+      jpgBgRow,
+      this.jpgHintEl
+    );
+    wrap.appendChild(this.jpgCardEl);
+
     return wrap;
+  }
+
+  private openBgColorPicker(
+    title: string,
+    swatchBtn: HTMLButtonElement,
+    getCurrent: (settings: ExportZoneSettings) => number,
+    applyColor: (settings: ExportZoneSettings, color: number) => void
+  ): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const doc = this.hub.doc.getState();
+    const isFull = this.inspectedId === FULL_CANVAS_ID;
+    const node = isFull ? null : this.hub.doc.findNode(this.inspectedId);
+    if (!isFull && (!node || !node.cropZone)) return;
+    const settings = this.getEffectiveSettings(doc, node);
+    const initialColor = getCurrent(settings);
+    const targetId = this.inspectedId;
+    this.hub.events.emit("color:pick-custom", {
+      initialColor,
+      title,
+      onPreview: (color) => {
+        swatchBtn.style.backgroundColor = packedToHex(color);
+      },
+      onCancel: () => {
+        swatchBtn.style.backgroundColor = packedToHex(initialColor);
+      },
+      onCommit: (color) => {
+        const opaque = ((color & 0x00ffffff) | 0xff000000) >>> 0;
+        const prevInspected = this.inspectedId;
+        this.inspectedId = targetId;
+        this.patchInspectedSettings((s) => {
+          applyColor(s, opaque);
+        });
+        this.inspectedId = prevInspected;
+        this.render();
+      },
+    });
+  }
+
+  private resolveJpgFrameIndex(
+    doc: DocumentState,
+    range: { startFrame: number; endFrame: number }
+  ): { frame: number; clamped: boolean } {
+    const playhead = doc.timeline?.currentFrame ?? 0;
+    if (playhead >= range.startFrame && playhead <= range.endFrame) {
+      return { frame: playhead, clamped: false };
+    }
+    return { frame: range.startFrame, clamped: true };
   }
 
   private makeNumberField(
@@ -766,21 +964,23 @@ export class ExportModule implements PrymaModule {
     validIds.add(FULL_CANVAS_ID);
 
     // Prune stale IDs.
-    for (const id of [...this.checkedIds]) {
+    for (const id of [...this.selectedIds]) {
       if (!validIds.has(id)) {
-        this.checkedIds.delete(id);
+        this.selectedIds.delete(id);
       }
     }
 
     if (this.hasInitializedSelectionForDocId !== doc.id) {
       this.hasInitializedSelectionForDocId = doc.id;
-      this.checkedIds.clear();
+      this.selectedIds.clear();
       if (orderedZoneIds.length > 0) {
-        this.checkedIds.add(orderedZoneIds[0]);
+        this.selectedIds.add(orderedZoneIds[0]);
         this.inspectedId = orderedZoneIds[0];
+        this.selectionAnchorId = orderedZoneIds[0];
       } else {
-        this.checkedIds.add(FULL_CANVAS_ID);
+        this.selectedIds.add(FULL_CANVAS_ID);
         this.inspectedId = FULL_CANVAS_ID;
+        this.selectionAnchorId = FULL_CANVAS_ID;
       }
       return;
     }
@@ -788,6 +988,9 @@ export class ExportModule implements PrymaModule {
     if (!validIds.has(this.inspectedId)) {
       this.inspectedId =
         orderedZoneIds.length > 0 ? orderedZoneIds[0] : FULL_CANVAS_ID;
+    }
+    if (this.selectionAnchorId && !validIds.has(this.selectionAnchorId)) {
+      this.selectionAnchorId = this.inspectedId;
     }
   }
 
@@ -827,6 +1030,7 @@ export class ExportModule implements PrymaModule {
     this.syncSelection(doc, orderedZoneIds);
 
     this.listEl.innerHTML = "";
+    this.visibleRows = [];
     if (tree.length > 0) {
       for (const entry of tree) {
         this.renderTreeEntry(doc, entry);
@@ -854,7 +1058,7 @@ export class ExportModule implements PrymaModule {
       this.zonesWinEl.hidden = true;
     }
 
-    const count = this.checkedIds.size;
+    const count = this.selectedIds.size;
     this.exportBtn.disabled = this.isExporting || count === 0;
     this.exportBtn.textContent = this.isExporting
       ? "Exporting..."
@@ -863,15 +1067,88 @@ export class ExportModule implements PrymaModule {
         : "Export";
   }
 
+  private handleRowClick(
+    e: MouseEvent,
+    rowKey: string,
+    targetIds: string[],
+    primaryId: string
+  ): void {
+    const isToggleMod = e.metaKey || e.ctrlKey;
+    const isRangeMod = e.shiftKey;
+
+    if (isRangeMod && this.selectionAnchorId) {
+      const anchorIdx = this.visibleRows.findIndex(
+        (r) => r.key === this.selectionAnchorId
+      );
+      const curIdx = this.visibleRows.findIndex((r) => r.key === rowKey);
+      if (anchorIdx !== -1 && curIdx !== -1) {
+        const start = Math.min(anchorIdx, curIdx);
+        const end = Math.max(anchorIdx, curIdx);
+        if (!isToggleMod) {
+          this.selectedIds.clear();
+        }
+        for (let i = start; i <= end; i++) {
+          for (const id of this.visibleRows[i].targetIds) {
+            this.selectedIds.add(id);
+          }
+        }
+        this.inspectedId = primaryId;
+        this.render();
+        return;
+      }
+    }
+
+    if (isToggleMod) {
+      const allSelected = targetIds.every((id) => this.selectedIds.has(id));
+      if (allSelected) {
+        for (const id of targetIds) {
+          this.selectedIds.delete(id);
+        }
+        if (targetIds.includes(this.inspectedId)) {
+          const fallback = this.selectedIds.values().next().value;
+          if (fallback !== undefined) {
+            this.inspectedId = fallback;
+          }
+        }
+      } else {
+        for (const id of targetIds) {
+          this.selectedIds.add(id);
+        }
+        this.inspectedId = primaryId;
+      }
+      this.selectionAnchorId = rowKey;
+    } else {
+      this.selectedIds.clear();
+      for (const id of targetIds) {
+        this.selectedIds.add(id);
+      }
+      this.inspectedId = primaryId;
+      this.selectionAnchorId = rowKey;
+    }
+
+    this.render();
+  }
+
   private renderTreeEntry(doc: DocumentState, entry: ExportTreeEntry): void {
     const { node, depth, hasOwnZone, descendantZoneIds, children } = entry;
     const isGroup = children.length > 0;
     const isCollapsed = isGroup && this.collapsedFolderIds.has(node.id);
+    const primaryId = hasOwnZone ? node.id : descendantZoneIds[0];
+
+    this.visibleRows.push({
+      key: node.id,
+      targetIds: descendantZoneIds,
+      primaryId,
+    });
+
+    const isSelected = hasOwnZone
+      ? this.selectedIds.has(node.id)
+      : descendantZoneIds.every((id) => this.selectedIds.has(id));
 
     const row = document.createElement("div");
     row.className = "pryma-export-row-item";
     if (!hasOwnZone) row.classList.add("is-group-only");
-    if (hasOwnZone && this.inspectedId === node.id) row.classList.add("is-selected");
+    if (isSelected) row.classList.add("is-selected");
     row.style.paddingLeft = `${5 + depth * 12}px`;
 
     // Chevron slot for collapsible folders
@@ -894,32 +1171,6 @@ export class ExportModule implements PrymaModule {
       chev.style.visibility = "hidden";
     }
 
-    // Multi-select checkbox (for folders, toggles all descendant crop zones)
-    const checkedCount = descendantZoneIds.filter((id) =>
-      this.checkedIds.has(id)
-    ).length;
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.className = "pryma-export-checkbox";
-    checkbox.checked = checkedCount === descendantZoneIds.length;
-    checkbox.indeterminate =
-      checkedCount > 0 && checkedCount < descendantZoneIds.length;
-    checkbox.title = isGroup
-      ? "Select all crop zones inside this folder"
-      : "Include in export";
-    checkbox.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const shouldCheck = checkedCount < descendantZoneIds.length;
-      for (const id of descendantZoneIds) {
-        if (shouldCheck) this.checkedIds.add(id);
-        else this.checkedIds.delete(id);
-      }
-      if (shouldCheck && hasOwnZone) {
-        this.inspectedId = node.id;
-      }
-      this.render();
-    });
-
     // Color dot / folder icon
     const marker = document.createElement("span");
     if (node.kind === "folder") {
@@ -936,7 +1187,9 @@ export class ExportModule implements PrymaModule {
     const name = document.createElement("span");
     name.className = "pryma-export-name";
     name.textContent = node.name;
-    name.title = node.name;
+    name.title = isGroup
+      ? `${node.name} (Click selects nested zones, Shift/Cmd+Click to multi-select)`
+      : node.name;
 
     const meta = document.createElement("span");
     meta.className = "pryma-export-meta";
@@ -950,25 +1203,15 @@ export class ExportModule implements PrymaModule {
       meta.textContent = `${descendantZoneIds.length}`;
     }
 
-    row.append(chev, checkbox, marker, name, meta);
+    row.append(chev, marker, name, meta);
     if (hasOwnZone) {
       const revealPath = this.existingExportPaths.get(node.id);
       if (revealPath) {
         row.appendChild(this.createRevealButton(revealPath));
       }
     }
-    row.addEventListener("click", () => {
-      if (hasOwnZone) {
-        this.inspectedId = node.id;
-        this.render();
-      } else if (isGroup) {
-        if (this.collapsedFolderIds.has(node.id)) {
-          this.collapsedFolderIds.delete(node.id);
-        } else {
-          this.collapsedFolderIds.add(node.id);
-        }
-        this.render();
-      }
+    row.addEventListener("click", (e) => {
+      this.handleRowClick(e, node.id, descendantZoneIds, primaryId);
     });
 
     this.listEl.appendChild(row);
@@ -981,29 +1224,19 @@ export class ExportModule implements PrymaModule {
   }
 
   private createFullCanvasRow(doc: DocumentState): HTMLElement {
+    this.visibleRows.push({
+      key: FULL_CANVAS_ID,
+      targetIds: [FULL_CANVAS_ID],
+      primaryId: FULL_CANVAS_ID,
+    });
+
     const row = document.createElement("div");
     row.className = "pryma-export-row-item is-full-canvas";
-    if (this.inspectedId === FULL_CANVAS_ID) row.classList.add("is-selected");
+    if (this.selectedIds.has(FULL_CANVAS_ID)) row.classList.add("is-selected");
 
     const spacer = document.createElement("span");
     spacer.className = "pryma-export-chevron";
     spacer.style.visibility = "hidden";
-
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.className = "pryma-export-checkbox";
-    checkbox.checked = this.checkedIds.has(FULL_CANVAS_ID);
-    checkbox.title = "Include Full Canvas in export";
-    checkbox.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (this.checkedIds.has(FULL_CANVAS_ID)) {
-        this.checkedIds.delete(FULL_CANVAS_ID);
-      } else {
-        this.checkedIds.add(FULL_CANVAS_ID);
-        this.inspectedId = FULL_CANVAS_ID;
-      }
-      this.render();
-    });
 
     const icon = document.createElement("span");
     icon.className = "pryma-export-folder-icon";
@@ -1021,14 +1254,13 @@ export class ExportModule implements PrymaModule {
     meta.textContent =
       frames > 1 ? `${doc.width}×${doc.height}·${frames}f` : `${doc.width}×${doc.height}`;
 
-    row.append(spacer, checkbox, icon, name, meta);
+    row.append(spacer, icon, name, meta);
     const fullRevealPath = this.existingExportPaths.get(FULL_CANVAS_ID);
     if (fullRevealPath) {
       row.appendChild(this.createRevealButton(fullRevealPath));
     }
-    row.addEventListener("click", () => {
-      this.inspectedId = FULL_CANVAS_ID;
-      this.render();
+    row.addEventListener("click", (e) => {
+      this.handleRowClick(e, FULL_CANVAS_ID, [FULL_CANVAS_ID], FULL_CANVAS_ID);
     });
     return row;
   }
@@ -1043,8 +1275,6 @@ export class ExportModule implements PrymaModule {
     const baseName = sanitizeExportPathSegment(node ? node.name : doc.name) || "export";
 
     this.isSyncingInputs = true;
-
-    this.inspectorTitleEl.textContent = `${node ? node.name : "Full Canvas"} · ${rect.w}×${rect.h} · ${frameCount}f`;
 
     // Output subfolder
     const suggested = node ? suggestExportSubfolder(doc, node) : "";
@@ -1111,17 +1341,36 @@ export class ExportModule implements PrymaModule {
     }
 
     // Format
-    this.formatToggle.setValue(settings.format);
+    for (const [fmt, btn] of this.formatButtons.entries()) {
+      const isActive = fmt === settings.format;
+      btn.classList.toggle("is-active", isActive);
+      btn.setAttribute("aria-pressed", String(isActive));
+    }
     this.scaleInput.value = String(settings.scale);
     this.pngSeqToggle.setChecked(settings.includePngSequence);
 
     const outW = rect.w * settings.scale;
     const outH = rect.h * settings.scale;
 
-    // Sprite sheet vs GIF cards
+    // Format-specific cards
     const isSheet = settings.format === "spritesheet";
+    const isGif = settings.format === "gif";
+    const isWebp = settings.format === "webp";
+    const isJpg = settings.format === "jpg";
     this.sheetCardEl.style.display = isSheet ? "flex" : "none";
-    this.gifCardEl.style.display = isSheet ? "none" : "flex";
+    this.gifCardEl.style.display = isGif ? "flex" : "none";
+    this.webpCardEl.style.display = isWebp ? "flex" : "none";
+    this.jpgCardEl.style.display = isJpg ? "flex" : "none";
+
+    if (isJpg) {
+      const jpgTarget = this.resolveJpgFrameIndex(doc, range);
+      this.playRangeHintEl.textContent =
+        frameCount > 1
+          ? jpgTarget.clamped
+            ? `Static JPG: F${jpgTarget.frame + 1} (first in range)`
+            : `Static JPG: F${jpgTarget.frame + 1} (playhead)`
+          : `Single frame (${jpgTarget.frame + 1})`;
+    }
 
     if (isSheet) {
       this.sheetModeToggle.setValue(settings.spriteLayout);
@@ -1161,7 +1410,7 @@ export class ExportModule implements PrymaModule {
         ? `${baseName}_${grid.cols}-${grid.rows}.png`
         : `${baseName}.png`;
       this.sheetHintEl.textContent = `${atlasW}×${atlasH} px · ${fileName}`;
-    } else {
+    } else if (isGif) {
       const fps = Math.max(1, Math.round(settings.gifFps ?? doc.timeline?.fps ?? 12));
       this.fpsInput.value = String(fps);
       this.loopToggle.setValue(settings.gifLoop);
@@ -1172,6 +1421,32 @@ export class ExportModule implements PrymaModule {
       this.gifBgSwatchBtn.style.backgroundColor = packedToHex(bgColor);
       const durationSec = (frameCount / fps).toFixed(2);
       this.gifHintEl.textContent = `${outW}×${outH} px · ${durationSec}s · ${baseName}.gif`;
+    } else if (isWebp) {
+      const fps = Math.max(
+        1,
+        Math.round(settings.webpFps ?? settings.gifFps ?? doc.timeline?.fps ?? 12)
+      );
+      this.webpFpsInput.value = String(fps);
+      const webpLoop = settings.webpLoop ?? "forever";
+      this.webpLoopToggle.setValue(webpLoop);
+      const webpTransparent = settings.webpTransparent !== false;
+      this.webpTransparentToggle.setChecked(webpTransparent);
+      this.webpBgRowEl.style.display = webpTransparent ? "none" : "flex";
+      const bgColor = settings.webpBgColor ?? 0xff000000;
+      this.webpBgSwatchBtn.style.backgroundColor = packedToHex(bgColor);
+      const durationSec = (frameCount / fps).toFixed(2);
+      this.webpHintEl.textContent =
+        frameCount > 1
+          ? `${outW}×${outH} px · Lossless · ${durationSec}s · ${baseName}.webp`
+          : `${outW}×${outH} px · Lossless · ${baseName}.webp`;
+    } else if (isJpg) {
+      const quality = Math.max(1, Math.min(100, Math.round(settings.jpgQuality ?? 90)));
+      this.jpgQualityInput.value = String(quality);
+      this.jpgQualityRange.value = String(quality);
+      const bgColor = settings.jpgBgColor ?? 0xffffffff;
+      this.jpgBgSwatchBtn.style.backgroundColor = packedToHex(bgColor);
+      const jpgTarget = this.resolveJpgFrameIndex(doc, range);
+      this.jpgHintEl.textContent = `${outW}×${outH} px · F${jpgTarget.frame + 1} · Q${quality}% · ${baseName}.jpg`;
     }
 
     this.isSyncingInputs = false;
@@ -1263,6 +1538,12 @@ export class ExportModule implements PrymaModule {
       sanitizeExportPathSegment(node ? node.name : doc.name) || "export";
     if (settings.format === "gif") {
       return joinExportPath(baseDir, settings.subfolder, `${baseName}.gif`);
+    }
+    if (settings.format === "webp") {
+      return joinExportPath(baseDir, settings.subfolder, `${baseName}.webp`);
+    }
+    if (settings.format === "jpg") {
+      return joinExportPath(baseDir, settings.subfolder, `${baseName}.jpg`);
     }
     const rect = resolveExportTargetRect(doc, node);
     const range = resolveExportFrameRange(doc, node, settings);
@@ -1374,7 +1655,7 @@ export class ExportModule implements PrymaModule {
 
   private async runExport(): Promise<void> {
     if (this.isExporting || !this.hub.doc.hasActiveDocument()) return;
-    if (this.checkedIds.size === 0) return;
+    if (this.selectedIds.size === 0) return;
 
     const doc = this.hub.doc.getState();
     const docFilePath = this.hub.doc.getActiveFilePath();
@@ -1403,7 +1684,7 @@ export class ExportModule implements PrymaModule {
 
     try {
       let exportedFiles = 0;
-      const targets = [...this.checkedIds];
+      const targets = [...this.selectedIds];
 
       for (const targetId of targets) {
         const isFull = targetId === FULL_CANVAS_ID;
@@ -1414,6 +1695,47 @@ export class ExportModule implements PrymaModule {
         const baseName =
           sanitizeExportPathSegment(node ? node.name : doc.name) || "export";
         const range = resolveExportFrameRange(doc, node, settings);
+
+        if (settings.format === "jpg") {
+          const jpgTarget = this.resolveJpgFrameIndex(doc, range);
+          const jpgFrames = renderExportFrames(doc, node, settings.scale, {
+            startFrame: jpgTarget.frame,
+            endFrame: jpgTarget.frame,
+          });
+          if (jpgFrames.length === 0) continue;
+          const bytes = await encodeFrameJpg(jpgFrames[0], {
+            quality: settings.jpgQuality ?? 90,
+            bgColor: settings.jpgBgColor ?? 0xffffffff,
+          });
+          await this.writeOutputFile(
+            baseDir,
+            settings.subfolder,
+            `${baseName}.jpg`,
+            bytes,
+            "image/jpeg"
+          );
+          exportedFiles += 1;
+          if (settings.includePngSequence) {
+            const seqFrames = renderExportFrames(doc, node, settings.scale, range);
+            const seqSubfolder = normalizeExportSubfolder(
+              settings.subfolder ? `${settings.subfolder}/${baseName}` : baseName
+            );
+            for (let i = 0; i < seqFrames.length; i++) {
+              const seqBytes = await encodeFramePng(seqFrames[i]);
+              const seqName = formatSequenceFileName(baseName, i, seqFrames.length);
+              await this.writeOutputFile(
+                baseDir,
+                seqSubfolder,
+                seqName,
+                seqBytes,
+                "image/png"
+              );
+              exportedFiles += 1;
+            }
+          }
+          continue;
+        }
+
         const frames = renderExportFrames(doc, node, settings.scale, range);
         if (frames.length === 0) continue;
 
@@ -1434,6 +1756,25 @@ export class ExportModule implements PrymaModule {
             `${baseName}.gif`,
             bytes,
             "image/gif"
+          );
+          exportedFiles += 1;
+        } else if (settings.format === "webp") {
+          const fps = Math.max(
+            1,
+            Math.round(settings.webpFps ?? settings.gifFps ?? doc.timeline?.fps ?? 12)
+          );
+          const bytes = await encodeWebp(frames, {
+            fps,
+            loop: settings.webpLoop ?? "forever",
+            transparent: settings.webpTransparent !== false,
+            bgColor: settings.webpBgColor ?? 0xff000000,
+          });
+          await this.writeOutputFile(
+            baseDir,
+            settings.subfolder,
+            `${baseName}.webp`,
+            bytes,
+            "image/webp"
           );
           exportedFiles += 1;
         } else {

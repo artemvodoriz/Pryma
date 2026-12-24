@@ -89,7 +89,7 @@ export interface ExportCropFrameRange {
 
 export type ExportCropSizeSnap = "exact" | "multiple-of-4";
 
-export type ExportFormat = "gif" | "spritesheet";
+export type ExportFormat = "gif" | "webp" | "spritesheet" | "jpg";
 export type ExportSpriteLayoutMode = "auto" | "custom";
 export type ExportGifLoopMode = "forever" | "once";
 export type ExportFrameSource = "folder" | "range";
@@ -119,6 +119,18 @@ export interface ExportZoneSettings {
   gifTransparent: boolean;
   /** Packed opaque ABGR background color used when `gifTransparent` is false. */
   gifBgColor?: PackedColor;
+  /** Optional WebP FPS override (falls back to timeline FPS when omitted). */
+  webpFps?: number;
+  /** WebP animation loop mode (`forever` or `once`). */
+  webpLoop?: ExportGifLoopMode;
+  /** Preserve alpha channel in lossless WebP output. */
+  webpTransparent?: boolean;
+  /** Packed opaque ABGR background color used when `webpTransparent` is false. */
+  webpBgColor?: PackedColor;
+  /** JPEG compression quality (1..100). */
+  jpgQuality?: number;
+  /** Packed opaque ABGR matte color composited behind transparent pixels for JPEG. */
+  jpgBgColor?: PackedColor;
 }
 
 export interface ExportCropZone {

@@ -1,3 +1,5 @@
+mod webp_encoder;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
@@ -62,6 +64,27 @@ fn write_binary_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     }
     tauri::ipc::InvokeBody::Json(_) => {
       Err("Expected raw binary body for write_binary_file".to_string())
+    }
+  }
+}
+
+#[tauri::command]
+fn encode_animated_webp(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+  let encoded_meta = request
+    .headers()
+    .get("x-pryma-webp-meta")
+    .and_then(|v| v.to_str().ok())
+    .ok_or_else(|| "Missing x-pryma-webp-meta header".to_string())?;
+  let meta_json = decode_percent(encoded_meta)?;
+  let meta: webp_encoder::WebpExportMeta =
+    serde_json::from_str(&meta_json).map_err(|e| format!("Invalid WebP metadata: {e}"))?;
+  match request.body() {
+    tauri::ipc::InvokeBody::Raw(data) => {
+      let bytes = webp_encoder::encode_webp(data, &meta)?;
+      Ok(tauri::ipc::Response::new(bytes))
+    }
+    tauri::ipc::InvokeBody::Json(_) => {
+      Err("Expected raw binary body for encode_animated_webp".to_string())
     }
   }
 }
@@ -206,6 +229,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       write_pryma_file,
       write_binary_file,
+      encode_animated_webp,
       read_pryma_file,
       read_clipboard_image,
       path_exists,

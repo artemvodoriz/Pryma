@@ -61,6 +61,7 @@ SOFTWARE.
 | `tauri-plugin-log` | `Apache-2.0 OR MIT` | Debug logging plugin |
 | `tauri-plugin-updater` | `Apache-2.0 OR MIT` | Signed update verification and installation plugin |
 | `serde` / `serde_json` | `MIT OR Apache-2.0` | Serialization |
+| `image-webp` | `MIT OR Apache-2.0` | Pure-Rust lossless VP8L WebP encoder |
 | `log` | `MIT OR Apache-2.0` | Logging facade |
 
 Transitive Rust dependencies are locked in [`src-tauri/Cargo.lock`](src-tauri/Cargo.lock) and use GPL-3.0-compatible licenses (primarily `MIT`, `Apache-2.0`, `BSD-3-Clause`, `Zlib`, `MPL-2.0`, `Unicode-3.0`, `Unlicense`, `CC0-1.0`, and `0BSD`).

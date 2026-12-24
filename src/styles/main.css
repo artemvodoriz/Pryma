@@ -5940,6 +5940,7 @@ body.pryma-cursor-grabbing * {
   background-color: rgba(255, 255, 255, 0.02);
   cursor: var(--cursor-pointer);
   min-width: 0;
+  user-select: none;
 }
 
 .pryma-export-row-item:hover {
@@ -5979,15 +5980,6 @@ body.pryma-cursor-grabbing * {
   height: 12px;
   stroke-width: 2;
   pointer-events: none;
-}
-
-.pryma-export-checkbox {
-  margin: 0;
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  accent-color: var(--accent);
-  cursor: var(--cursor-pointer);
 }
 
 .pryma-export-dot {
@@ -6066,14 +6058,6 @@ body.pryma-cursor-grabbing * {
   overflow-y: auto;
 }
 
-.pryma-export-inspector-title {
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pryma-export-inspector .pryma-modal-field.is-stacked {
   display: flex;
   flex-direction: column;
@@ -6123,6 +6107,18 @@ body.pryma-cursor-grabbing * {
 .pryma-export-select {
   width: 100%;
   height: 22px;
+}
+
+.pryma-export-format-toggle {
+  width: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pryma-export-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: var(--cursor-pointer);
 }
 
 .pryma-export-grid-2 {
