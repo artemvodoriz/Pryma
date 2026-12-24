@@ -97,7 +97,7 @@ Pryma is free and open-source software licensed under the **[GNU General Public 
 
 - **For artists & game developers:** You are completely free to use Pryma to create personal or commercial artwork, sprites, and animations. The GPL covers Pryma's source code, not the artwork you create with it.
 - **For module authors & forks:** Any module integrated into or distributed with Pryma must also be open source under **GPL-3.0-only**. Closed-source or proprietary paid modules are not permitted.
-- **Sustaining Pryma via Donations:** Pryma is sustained by voluntary community donations. You can support ongoing development via **GitHub Sponsors** (see [`.github/FUNDING.yml`](.github/FUNDING.yml)).
+- **Sustaining Pryma via Donations:** Pryma is sustained by voluntary community donations. You can support ongoing development via **GitHub Sponsors** or **[Ko-fi](https://ko-fi.com/artemvodoriz)** (see [`.github/FUNDING.yml`](.github/FUNDING.yml)).
 
 ---
 
