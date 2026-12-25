@@ -72,7 +72,7 @@ export class UpdaterModule implements PrymaModule {
     this.hub = hub;
     this.prefs = loadUpdaterPrefs();
 
-    this.toast = new GalleryUpdateToast(hub.ui.gallery, {
+    this.toast = new GalleryUpdateToast(hub.ui.gallerySystemSlot, {
       onInstallClick: (candidates) => {
         this.modal.open(candidates);
       },

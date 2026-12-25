@@ -6,14 +6,17 @@ import {
   listRecoveries,
   resolveUiColor,
   saveRecovery,
+  setIcon,
   type PrymaHub,
   type PrymaModule,
   type RecoveryEntry,
 } from "../../core";
 import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
+import { GalleryTipsWidget } from "./GalleryTipsWidget";
 import { countLayers, renderDocumentPreview } from "./preview";
 
 const STORAGE_KEY = "pryma:gallery:v1";
+const KOFI_URL = "https://ko-fi.com/artemvodoriz";
 
 export interface GalleryItem {
   id: string;
@@ -37,6 +40,8 @@ export class GalleryModule implements PrymaModule {
   private hub!: PrymaHub;
   private container!: HTMLElement;
   private gridEl!: HTMLElement;
+  private promoEl!: HTMLElement;
+  private tipsWidget: GalleryTipsWidget | null = null;
   private recoveryBarEl!: HTMLElement;
   private errorBarEl!: HTMLElement;
   private errorTextEl!: HTMLElement;
@@ -59,6 +64,8 @@ export class GalleryModule implements PrymaModule {
 
   dispose(): void {
     this.closeConfirmModal();
+    this.tipsWidget?.dispose();
+    this.tipsWidget = null;
     if (this.previewTimerId !== null) {
       clearTimeout(this.previewTimerId);
       this.previewTimerId = null;
@@ -136,13 +143,114 @@ export class GalleryModule implements PrymaModule {
     this.gridEl = document.createElement("div");
     this.gridEl.className = "pryma-gallery-grid";
 
-    this.container.append(
-      header,
-      this.recoveryBarEl,
-      this.errorBarEl,
-      this.gridEl
-    );
+    const stage = document.createElement("div");
+    stage.className = "pryma-gallery-stage";
+
+    const bgLayer = document.createElement("div");
+    bgLayer.className = "pryma-gallery-bg";
+    bgLayer.setAttribute("aria-hidden", "true");
+
+    const scrollArea = document.createElement("div");
+    scrollArea.className = "pryma-gallery-scroll";
+
+    const content = document.createElement("div");
+    content.className = "pryma-gallery-content";
+    content.append(header, this.recoveryBarEl, this.errorBarEl, this.gridEl);
+    scrollArea.appendChild(content);
+    stage.append(bgLayer, scrollArea);
+
+    const footer = this.createFooterBar();
+
+    this.container.append(stage, footer);
     this.hub.ui.gallery.appendChild(this.container);
+  }
+
+  /**
+   * Builds the pinned bottom Gallery bar with the larger Ko-fi support card
+   * on the left and a reserved system messages area on the right.
+   */
+  private createFooterBar(): HTMLElement {
+    const footer = document.createElement("footer");
+    footer.className = "pryma-gallery-footer";
+
+    const inner = document.createElement("div");
+    inner.className = "pryma-gallery-footer-inner";
+
+    // Promo card area on the left (local Ko-fi card, works offline and avoids
+    // Cloudflare/X-Frame-Options blocks from live ko-fi.com iframes).
+    this.promoEl = document.createElement("div");
+    this.promoEl.className = "pryma-gallery-promo-slot";
+    this.promoEl.dataset.slot = "promo";
+
+    const card = document.createElement("div");
+    card.className = "pryma-gallery-kofi-card";
+    card.setAttribute("role", "link");
+    card.tabIndex = 0;
+    card.title = KOFI_URL;
+
+    const openKofi = () => {
+      this.hub.openExternalUrl(KOFI_URL);
+    };
+    card.addEventListener("click", openKofi);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openKofi();
+      }
+    });
+
+    const badge = document.createElement("div");
+    badge.className = "pryma-gallery-kofi-badge";
+    badge.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 24" width="28" height="24" aria-hidden="true">' +
+      '<path d="M21 6h1.5a4 4 0 0 1 0 8H21" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M3 5h18v7a7 7 0 0 1-7 7h-4a7 7 0 0 1-7-7V5z" fill="#ffffff"/>' +
+      '<path d="M12 15.4c-.18 0-.36-.07-.49-.19l-2.55-2.37a2.1 2.1 0 0 1 2.97-2.97l.07.07.07-.07a2.1 2.1 0 0 1 2.97 2.97l-2.55 2.37c-.13.12-.31.19-.49.19z" fill="#ff5e5b"/>' +
+      "</svg>";
+
+    const copy = document.createElement("div");
+    copy.className = "pryma-gallery-kofi-copy";
+
+    const heading = document.createElement("div");
+    heading.className = "pryma-gallery-kofi-title";
+    heading.textContent = "Enjoying Pryma?";
+
+    const desc = document.createElement("div");
+    desc.className = "pryma-gallery-kofi-desc";
+    desc.textContent = "Support the development of the app.";
+
+    const urlEl = document.createElement("div");
+    urlEl.className = "pryma-gallery-kofi-url";
+    urlEl.textContent = "ko-fi.com/artemvodoriz";
+
+    copy.append(heading, desc, urlEl);
+
+    const kofiBtn = document.createElement("button");
+    kofiBtn.type = "button";
+    kofiBtn.className = "pryma-gallery-kofi-btn";
+    kofiBtn.title = KOFI_URL;
+    kofiBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openKofi();
+    });
+
+    const btnIcon = document.createElement("span");
+    btnIcon.className = "pryma-gallery-kofi-btn-icon";
+    setIcon(btnIcon, "coffee", { size: 15, strokeWidth: 2 });
+
+    const btnLabel = document.createElement("span");
+    btnLabel.textContent = "Support on Ko-fi";
+
+    kofiBtn.append(btnIcon, btnLabel);
+    card.append(badge, copy, kofiBtn);
+    this.promoEl.appendChild(card);
+
+    // Right-hand slot is owned by LayoutSlots so core modules (e.g. mod-updater)
+    // can mount system/update cards without importing GalleryModule directly.
+    this.tipsWidget = new GalleryTipsWidget(this.hub.ui.gallerySystemSlot);
+    inner.append(this.promoEl, this.hub.ui.gallerySystemSlot);
+    footer.appendChild(inner);
+    return footer;
   }
 
   private bindEvents(): void {
@@ -193,8 +301,10 @@ export class GalleryModule implements PrymaModule {
           this.saveToStorage();
         }
         if (activeTabId === null) {
+          this.tipsWidget?.setActive(true);
           this.render();
         } else {
+          this.tipsWidget?.setActive(false);
           this.closeConfirmModal();
           const activeTab = tabs.find((t) => t.id === activeTabId);
           // For saved .pryma files, only update the gallery card/preview when

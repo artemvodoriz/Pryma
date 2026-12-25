@@ -41,6 +41,7 @@ export class AppShell {
   private readonly centerCol: HTMLElement;
   private readonly rightPanels: HTMLElement;
   private readonly galleryHost: HTMLElement;
+  private readonly gallerySystemSlot: HTMLElement;
   private readonly statusBar: HTMLElement;
   private readonly optionsObserver: MutationObserver;
 
@@ -112,6 +113,11 @@ export class AppShell {
     this.galleryHost = document.createElement("section");
     this.galleryHost.className = "pryma-gallery-host";
 
+    this.gallerySystemSlot = document.createElement("div");
+    this.gallerySystemSlot.className = "pryma-gallery-system-slot";
+    this.gallerySystemSlot.dataset.slot = "system-messages";
+    this.gallerySystemSlot.setAttribute("aria-live", "polite");
+
     const leftCol = document.createElement("div");
     leftCol.className = "pryma-workspace-left";
     leftCol.append(this.tabsBar, this.galleryHost, this.centerCol);
@@ -160,6 +166,7 @@ export class AppShell {
       registerMenuDropdown: (btn, dropdown) =>
         this.registerMenuDropdown(btn, dropdown),
       gallery: this.galleryHost,
+      gallerySystemSlot: this.gallerySystemSlot,
     };
 
     this.optionsObserver = new MutationObserver(() =>

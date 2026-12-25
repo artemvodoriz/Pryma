@@ -941,6 +941,8 @@ export interface LayoutSlots {
     dropdown: HTMLElement
   ): MenuDropdownController;
   gallery: HTMLElement;
+  /** Symmetrical right-hand footer slot inside Gallery for system/update notices. */
+  gallerySystemSlot: HTMLElement;
 }
 
 export interface LayerContextMenuItem {
