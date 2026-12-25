@@ -44,6 +44,12 @@ interface LayerCropSnapshot {
   nextShape?: ShapeLayerData;
 }
 
+interface CropHistoryEntry {
+  rect: Rect | null;
+  anchorDocX: number;
+  anchorDocY: number;
+}
+
 /**
  * Non-destructive Crop module (`C`):
  * - Activating Crop (`C`) immediately opens the editable crop frame (from current selection bounds if any, or full canvas).
@@ -61,7 +67,9 @@ export class CropModule implements PrymaModule {
   private activeTool: ToolId = "pencil";
   private anchorX = 0.5;
   private anchorY = 0.5;
-  private localHistory: Array<Rect | null> = [];
+  private anchorDocX = 0;
+  private anchorDocY = 0;
+  private localHistory: CropHistoryEntry[] = [];
   private localHistoryIndex = -1;
   private transform: ViewportTransform = {
     panX: 0,
@@ -110,6 +118,7 @@ export class CropModule implements PrymaModule {
       onChange: (ax, ay) => {
         this.anchorX = ax;
         this.anchorY = ay;
+        this.syncAnchorDocFromRect();
       },
     });
 
@@ -231,6 +240,7 @@ export class CropModule implements PrymaModule {
           // Clear frame so user can drag-draw a custom crop rectangle
           this.rect = null;
           this.drag = null;
+          this.syncAnchorDocFromRect();
           this.pushLocalHistory();
           this.syncOptionsUI();
           this.emitState(CURSOR_CROSSHAIR);
@@ -251,7 +261,13 @@ export class CropModule implements PrymaModule {
     this.active = true;
     this.drag = null;
     this.initCropRectFromDoc();
-    this.localHistory = [this.rect ? { ...this.rect } : null];
+    this.localHistory = [
+      {
+        rect: this.rect ? { ...this.rect } : null,
+        anchorDocX: this.anchorDocX,
+        anchorDocY: this.anchorDocY,
+      },
+    ];
     this.localHistoryIndex = 0;
     this.optionsEl.style.display = "flex";
     this.syncOptionsUI();
@@ -277,6 +293,21 @@ export class CropModule implements PrymaModule {
     this.deactivate(true);
   }
 
+  private getDocFallbackRect(): Rect {
+    const state = this.hub.doc.getState();
+    return { x: 0, y: 0, w: state.width, h: state.height };
+  }
+
+  /**
+   * Captures the exact floating-point anchor coordinate from the current crop
+   * rectangle so intermediate typing/scrubbing steps never accumulate rounding drift.
+   */
+  private syncAnchorDocFromRect(): void {
+    const r = this.rect ?? this.getDocFallbackRect();
+    this.anchorDocX = r.x + r.w * this.anchorX;
+    this.anchorDocY = r.y + r.h * this.anchorY;
+  }
+
   private initCropRectFromDoc(): void {
     const state = this.hub.doc.getState();
     if (state.hasSelection && state.selectionBounds) {
@@ -284,16 +315,12 @@ export class CropModule implements PrymaModule {
     } else {
       this.rect = { x: 0, y: 0, w: state.width, h: state.height };
     }
+    this.syncAnchorDocFromRect();
   }
 
   private onSizeInputChange(commit = true): void {
     if (!this.active) return;
-    const base = this.rect ?? {
-      x: 0,
-      y: 0,
-      w: this.hub.doc.getState().width,
-      h: this.hub.doc.getState().height,
-    };
+    const base = this.rect ?? this.getDocFallbackRect();
     const parsedW = Number.parseInt(this.widthInput.value, 10);
     const parsedH = Number.parseInt(this.heightInput.value, 10);
     if (!commit && (!Number.isFinite(parsedW) || parsedW < 1 || !Number.isFinite(parsedH) || parsedH < 1)) {
@@ -307,8 +334,8 @@ export class CropModule implements PrymaModule {
       1,
       Math.min(4096, Number.isFinite(parsedH) ? parsedH : base.h)
     );
-    const nextX = Math.round(base.x + (base.w - nextW) * this.anchorX);
-    const nextY = Math.round(base.y + (base.h - nextH) * this.anchorY);
+    const nextX = Math.round(this.anchorDocX - nextW * this.anchorX) || 0;
+    const nextY = Math.round(this.anchorDocY - nextH * this.anchorY) || 0;
     this.rect = { x: nextX, y: nextY, w: nextW, h: nextH };
     if (commit) {
       this.pushLocalHistory();
@@ -337,6 +364,7 @@ export class CropModule implements PrymaModule {
     if (!this.rect) {
       this.drag = { kind: "draw", startX: px, startY: py };
       this.rect = { x: px, y: py, w: 1, h: 1 };
+      this.syncAnchorDocFromRect();
       this.syncOptionsUI();
       this.emitState(CURSOR_CROSSHAIR);
       return;
@@ -367,6 +395,7 @@ export class CropModule implements PrymaModule {
     // Dragging outside existing crop rect starts drawing a new crop rectangle
     this.drag = { kind: "draw", startX: px, startY: py };
     this.rect = { x: px, y: py, w: 1, h: 1 };
+    this.syncAnchorDocFromRect();
     this.syncOptionsUI();
     this.emitState(CURSOR_CROSSHAIR);
   }
@@ -404,6 +433,7 @@ export class CropModule implements PrymaModule {
         w: Math.max(1, x1 - x0),
         h: Math.max(1, y1 - y0),
       };
+      this.syncAnchorDocFromRect();
       this.syncOptionsUI();
       this.emitState(CURSOR_CROSSHAIR);
       return;
@@ -417,6 +447,7 @@ export class CropModule implements PrymaModule {
         x: this.drag.origRect.x + dx,
         y: this.drag.origRect.y + dy,
       };
+      this.syncAnchorDocFromRect();
       this.syncOptionsUI();
       this.emitState(CURSOR_MOVE);
       return;
@@ -445,6 +476,7 @@ export class CropModule implements PrymaModule {
       }
 
       this.rect = r;
+      this.syncAnchorDocFromRect();
       this.syncOptionsUI();
       this.emitState(this.cursorForHandle(h));
     }
@@ -453,6 +485,7 @@ export class CropModule implements PrymaModule {
   private onPointerUp(e: ViewportPointerPayload): void {
     if (!this.active || !this.drag) return;
     this.drag = null;
+    this.syncAnchorDocFromRect();
     this.pushLocalHistory();
     if (!this.rect) {
       this.emitState(CURSOR_CROSSHAIR);
@@ -470,7 +503,7 @@ export class CropModule implements PrymaModule {
 
   private pushLocalHistory(): void {
     const snap = this.rect ? { ...this.rect } : null;
-    const cur = this.localHistory[this.localHistoryIndex];
+    const cur = this.localHistory[this.localHistoryIndex]?.rect ?? null;
     const same =
       (cur === null && snap === null) ||
       (cur !== null &&
@@ -482,15 +515,21 @@ export class CropModule implements PrymaModule {
     if (same) return;
 
     this.localHistory = this.localHistory.slice(0, this.localHistoryIndex + 1);
-    this.localHistory.push(snap);
+    this.localHistory.push({
+      rect: snap,
+      anchorDocX: this.anchorDocX,
+      anchorDocY: this.anchorDocY,
+    });
     this.localHistoryIndex = this.localHistory.length - 1;
   }
 
   private undoLocal(): void {
     if (this.localHistoryIndex <= 0) return;
     this.localHistoryIndex--;
-    const snap = this.localHistory[this.localHistoryIndex];
-    this.rect = snap ? { ...snap } : null;
+    const entry = this.localHistory[this.localHistoryIndex];
+    this.rect = entry.rect ? { ...entry.rect } : null;
+    this.anchorDocX = entry.anchorDocX;
+    this.anchorDocY = entry.anchorDocY;
     this.syncOptionsUI();
     this.emitState(CURSOR_CROSSHAIR);
   }
@@ -498,8 +537,10 @@ export class CropModule implements PrymaModule {
   private redoLocal(): void {
     if (this.localHistoryIndex >= this.localHistory.length - 1) return;
     this.localHistoryIndex++;
-    const snap = this.localHistory[this.localHistoryIndex];
-    this.rect = snap ? { ...snap } : null;
+    const entry = this.localHistory[this.localHistoryIndex];
+    this.rect = entry.rect ? { ...entry.rect } : null;
+    this.anchorDocX = entry.anchorDocX;
+    this.anchorDocY = entry.anchorDocY;
     this.syncOptionsUI();
     this.emitState(CURSOR_CROSSHAIR);
   }
@@ -652,6 +693,12 @@ export class CropModule implements PrymaModule {
       };
       if (dx !== 0 || dy !== 0) {
         shiftCropZones(s.nodes);
+        if (s.symmetry?.sources.length > 0) {
+          for (const src of s.symmetry.sources) {
+            src.cx -= dx;
+            src.cy -= dy;
+          }
+        }
       }
 
       this.hub.events.emit("document:created", {
@@ -671,6 +718,9 @@ export class CropModule implements PrymaModule {
         style: s.rulers.guideStyle,
         opacity: s.rulers.guideOpacity,
       });
+      if ((dx !== 0 || dy !== 0) && s.symmetry?.sources.length > 0) {
+        this.hub.events.emit("symmetry:changed", { state: s.symmetry });
+      }
       this.hub.events.emit("document:dirty", {});
     };
 
