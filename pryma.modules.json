@@ -13,6 +13,7 @@
     "mod-crop": true,
     "mod-transform": true,
     "mod-color": true,
+    "mod-dynamic-palette": true,
     "mod-history": true,
     "mod-file": true,
     "mod-updater": true,

@@ -1,3 +1,24 @@
+export {
+  clamp,
+  getMaxOklchChroma,
+  hslToRgb,
+  hsvToRgb,
+  interpolateOklch,
+  oklabDistance,
+  oklabToRgb,
+  oklchToRgb,
+  rgbToCss,
+  rgbToHsl,
+  rgbToHsv,
+  rgbToOklab,
+  rgbToOklch,
+  shortestHueDelta,
+  type HslColor,
+  type HsvColor,
+  type OklabColor,
+  type OklchColor,
+  type RgbColor,
+} from "./colorMath";
 export { AppShell } from "./AppShell";
 export {
   showConfirmDialog,

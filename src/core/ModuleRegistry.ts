@@ -77,6 +77,13 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     builtin: true,
     locked: true,
   },
+  "mod-dynamic-palette": {
+    name: "Dynamic Palette",
+    description: "Live viewport fractal palette with automatic OKLCH ramp discovery.",
+    builtin: true,
+    locked: false,
+    defaultEnabled: true,
+  },
   "mod-layers": {
     name: "Layers",
     description: "Layer stack, folders, clipping, effects, and blend modes.",

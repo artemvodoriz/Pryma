@@ -1,0 +1,1 @@
+export { DynamicPaletteModule } from "./DynamicPaletteModule";

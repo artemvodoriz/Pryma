@@ -1,33 +1,31 @@
 import {
   attachBlockingModalGuards,
   attachLabelScrub,
+  clamp,
+  getMaxOklchChroma,
   hexToPacked,
+  hslToRgb,
+  hsvToRgb,
   isInputFocused,
   lockEwResizeCursor,
   normalizeColorHistory,
+  oklchToRgb,
   packedToHex,
   packRgba,
-  setIcon,
-  unpackRgba,
-  type Command,
-  type PackedColor,
-  type PrymaHub,
-} from "../../core";
-import {
-  clamp,
-  getMaxOklchChroma,
-  hslToRgb,
-  hsvToRgb,
-  oklchToRgb,
   rgbToCss,
   rgbToHsl,
   rgbToHsv,
   rgbToOklch,
+  setIcon,
+  unpackRgba,
+  type Command,
   type HslColor,
   type HsvColor,
   type OklchColor,
+  type PackedColor,
+  type PrymaHub,
   type RgbColor,
-} from "./colorMath";
+} from "../../core";
 
 type ColorTab = "oklch" | "hsl" | "rgb";
 

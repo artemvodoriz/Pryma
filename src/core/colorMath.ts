@@ -16,6 +16,12 @@ export interface HslColor {
   l: number; // 0..100
 }
 
+export interface OklabColor {
+  L: number; // 0..1
+  a: number; // roughly -0.4..0.4
+  b: number; // roughly -0.4..0.4
+}
+
 export interface OklchColor {
   l: number; // 0..100 (percent)
   c: number; // 0..0.4
@@ -155,7 +161,10 @@ function linearToSrgb(c: number): number {
     : 1.055 * clamped ** (1 / 2.4) - 0.055;
 }
 
-export function rgbToOklch(r: number, g: number, b: number, fallbackHue = 0): OklchColor {
+/**
+ * Converts sRGB (0..255) into perceptually uniform OKLab coordinates.
+ */
+export function rgbToOklab(r: number, g: number, b: number): OklabColor {
   const lr = srgbToLinear(r / 255);
   const lg = srgbToLinear(g / 255);
   const lb = srgbToLinear(b / 255);
@@ -164,17 +173,72 @@ export function rgbToOklch(r: number, g: number, b: number, fallbackHue = 0): Ok
   const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
   const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
 
-  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
-  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-  const bLab = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return {
+    L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    b: 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  };
+}
 
-  const C = Math.hypot(a, bLab);
-  const H = C > 1e-4 ? (Math.atan2(bLab, a) * (180 / Math.PI) + 360) % 360 : fallbackHue;
+export function rgbToOklch(r: number, g: number, b: number, fallbackHue = 0): OklchColor {
+  const lab = rgbToOklab(r, g, b);
+  const C = Math.hypot(lab.a, lab.b);
+  const H = C > 1e-4 ? (Math.atan2(lab.b, lab.a) * (180 / Math.PI) + 360) % 360 : fallbackHue;
 
   return {
-    l: clamp(L * 100, 0, 100),
+    l: clamp(lab.L * 100, 0, 100),
     c: clamp(C, 0, 0.4),
     h: ((H % 360) + 360) % 360,
+  };
+}
+
+/**
+ * Returns the Euclidean perceptual distance between two OKLab colors.
+ */
+export function oklabDistance(x: OklabColor, y: OklabColor): number {
+  const dL = x.L - y.L;
+  const da = x.a - y.a;
+  const db = x.b - y.b;
+  return Math.sqrt(dL * dL + da * da + db * db);
+}
+
+/**
+ * Returns the shortest signed angle difference in degrees (-180..180].
+ */
+export function shortestHueDelta(fromDeg: number, toDeg: number): number {
+  let delta = ((toDeg - fromDeg) % 360 + 540) % 360 - 180;
+  if (delta <= -180) delta += 360;
+  return delta;
+}
+
+/**
+ * Interpolates between two OKLCH colors along the shortest hue arc while
+ * preserving chroma cleanly when one endpoint is achromatic.
+ */
+export function interpolateOklch(
+  from: OklchColor,
+  to: OklchColor,
+  t: number
+): OklchColor {
+  const k = clamp(t, 0, 1);
+  const fromNeutral = from.c < 0.015;
+  const toNeutral = to.c < 0.015;
+
+  let h: number;
+  if (fromNeutral && toNeutral) {
+    h = from.h;
+  } else if (fromNeutral) {
+    h = to.h;
+  } else if (toNeutral) {
+    h = from.h;
+  } else {
+    h = (from.h + shortestHueDelta(from.h, to.h) * k + 360) % 360;
+  }
+
+  return {
+    l: from.l + (to.l - from.l) * k,
+    c: from.c + (to.c - from.c) * k,
+    h,
   };
 }
 
@@ -267,6 +331,15 @@ export function oklchToRgb(lPercent: number, c: number, h: number): RgbColor {
     g: Math.round(clamp(linearToSrgb(linear[1]) * 255, 0, 255)),
     b: Math.round(clamp(linearToSrgb(linear[2]) * 255, 0, 255)),
   };
+}
+
+/**
+ * Converts OKLab coordinates to gamut-mapped sRGB (0..255).
+ */
+export function oklabToRgb(lab: OklabColor): RgbColor {
+  const c = Math.hypot(lab.a, lab.b);
+  const h = c > 1e-4 ? (Math.atan2(lab.b, lab.a) * (180 / Math.PI) + 360) % 360 : 0;
+  return oklchToRgb(lab.L * 100, c, h);
 }
 
 export function rgbToCss(rgb: RgbColor): string {

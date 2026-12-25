@@ -5,6 +5,7 @@ import { ColorModule } from "./modules/color";
 import { CropModule } from "./modules/crop";
 import { CropZonesModule } from "./modules/crop-zones";
 import { DebugModule } from "./modules/debug";
+import { DynamicPaletteModule } from "./modules/dynamic-palette";
 import { ExportModule } from "./modules/export";
 import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
@@ -34,6 +35,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new CropModule());
   hub.registry.register(new TransformModule());
   hub.registry.register(new ColorModule());
+  hub.registry.register(new DynamicPaletteModule());
   hub.registry.register(new LayersModule());
   hub.registry.register(new RefBoardModule());
   hub.registry.register(new SymmetryModule());
