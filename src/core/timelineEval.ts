@@ -345,6 +345,61 @@ export function evaluateTimelineOverrides(
   return map;
 }
 
+export const MIN_TIMELINE_FRAMES = 24;
+
+/**
+ * Computes the last active frame (exclusive) across all timeline tracks, cels,
+ * and keyframes, falling back to `MIN_TIMELINE_FRAMES` when empty.
+ */
+export function computePlaybackEndFrame(data: TimelineData): number {
+  let maxEnd = 0;
+  for (const track of data.tracks) {
+    for (const cel of track.cels) {
+      const end = cel.startFrame + Math.max(1, cel.duration);
+      if (end > maxEnd) maxEnd = end;
+    }
+    for (const key of track.keyframes) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.opacityKeyframes) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.levelsKeyframes ?? []) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.hsbKeyframes ?? []) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+  }
+  return maxEnd > 0 ? maxEnd : MIN_TIMELINE_FRAMES;
+}
+
+/**
+ * Returns true when the timeline contains at least one multi-frame animation span,
+ * cel after frame 0, or keyframe.
+ */
+export function hasTimelineAnimation(data: TimelineData): boolean {
+  for (const track of data.tracks) {
+    if (
+      track.keyframes.length > 0 ||
+      track.opacityKeyframes.length > 0 ||
+      (track.levelsKeyframes?.length ?? 0) > 0 ||
+      (track.hsbKeyframes?.length ?? 0) > 0
+    ) {
+      return true;
+    }
+    for (const cel of track.cels) {
+      if (cel.startFrame > 0 || cel.duration > 1) {
+        return true;
+      }
+    }
+    if (track.cels.length > 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function findTrackAtNode(
   timeline: TimelineData,
   nodeId: string

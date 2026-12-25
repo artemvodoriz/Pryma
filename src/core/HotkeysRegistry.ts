@@ -68,6 +68,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   // View
   { id: "view.rulers", category: "View", label: "Toggle Rulers", defaultCombo: "Mod+KeyR" },
   { id: "view.guides", category: "View", label: "Toggle Guides", defaultCombo: "Mod+KeyH" },
+  { id: "view.preview", category: "View", label: "Toggle Preview Window", defaultCombo: "Mod+Shift+KeyP", moduleId: "mod-preview" },
   { id: "app.settings", category: "View", label: "Open Settings", defaultCombo: "Mod+Comma" },
 
   // Timeline

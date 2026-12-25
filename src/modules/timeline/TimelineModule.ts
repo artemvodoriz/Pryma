@@ -557,12 +557,12 @@ export class TimelineModule implements PrymaModule {
     this.fabBtn.type = "button";
     this.fabBtn.className = "pryma-ruler-fab pryma-timeline-fab";
     setIcon(this.fabBtn, "timelineFab");
-    this.fabBtn.title = "Open Timeline";
-    this.fabBtn.setAttribute("aria-label", "Open Timeline");
+    this.fabBtn.title = "Toggle Timeline";
+    this.fabBtn.setAttribute("aria-label", "Toggle Timeline");
     this.fabBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.fabBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.setCollapsed(false);
+      this.setCollapsed(!this.collapsed);
     });
     this.hub.ui.viewport.appendChild(this.fabBtn);
 
@@ -2371,7 +2371,10 @@ export class TimelineModule implements PrymaModule {
       ? 0
       : Math.max(MIN_HEIGHT, Math.min(this.dockHeight, this.getMaxDockHeight()));
     this.rootEl.style.height = `${clampedH}px`;
-    this.fabBtn.style.display = this.collapsed ? "flex" : "none";
+    this.fabBtn.style.display = "flex";
+    this.fabBtn.classList.toggle("is-active", !this.collapsed);
+    this.fabBtn.title = this.collapsed ? "Open Timeline" : "Close Timeline";
+    this.fabBtn.setAttribute("aria-pressed", String(!this.collapsed));
     setIcon(this.toggleIconEl, this.collapsed ? "chevronUp" : "chevronDown");
   }
 

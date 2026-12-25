@@ -332,6 +332,7 @@ export const STORAGE_ONION_SKIN_KEY = "pryma:onion-skin-prefs";
 export const STORAGE_TIMELINE_HEIGHT_KEY = "pryma:timeline-height";
 export const STORAGE_TIMELINE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 export const STORAGE_PRESSURE_PREFS_KEY = "pryma:pressure-prefs";
+export const STORAGE_PREVIEW_PREFS_KEY = "pryma:preview-window-prefs";
 
 export const ONION_SKIN_COLOR_PAIRS: Record<
   OnionSkinColorPreset,

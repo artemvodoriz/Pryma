@@ -1007,7 +1007,7 @@ export class RulersModule implements PrymaModule {
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onWindowBlur);
-    window.addEventListener("pointerdown", onWindowPointerDown);
+    window.addEventListener("pointerdown", onWindowPointerDown, true);
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
     this.topCanvas.addEventListener("pointerdown", onTopPointerDown);
@@ -1040,7 +1040,7 @@ export class RulersModule implements PrymaModule {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
         window.removeEventListener("blur", onWindowBlur);
-        window.removeEventListener("pointerdown", onWindowPointerDown);
+        window.removeEventListener("pointerdown", onWindowPointerDown, true);
         window.removeEventListener("pointermove", onWindowPointerMove);
         window.removeEventListener("pointerup", onWindowPointerUp);
         this.topCanvas.removeEventListener("pointerdown", onTopPointerDown);

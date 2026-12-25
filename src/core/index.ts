@@ -154,6 +154,7 @@ export {
   sampleReferenceColorAt,
 } from "./referenceSampler";
 export {
+  computePlaybackEndFrame,
   createDefaultEaseSide,
   evaluateHsbAtFrame,
   evaluateLevelsAtFrame,
@@ -162,7 +163,9 @@ export {
   evaluateTransformAtFrame,
   findTrackAtNode,
   getNodeTimelineOffset,
+  hasTimelineAnimation,
   isNodeHiddenByTimeline,
+  MIN_TIMELINE_FRAMES,
   sampleCubicBezierEase,
   type TimelineNodeOverride,
 } from "./timelineEval";
@@ -309,6 +312,7 @@ export {
   setUiColorScheme,
   STORAGE_ONION_SKIN_KEY,
   STORAGE_PRESSURE_PREFS_KEY,
+  STORAGE_PREVIEW_PREFS_KEY,
   STORAGE_TIMELINE_HEIGHT_KEY,
   STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
   UI_COLORS,

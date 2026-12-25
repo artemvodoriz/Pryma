@@ -132,6 +132,13 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     builtin: true,
     locked: false,
   },
+  "mod-preview": {
+    name: "Preview Window",
+    description: "Floating integer-scaled static and animated artwork preview window.",
+    builtin: true,
+    locked: false,
+    defaultEnabled: true,
+  },
   "mod-debug": {
     name: "Debug Log",
     description: "EventBus and input diagnostic panel for troubleshooting.",

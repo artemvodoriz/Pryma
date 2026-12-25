@@ -11,6 +11,7 @@ import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
 import { HistoryModule } from "./modules/history";
 import { LayersModule } from "./modules/layers";
+import { PreviewModule } from "./modules/preview";
 import { RefBoardModule } from "./modules/refboard";
 import { RulersModule } from "./modules/rulers";
 import { SymmetryModule } from "./modules/symmetry";
@@ -42,6 +43,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new CropZonesModule());
   hub.registry.register(new ExportModule());
   hub.registry.register(new TimelineModule());
+  hub.registry.register(new PreviewModule());
   hub.registry.register(new HistoryModule());
   hub.registry.register(new UpdaterModule());
   hub.registry.register(new DebugModule());

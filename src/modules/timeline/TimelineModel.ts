@@ -1,13 +1,15 @@
-import type {
-  DocumentNode,
-  FolderNode,
-  LayerNode,
-  TimelineCel,
-  TimelineData,
-  TimelineTrack,
+import {
+  computePlaybackEndFrame,
+  MIN_TIMELINE_FRAMES,
+  type DocumentNode,
+  type FolderNode,
+  type LayerNode,
+  type TimelineCel,
+  type TimelineData,
+  type TimelineTrack,
 } from "../../core";
 
-export const MIN_TIMELINE_FRAMES = 24;
+export { computePlaybackEndFrame, MIN_TIMELINE_FRAMES };
 
 export interface FlattenedTimelineRow {
   track: TimelineTrack;
@@ -100,29 +102,6 @@ export function computeTimelineMaxFrame(data: TimelineData): number {
     }
   }
   return Math.max(MIN_TIMELINE_FRAMES, maxEnd + 5);
-}
-
-export function computePlaybackEndFrame(data: TimelineData): number {
-  let maxEnd = 0;
-  for (const track of data.tracks) {
-    for (const cel of track.cels) {
-      const end = cel.startFrame + Math.max(1, cel.duration);
-      if (end > maxEnd) maxEnd = end;
-    }
-    for (const key of track.keyframes) {
-      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
-    }
-    for (const key of track.opacityKeyframes) {
-      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
-    }
-    for (const key of track.levelsKeyframes ?? []) {
-      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
-    }
-    for (const key of track.hsbKeyframes ?? []) {
-      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
-    }
-  }
-  return maxEnd > 0 ? maxEnd : MIN_TIMELINE_FRAMES;
 }
 
 function collectAnimatedRows(

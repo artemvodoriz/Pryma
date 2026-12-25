@@ -8,6 +8,7 @@
     "mod-symmetry": true,
     "mod-crop-zones": true,
     "mod-export": true,
+    "mod-preview": true,
     "mod-timeline": true,
     "mod-tools": true,
     "mod-crop": true,
