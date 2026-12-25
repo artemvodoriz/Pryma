@@ -1,0 +1,111 @@
+name: Publish to itch.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag to upload to itch.io (e.g. 0.4.0)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "GitHub Release tag to upload to itch.io"
+        required: true
+        type: string
+    secrets:
+      BUTLER_API_KEY:
+        required: true
+
+jobs:
+  publish-itch:
+    name: Upload Release to itch.io
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ITCH_TARGET: artemvodoriz/pryma
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate BUTLER_API_KEY secret
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: |
+          if [[ -z "${BUTLER_API_KEY:-}" ]]; then
+            echo "::error::BUTLER_API_KEY secret is not configured."
+            exit 1
+          fi
+
+      - name: Install itch.io butler
+        run: |
+          curl -fsSL -o butler.zip "https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default"
+          unzip -q butler.zip -d butler-bin
+          chmod +x butler-bin/butler
+          sudo mv butler-bin/butler /usr/local/bin/butler
+          rm -rf butler.zip butler-bin
+          butler --version
+
+      - name: Download GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir release-assets
+          ls -la release-assets
+
+      - name: Push platform builds to itch.io
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          VERSION="${RELEASE_TAG#v}"
+          mkdir -p stage/osx-arm64 stage/osx-intel
+
+          # macOS Apple Silicon (.app extracted from updater tarball so itch preserves bundle structure)
+          mac_arm_tar=(release-assets/*aarch64*.app.tar.gz release-assets/*arm64*.app.tar.gz)
+          mac_arm_dmg=(release-assets/*aarch64*.dmg release-assets/*arm64*.dmg)
+          if (( ${#mac_arm_tar[@]} > 0 )); then
+            tar -xzf "${mac_arm_tar[0]}" -C stage/osx-arm64
+            butler push stage/osx-arm64 "${ITCH_TARGET}:osx-arm64" --userversion "$VERSION"
+          elif (( ${#mac_arm_dmg[@]} > 0 )); then
+            butler push "${mac_arm_dmg[0]}" "${ITCH_TARGET}:osx-arm64" --userversion "$VERSION"
+          else
+            echo "::error::macOS Apple Silicon artifact not found in release ${RELEASE_TAG}."
+            exit 1
+          fi
+
+          # macOS Intel
+          mac_x64_tar=(release-assets/*x64*.app.tar.gz release-assets/*x86_64*.app.tar.gz)
+          mac_x64_dmg=(release-assets/*x64*.dmg release-assets/*x86_64*.dmg)
+          if (( ${#mac_x64_tar[@]} > 0 )); then
+            tar -xzf "${mac_x64_tar[0]}" -C stage/osx-intel
+            butler push stage/osx-intel "${ITCH_TARGET}:osx-intel" --userversion "$VERSION"
+          elif (( ${#mac_x64_dmg[@]} > 0 )); then
+            butler push "${mac_x64_dmg[0]}" "${ITCH_TARGET}:osx-intel" --userversion "$VERSION"
+          else
+            echo "::error::macOS Intel artifact not found in release ${RELEASE_TAG}."
+            exit 1
+          fi
+
+          # Windows x64 (NSIS installer)
+          win_exe=(release-assets/*-setup.exe)
+          if (( ${#win_exe[@]} > 0 )); then
+            butler push "${win_exe[0]}" "${ITCH_TARGET}:windows" --userversion "$VERSION"
+          else
+            echo "::error::Windows installer (*-setup.exe) not found in release ${RELEASE_TAG}."
+            exit 1
+          fi
+
+          # Linux x64 (AppImage)
+          linux_appimage=(release-assets/*.AppImage)
+          if (( ${#linux_appimage[@]} > 0 )); then
+            chmod +x "${linux_appimage[0]}"
+            butler push "${linux_appimage[0]}" "${ITCH_TARGET}:linux" --userversion "$VERSION"
+          else
+            echo "::error::Linux AppImage not found in release ${RELEASE_TAG}."
+            exit 1
+          fi
+
+          butler status "$ITCH_TARGET"
