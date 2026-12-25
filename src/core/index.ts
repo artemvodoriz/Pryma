@@ -94,6 +94,7 @@ export {
 export {
   ANCHOR_3X3_LIST,
   DEFAULT_CROP_PADDING,
+  MAX_EXPORT_SCALE,
   adaptExportCropZoneForTarget,
   cloneExportCropZone,
   cloneExportZoneSettings,

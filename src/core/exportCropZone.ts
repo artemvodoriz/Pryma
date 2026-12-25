@@ -37,6 +37,9 @@ export const DEFAULT_CROP_PADDING: ExportCropPadding = {
   left: 0,
 };
 
+/** Maximum integer export scale factor supported across UI, serialization, and rendering. */
+export const MAX_EXPORT_SCALE = 100;
+
 /**
  * Maps a 3x3 anchor preset to normalized ratios (rx, ry) in {0, 0.5, 1}.
  */
@@ -141,7 +144,7 @@ export function cloneExportZoneSettings(
   return {
     format: normalizeExportFormat(settings.format),
     includePngSequence: Boolean(settings.includePngSequence),
-    scale: Math.max(1, Math.min(16, Math.round(settings.scale || 1))),
+    scale: Math.max(1, Math.min(MAX_EXPORT_SCALE, Math.round(settings.scale || 1))),
     subfolder: settings.subfolder,
     frameSource: settings.frameSource === "range" ? "range" : "folder",
     ...(settings.playRangeId ? { playRangeId: settings.playRangeId } : {}),
@@ -214,7 +217,7 @@ export function normalizeExportZoneSettings(
   return {
     format,
     includePngSequence: Boolean(r.includePngSequence),
-    scale: intClamped(r.scale, 1, 1, 16),
+    scale: intClamped(r.scale, 1, 1, MAX_EXPORT_SCALE),
     subfolder:
       typeof r.subfolder === "string"
         ? normalizeExportSubfolder(r.subfolder)

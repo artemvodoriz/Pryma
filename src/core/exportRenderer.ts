@@ -8,6 +8,7 @@ import {
   isDefaultLevels,
 } from "./blendOps";
 import {
+  MAX_EXPORT_SCALE,
   getNodeAnimationFrameBounds,
   isNodeInAnimatedHierarchy,
   resolveExportCropZoneRect,
@@ -524,7 +525,7 @@ export function renderExportFrames(
 ): ExportRenderedFrame[] {
   const rect = resolveExportTargetRect(doc, node);
   const range = rangeOverride ?? resolveExportFrameRange(doc, node);
-  const s = Math.max(1, Math.min(16, Math.round(scale)));
+  const s = Math.max(1, Math.min(MAX_EXPORT_SCALE, Math.round(scale)));
   const outW = rect.w * s;
   const outH = rect.h * s;
   const frames: ExportRenderedFrame[] = [];

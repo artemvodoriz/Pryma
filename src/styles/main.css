@@ -3407,12 +3407,13 @@ input[type="number"]::-webkit-outer-spin-button {
   background-color: var(--bg-app);
   /* Adjust widths here to tune the corner ornament sizes */
   background-image:
+    url("../assets/gallery-bg-top-left.webp"),
     url("../assets/gallery-bg.webp?v=2"),
     url("../assets/gallery-bg-top-right.webp?v=3");
-  background-position: left bottom, right top;
-  background-size: 480px auto, 480px auto;
-  background-repeat: no-repeat, no-repeat;
-  background-blend-mode: lighten, lighten;
+  background-position: 24px 20px, left bottom, right top;
+  background-size: 166px auto, 480px auto, 480px auto;
+  background-repeat: no-repeat, no-repeat, no-repeat;
+  background-blend-mode: lighten, lighten, lighten;
 }
 
 .pryma-gallery-scroll {

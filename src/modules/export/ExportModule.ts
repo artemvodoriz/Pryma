@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  MAX_EXPORT_SCALE,
   attachLabelScrub,
   cloneExportCropZone,
   cloneExportZoneSettings,
@@ -461,7 +462,7 @@ export class ExportModule implements PrymaModule {
       this.formatToggleEl.appendChild(btn);
     }
 
-    const scaleField = this.makeNumberField("Scale (x)", 1, 16, (v) => {
+    const scaleField = this.makeNumberField("Scale (x)", 1, MAX_EXPORT_SCALE, (v) => {
       this.patchInspectedSettings((s) => {
         s.scale = v;
       });
