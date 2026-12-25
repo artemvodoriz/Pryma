@@ -2125,7 +2125,11 @@ export class TransformModule implements PrymaModule {
     document.body.appendChild(pop);
 
     const rect = pop.getBoundingClientRect();
-    const x = Math.min(clientX + 14, window.innerWidth - rect.width - 8);
+    const rawX =
+      this.hub.handedness === "left"
+        ? clientX - rect.width - 14
+        : clientX + 14;
+    const x = Math.max(8, Math.min(rawX, window.innerWidth - rect.width - 8));
     const y = Math.max(8, Math.min(clientY - rect.height / 2, window.innerHeight - rect.height - 8));
     pop.style.left = `${x}px`;
     pop.style.top = `${y}px`;

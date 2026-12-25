@@ -5,6 +5,7 @@ import {
   CURSOR_MOVE,
   CURSOR_NS_RESIZE,
   CURSOR_POINTER,
+  resolveCursorForHandedness,
   findGuideAtViewportPoint,
   getDiagonalGridStepUnit,
   GRID_GUIDELINE_MAX_STEP,
@@ -1031,6 +1032,9 @@ export class RulersModule implements PrymaModule {
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.scheduleRender();
       }),
+      this.hub.events.on("settings:handedness-changed", () => {
+        this.syncVisibility();
+      }),
       () => {
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
@@ -1446,7 +1450,12 @@ export class RulersModule implements PrymaModule {
       const nextId = hit ? hit.id : null;
       if (nextId !== hoveredOptionId) {
         hoveredOptionId = nextId;
-        pickerCanvas.style.cursor = hit ? CURSOR_POINTER : "default";
+        pickerCanvas.style.cursor = hit
+          ? resolveCursorForHandedness(
+              CURSOR_POINTER,
+              this.hub.handedness === "left"
+            )
+          : "default";
         renderAnglePicker();
       }
     });
@@ -1859,11 +1868,21 @@ export class RulersModule implements PrymaModule {
     this.showRulersSwitch.setChecked(this.visible);
     this.hub.ui.viewport.classList.toggle("pryma-has-rulers", this.visible);
 
-    const offset = this.visible ? RULER_SIZE + 8 : 8;
-    this.settingsBtn.style.top = `${offset}px`;
-    this.settingsBtn.style.left = `${offset}px`;
-    this.popoverEl.style.top = `${offset + 38}px`;
-    this.popoverEl.style.left = `${offset}px`;
+    const topOffset = this.visible ? RULER_SIZE + 8 : 8;
+    const isLeftHanded = this.hub.handedness === "left";
+    this.settingsBtn.style.top = `${topOffset}px`;
+    this.popoverEl.style.top = `${topOffset + 38}px`;
+    if (isLeftHanded) {
+      this.settingsBtn.style.left = "auto";
+      this.settingsBtn.style.right = "8px";
+      this.popoverEl.style.left = "auto";
+      this.popoverEl.style.right = "8px";
+    } else {
+      this.settingsBtn.style.left = `${topOffset}px`;
+      this.settingsBtn.style.right = "auto";
+      this.popoverEl.style.left = `${topOffset}px`;
+      this.popoverEl.style.right = "auto";
+    }
 
     this.syncGuidesButton();
     this.syncClearButton();

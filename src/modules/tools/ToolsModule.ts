@@ -3051,7 +3051,9 @@ export class ToolsModule implements PrymaModule {
     document.body.appendChild(menu);
 
     const rect = menu.getBoundingClientRect();
-    const left = Math.min(clientX, window.innerWidth - rect.width - 8);
+    const rawLeft =
+      this.hub.handedness === "left" ? clientX - rect.width : clientX;
+    const left = Math.min(rawLeft, window.innerWidth - rect.width - 8);
     const top = Math.min(clientY, window.innerHeight - rect.height - 8);
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;

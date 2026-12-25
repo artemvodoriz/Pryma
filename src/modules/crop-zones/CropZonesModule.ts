@@ -627,7 +627,10 @@ export class CropZonesModule implements PrymaModule {
       this.hub.events.on("timeline:changed", rerender),
       this.hub.events.on("timeline:frame-changed", rerender),
       this.hub.events.on("history:changed", rerender),
-      this.hub.events.on("settings:color-scheme-changed", rerender)
+      this.hub.events.on("settings:color-scheme-changed", rerender),
+      this.hub.events.on("settings:handedness-changed", () => {
+        requestAnimationFrame(() => this.positionZonesWindow());
+      })
     );
 
     const isViewportCanvasTarget = (target: EventTarget | null): boolean =>
@@ -1378,7 +1381,10 @@ export class CropZonesModule implements PrymaModule {
     }
     const winW = this.zonesWinEl.offsetWidth || 224;
     const gap = 8;
-    const left = Math.max(8, Math.round(rect.left - winW - gap));
+    const left =
+      this.hub.handedness === "left"
+        ? Math.min(window.innerWidth - winW - 8, Math.round(rect.right + gap))
+        : Math.max(8, Math.round(rect.left - winW - gap));
     const top = Math.max(8, Math.round(rect.top));
     const maxH = Math.max(120, Math.round(window.innerHeight - top - 12));
     this.zonesWinEl.style.left = `${left}px`;

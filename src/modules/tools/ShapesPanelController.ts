@@ -413,6 +413,9 @@ export class ShapesPanelController {
       this.hub.events.on("layer:added", () => this.render()),
       this.hub.events.on("layer:removed", () => this.render()),
       this.hub.events.on("tabs:changed", () => this.render()),
+      this.hub.events.on("settings:handedness-changed", () => {
+        requestAnimationFrame(() => this.positionPrimitiveInspector());
+      }),
       this.hub.events.on("shapes:changed", () => {
         if (!this.isInternalEdit) this.render();
       }),
@@ -784,7 +787,10 @@ export class ShapesPanelController {
     }
     const winW = this.primitiveInspectorEl.offsetWidth || 204;
     const gap = 8;
-    const left = Math.max(8, Math.round(rect.left - winW - gap));
+    const left =
+      this.hub.handedness === "left"
+        ? Math.min(window.innerWidth - winW - 8, Math.round(rect.right + gap))
+        : Math.max(8, Math.round(rect.left - winW - gap));
     const top = Math.max(8, Math.round(rect.top));
     this.primitiveInspectorEl.style.left = `${left}px`;
     this.primitiveInspectorEl.style.top = `${top}px`;

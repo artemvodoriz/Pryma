@@ -390,7 +390,12 @@ export function openHsbModal(
 
   syncControls(workingHsb);
 
-  const defaultPos = getViewportBottomRightPos(hub.ui.viewport, modal);
+  const defaultPos = getViewportBottomRightPos(
+    hub.ui.viewport,
+    modal,
+    12,
+    hub.handedness === "left"
+  );
   const detachDrag = attachFloatingWindowDrag(
     modal,
     titleEl,

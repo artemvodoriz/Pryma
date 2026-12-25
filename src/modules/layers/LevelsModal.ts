@@ -450,7 +450,12 @@ export function openLevelsModal(options: OpenLevelsModalOptions): void {
   );
   document.body.appendChild(modal);
 
-  const defaultPos = getViewportBottomRightPos(hub.ui.viewport, modal);
+  const defaultPos = getViewportBottomRightPos(
+    hub.ui.viewport,
+    modal,
+    12,
+    hub.handedness === "left"
+  );
   attachFloatingWindowDrag(
     modal,
     titleEl,

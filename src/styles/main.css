@@ -7319,3 +7319,117 @@ body.pryma-cursor-grabbing * {
 .pryma-dp-tooltip.is-visible {
   opacity: 1;
 }
+
+/* Left-handed workspace mirroring (.pryma-shell.is-left-handed) */
+.pryma-shell.is-left-handed .pryma-workspace {
+  flex-direction: row-reverse;
+}
+
+.pryma-shell.is-left-handed .pryma-right-icon-dock {
+  border-left: none;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.pryma-shell.is-left-handed .pryma-right-panels.has-pinned .pryma-right-icon-dock {
+  padding: 0 3px 0 4px;
+  border-left: none;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.pryma-shell.is-left-handed .pryma-right-panels.has-pinned .pryma-right-icon-sep {
+  margin-left: 2px;
+  margin-right: auto;
+}
+
+.pryma-shell.is-left-handed .pryma-right-panels.has-pinned .pryma-right-icon-btn.is-dockable-first {
+  margin-left: 0;
+}
+
+.pryma-shell.is-left-handed .pryma-right-pinned-dock {
+  border-left: none;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.pryma-shell.is-left-handed .pryma-right-resize-handle,
+.pryma-right-flyout.is-left-handed .pryma-right-resize-handle {
+  left: auto;
+  right: 0;
+}
+
+.pryma-shell.is-left-handed .pryma-right-drop-edge {
+  right: auto;
+  left: 2px;
+}
+
+.pryma-shell.is-left-handed .pryma-floating-top-right {
+  right: auto;
+  left: 8px;
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-host.pryma-has-rulers .pryma-floating-top-right {
+  right: auto;
+  left: 26px;
+}
+
+.pryma-shell.is-left-handed .pryma-save-indicator {
+  left: auto;
+  right: 50px;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-host.pryma-has-rulers .pryma-save-indicator {
+  left: auto;
+  right: 50px;
+}
+
+.pryma-shell.is-left-handed .pryma-timeline-fab {
+  left: auto;
+  right: 8px;
+}
+
+.pryma-shell.is-left-handed .pryma-has-rulers .pryma-timeline-fab {
+  left: auto;
+  right: 8px;
+}
+
+.pryma-shell.is-left-handed .pryma-dp-fab {
+  left: auto;
+  right: 50px;
+}
+
+.pryma-shell.is-left-handed .pryma-has-rulers .pryma-dp-fab {
+  left: auto;
+  right: 50px;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-color-hud {
+  right: auto;
+  left: 12px;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-swatch-primary {
+  left: auto;
+  right: 0;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-swatch-secondary {
+  left: auto;
+  right: 36px;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-color-swap {
+  left: auto;
+  right: 44px;
+  transform: translate(50%, -50%);
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-hex-primary {
+  left: auto;
+  right: 34px;
+}
+
+.pryma-shell.is-left-handed .pryma-viewport-hex-secondary {
+  left: auto;
+  right: 2px;
+}

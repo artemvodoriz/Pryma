@@ -167,6 +167,15 @@ export class RightDockManager {
     this.flyoutEl.remove();
   }
 
+  /** Re-renders icon ordering and flyout placement after a handedness toggle. */
+  refreshHandedness(): void {
+    this.render();
+  }
+
+  private isLeftHanded(): boolean {
+    return Boolean(this.hostEl.closest(".pryma-shell.is-left-handed"));
+  }
+
   /**
    * Controls whether the canvas workspace is active.
    * When switching away (e.g., to the Gallery), any open flyout popover is closed
@@ -348,7 +357,9 @@ export class RightDockManager {
 
   private readonly onGlobalPointerMove = (e: PointerEvent): void => {
     if (this.resizeState) {
-      const dx = this.resizeState.startX - e.clientX;
+      const dx = this.isLeftHanded()
+        ? e.clientX - this.resizeState.startX
+        : this.resizeState.startX - e.clientX;
       this.dockWidth = this.clampDockWidth(this.resizeState.startWidth + dx);
       this.applyDockWidth();
       return;
@@ -365,7 +376,11 @@ export class RightDockManager {
     }
 
     if (this.dragState.ghostEl) {
-      this.dragState.ghostEl.style.left = `${e.clientX + 12}px`;
+      const ghostRect = this.dragState.ghostEl.getBoundingClientRect();
+      const left = this.isLeftHanded()
+        ? Math.min(window.innerWidth - ghostRect.width - 8, e.clientX + 12)
+        : Math.max(8, e.clientX - ghostRect.width - 12);
+      this.dragState.ghostEl.style.left = `${left}px`;
       this.dragState.ghostEl.style.top = `${e.clientY + 12}px`;
     }
 
@@ -428,25 +443,35 @@ export class RightDockManager {
     let targetIndex = 0;
 
     if (hasPinned) {
+      const leftHanded = this.isLeftHanded();
       const overIcon =
         clientY >= iconRect.top - 12 &&
         clientY <= iconRect.bottom + 8 &&
-        clientX >= iconRect.left - 16;
+        (leftHanded ? clientX <= iconRect.right + 16 : clientX >= iconRect.left - 16);
       const overPinned =
         canPin &&
-        clientX >= pinnedRect.left - 16 &&
+        (leftHanded ? clientX <= pinnedRect.right + 16 : clientX >= pinnedRect.left - 16) &&
         clientY > iconRect.bottom + 8;
 
       if (overIcon) {
         targetZone = "icon";
         targetIndex = this.computeInsertIndex(iconGroup, clientX, clientY, "icon");
-      } else if (overPinned || (canPin && clientX >= window.innerWidth - 48)) {
+      } else if (
+        overPinned ||
+        (canPin && (leftHanded ? clientX <= 48 : clientX >= window.innerWidth - 48))
+      ) {
         targetZone = "pinned";
         targetIndex = this.computeInsertIndex(this.pinnedOrder, clientX, clientY, "pinned");
       }
     } else {
-      // Collapsed vertical icon strip: only dockable panels can be pinned right
-      if (canPin && (clientX >= iconRect.right - 4 || clientX >= window.innerWidth - 18)) {
+      const leftHanded = this.isLeftHanded();
+      // Collapsed vertical icon strip: only dockable panels can be pinned to the dock edge
+      if (
+        canPin &&
+        (leftHanded
+          ? clientX <= iconRect.left + 4 || clientX <= 18
+          : clientX >= iconRect.right - 4 || clientX >= window.innerWidth - 18)
+      ) {
         targetZone = "pinned";
         targetIndex = 0;
       } else if (clientX >= iconRect.left - 24 && clientX <= iconRect.right + 12) {
@@ -593,7 +618,7 @@ export class RightDockManager {
         ? toolOptions.getBoundingClientRect()
         : null;
 
-    const rightEdge = toolsRect ? toolsRect.left - 8 : vpRect.right - 8;
+    const leftHanded = this.isLeftHanded();
     const topEdge =
       optionsRect && optionsRect.height > 0
         ? optionsRect.bottom + 8
@@ -606,12 +631,25 @@ export class RightDockManager {
     const activeFlyout =
       this.openFlyoutId ? this.panels.get(this.openFlyoutId) : undefined;
     const desiredWidth = activeFlyout?.config.flyoutWidth ?? this.dockWidth;
-    const maxAvailWidth = Math.max(MIN_DOCK_WIDTH, rightEdge - vpRect.left - 8);
-    const effectiveWidth = Math.min(desiredWidth, maxAvailWidth);
 
-    this.flyoutEl.style.width = `${Math.round(effectiveWidth)}px`;
-    this.flyoutEl.style.top = `${Math.round(topEdge)}px`;
-    this.flyoutEl.style.right = `${Math.round(window.innerWidth - rightEdge)}px`;
+    this.flyoutEl.classList.toggle("is-left-handed", leftHanded);
+    if (leftHanded) {
+      const leftEdge = toolsRect ? toolsRect.right + 8 : vpRect.left + 8;
+      const maxAvailWidth = Math.max(MIN_DOCK_WIDTH, vpRect.right - leftEdge - 8);
+      const effectiveWidth = Math.min(desiredWidth, maxAvailWidth);
+      this.flyoutEl.style.width = `${Math.round(effectiveWidth)}px`;
+      this.flyoutEl.style.top = `${Math.round(topEdge)}px`;
+      this.flyoutEl.style.left = `${Math.round(leftEdge)}px`;
+      this.flyoutEl.style.right = "auto";
+    } else {
+      const rightEdge = toolsRect ? toolsRect.left - 8 : vpRect.right - 8;
+      const maxAvailWidth = Math.max(MIN_DOCK_WIDTH, rightEdge - vpRect.left - 8);
+      const effectiveWidth = Math.min(desiredWidth, maxAvailWidth);
+      this.flyoutEl.style.width = `${Math.round(effectiveWidth)}px`;
+      this.flyoutEl.style.top = `${Math.round(topEdge)}px`;
+      this.flyoutEl.style.left = "auto";
+      this.flyoutEl.style.right = `${Math.round(window.innerWidth - rightEdge)}px`;
+    }
     this.flyoutEl.style.maxHeight = `${Math.round(maxH)}px`;
     this.flyoutResizeEl.hidden = Boolean(activeFlyout?.config.flyoutWidth);
   }
@@ -648,9 +686,15 @@ export class RightDockManager {
     };
 
     if (hasPinned) {
-      for (const id of flyoutIcons) appendIcon(id);
-      if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
-      dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
+      if (this.isLeftHanded()) {
+        dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
+        if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();
+        for (const id of flyoutIcons) appendIcon(id);
+      } else {
+        for (const id of flyoutIcons) appendIcon(id);
+        if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
+        dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
+      }
     } else {
       dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
       if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();

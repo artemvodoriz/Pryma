@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AppShell } from "./AppShell";
 import { CommandManager } from "./CommandManager";
 import { showConfirmDialog } from "./confirmDialog";
-import { initCursorCssVars } from "./cursors";
+import { initCursorCssVars, updateCursorCssVarsForHandedness } from "./cursors";
 import { DocumentStore } from "./DocumentStore";
 import { EventBus } from "./EventBus";
 import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
@@ -76,11 +76,12 @@ export class PrymaHub {
   private isConfirmingTabClose = false;
   private unlistenAppClose: (() => void) | null = null;
 
-  constructor(root: HTMLElement) {
+  constructor(private readonly root: HTMLElement) {
     this.loadHistoryPrefs();
     this.loadColorScheme();
     this.loadHandedness();
     initCursorCssVars();
+    updateCursorCssVarsForHandedness(this.handedness === "left");
     initBlockingModalKeyGuard();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
@@ -91,6 +92,7 @@ export class PrymaHub {
     this.doc = new DocumentStore(this.events, this.history);
     this.registry = new ModuleRegistry();
     this.shell = new AppShell(root, this.events, this.doc);
+    this.root.classList.toggle("is-left-handed", this.handedness === "left");
     this.ui = this.shell.slots;
     this.settings = new SettingsModal(this);
     this.mountPrymaMenu();
@@ -365,6 +367,8 @@ export class PrymaHub {
 
   setHandedness(handedness: Handedness): void {
     this.handedness = handedness === "left" ? "left" : "right";
+    this.root.classList.toggle("is-left-handed", this.handedness === "left");
+    updateCursorCssVarsForHandedness(this.handedness === "left");
     try {
       localStorage.setItem("pryma:handedness", this.handedness);
     } catch {

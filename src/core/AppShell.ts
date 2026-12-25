@@ -65,7 +65,7 @@ export class AppShell {
     private readonly doc: DocumentStore
   ) {
     root.innerHTML = "";
-    root.className = "pryma-shell";
+    root.classList.add("pryma-shell");
 
     this.menuBar = document.createElement("div");
     this.menuBar.className = "pryma-menubar";
@@ -316,6 +316,9 @@ export class AppShell {
       },
       this.events.on("settings:color-scheme-changed", () => {
         this.renderTabs(this.doc.getTabs(), this.doc.getActiveTabId());
+      }),
+      this.events.on("settings:handedness-changed", () => {
+        this.rightDock.refreshHandedness();
       }),
       this.events.on("tabs:changed", ({ tabs, activeTabId }) => {
         this.renderTabs(tabs, activeTabId);

@@ -746,8 +746,14 @@ export class RefBoardModule implements PrymaModule {
     const ghost = document.createElement("img");
     ghost.src = ref.dataUrl;
     ghost.className = "pryma-refboard-drag-ghost";
-    ghost.style.left = `${startEvent.clientX}px`;
-    ghost.style.top = `${startEvent.clientY}px`;
+    const positionGhost = (clientX: number, clientY: number) => {
+      const offsetX = this.hub.handedness === "left" ? 12 : -12;
+      ghost.style.left = `${clientX + offsetX}px`;
+      ghost.style.top = `${clientY + 12}px`;
+      ghost.style.transform =
+        this.hub.handedness === "left" ? "none" : "translateX(-100%)";
+    };
+    positionGhost(startEvent.clientX, startEvent.clientY);
     document.body.appendChild(ghost);
 
     let dropTargetId: string | null = null;
@@ -761,8 +767,7 @@ export class RefBoardModule implements PrymaModule {
     };
 
     const onMove = (ev: PointerEvent) => {
-      ghost.style.left = `${ev.clientX}px`;
-      ghost.style.top = `${ev.clientY}px`;
+      positionGhost(ev.clientX, ev.clientY);
 
       clearDropHighlights();
       dropTargetId = null;

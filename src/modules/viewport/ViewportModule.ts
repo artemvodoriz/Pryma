@@ -44,6 +44,7 @@ import {
   CURSOR_PENCIL_BLOCKED,
   CURSOR_ZOOM,
   CURSOR_ZOOM_OUT,
+  resolveCursorForHandedness,
   DEFAULT_GUIDE_COLOR,
   canCloseShapePath,
   evalCubicBezier,
@@ -709,6 +710,7 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("settings:handedness-changed", ({ handedness }) => {
         this.eyedropperSide = handedness === "left" ? "right" : "left";
+        this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("viewport:grid-mode", ({ mode }) => {
@@ -1683,9 +1685,13 @@ export class ViewportModule implements PrymaModule {
   }
 
   private setCanvasCursor(cursor: string): void {
-    if (this.currentCursor === cursor) return;
-    this.currentCursor = cursor;
-    this.canvas.style.cursor = cursor;
+    const effective = resolveCursorForHandedness(
+      cursor,
+      this.hub.handedness === "left"
+    );
+    if (this.currentCursor === effective) return;
+    this.currentCursor = effective;
+    this.canvas.style.cursor = effective;
   }
 
   private updateCursorStyle(): void {

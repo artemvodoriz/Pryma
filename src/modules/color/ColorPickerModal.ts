@@ -698,11 +698,16 @@ export function openColorPickerModal(
 
     let left: number;
     let top: number;
+    const isLeftHanded = hub.handedness === "left";
     if (hudRect && hudRect.width > 0 && hudRect.height > 0) {
-      left = hudRect.left - modalRect.width - gap;
+      left = isLeftHanded
+        ? hudRect.right + gap
+        : hudRect.left - modalRect.width - gap;
       top = hudRect.bottom - modalRect.height;
     } else {
-      left = vpRect.right - modalRect.width - 12;
+      left = isLeftHanded
+        ? vpRect.left + 12
+        : vpRect.right - modalRect.width - 12;
       top = vpRect.bottom - modalRect.height - 12;
     }
 

@@ -30,25 +30,19 @@ export interface SvgCursorOptions {
   badge?: "add" | "subtract" | "select" | "marquee" | "close" | "move" | "notAllowed" | "alphaLock";
   stateBadge?: StateBadgeOptions;
   notAllowedBadge?: NotAllowedBadgeOptions;
+  /** When true, generates a horizontally mirrored variant for left-handed mode. */
+  mirrorable?: boolean;
 }
 
-/**
- * Unified 25x25 custom SVG cursors (`viewBox="-0.5 -0.5 25 25"`, white glyph with black outline).
- * Odd 25x25 grid keeps `(12, 12)` as the exact pixel center without 0.5px offset.
- */
-export function buildSvgCursor(
-  paths: string,
-  optionsOrHotX: SvgCursorOptions | number = {},
-  hotYArg = 12,
-  fallbackArg = "default",
-  compactArg = false
-): string {
-  const opts: SvgCursorOptions =
-    typeof optionsOrHotX === "number"
-      ? { hotX: optionsOrHotX, hotY: hotYArg, fallback: fallbackArg, compact: compactArg }
-      : optionsOrHotX;
+const cursorFlipMap = new Map<string, string>();
 
-  const hotX = opts.hotX ?? 12;
+function renderSvgCursor(
+  paths: string,
+  opts: SvgCursorOptions,
+  flipX: boolean
+): string {
+  const rawHotX = opts.hotX ?? 12;
+  const hotX = flipX ? 24 - rawHotX : rawHotX;
   const hotY = opts.hotY ?? 12;
   const fallback = opts.fallback ?? "default";
   const compact = opts.compact ?? false;
@@ -61,14 +55,18 @@ export function buildSvgCursor(
     fill !== "none" ? `<g fill="${fill}" stroke="none">${paths}</g>` : "";
   const strokeGroup = `<g stroke="#fff" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" fill="none">${paths}</g>`;
   const glyphContent = outlineGroup + fillGroup + strokeGroup;
-  const body = compact
+  const innerBody = compact
     ? `<g transform="translate(2, 2) scale(0.8333)">${glyphContent}</g>`
     : glyphContent;
+  const body = flipX
+    ? `<g transform="translate(24, 0) scale(-1, 1)">${innerBody}</g>`
+    : innerBody;
+  const mx = (cx: number) => (flipX ? Number((24 - cx).toFixed(2)) : cx);
 
   let badgeGroup = "";
   if (opts.badge === "add" || opts.badge === "subtract") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 19.5;
+    const cx = mx(sb?.cx ?? 19.5);
     const cy = sb?.cy ?? 20.5;
     const r = sb?.r ?? 2;
     const swBadge = sb?.strokeWidth ?? 1.25;
@@ -88,7 +86,7 @@ export function buildSvgCursor(
       `<g stroke="${colorBadge}" stroke-width="${swBadge}" stroke-linecap="round">${badgePath}</g>`;
   } else if (opts.badge === "select") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 19.5;
+    const cx = mx(sb?.cx ?? 19.5);
     const cy = sb?.cy ?? 20.5;
     const r = sb?.r ?? 2.25;
     const owBadge = sb?.outlineWidth ?? 1.4;
@@ -97,7 +95,7 @@ export function buildSvgCursor(
     badgeGroup = `<rect x="${(cx - r).toFixed(2)}" y="${(cy - r).toFixed(2)}" width="${size}" height="${size}" fill="${colorBadge}" stroke="#000" stroke-width="${owBadge}" stroke-linejoin="miter"/>`;
   } else if (opts.badge === "marquee") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 5.5;
+    const cx = mx(sb?.cx ?? 5.5);
     const cy = sb?.cy ?? 5;
     const hw = sb?.r ?? 4.5;
     const hh = Number((hw * 0.78).toFixed(2));
@@ -130,7 +128,7 @@ export function buildSvgCursor(
       `<path d="${dashPath}" fill="none" stroke="${colorBadge}" stroke-width="${swBadge}" stroke-linecap="butt" stroke-linejoin="miter"/>`;
   } else if (opts.badge === "close") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 2.9;
+    const cx = mx(sb?.cx ?? 2.9);
     const cy = sb?.cy ?? 2.9;
     const r = sb?.r ?? 2.1;
     const swBadge = sb?.strokeWidth ?? 1.3;
@@ -143,7 +141,7 @@ export function buildSvgCursor(
       `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${colorBadge}" stroke-width="${swBadge}"/>`;
   } else if (opts.badge === "move") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 3.5;
+    const cx = mx(sb?.cx ?? 3.5);
     const cy = sb?.cy ?? 3.6;
     const r = sb?.r ?? 3.0;
     const g = r * 0.44;
@@ -166,7 +164,7 @@ export function buildSvgCursor(
     // Small circle-with-slash badge with a dark backing halo
     // so it stays legible over both the tool glyph and light/dark canvas regions.
     const cfg = opts.notAllowedBadge;
-    const cx = cfg?.cx ?? 19.2;
+    const cx = mx(cfg?.cx ?? 19.2);
     const cy = cfg?.cy ?? 19.2;
     const r = cfg?.r ?? 3.6;
     const swBadge = cfg?.strokeWidth ?? 1.35;
@@ -190,7 +188,7 @@ export function buildSvgCursor(
       `</g>`;
   } else if (opts.badge === "alphaLock") {
     const sb = opts.stateBadge;
-    const cx = sb?.cx ?? 4.6;
+    const cx = mx(sb?.cx ?? 4.6);
     const cy = sb?.cy ?? 4.6;
     const r = sb?.r ?? 3.0;
     const size = r * 2;
@@ -212,6 +210,41 @@ export function buildSvgCursor(
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="-0.5 -0.5 25 25" fill="none">${body}${badgeGroup}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotX} ${hotY}, ${fallback}`;
+}
+
+/**
+ * Unified 25x25 custom SVG cursors (`viewBox="-0.5 -0.5 25 25"`, white glyph with black outline).
+ * Odd 25x25 grid keeps `(12, 12)` as the exact pixel center without 0.5px offset.
+ */
+export function buildSvgCursor(
+  paths: string,
+  optionsOrHotX: SvgCursorOptions | number = {},
+  hotYArg = 12,
+  fallbackArg = "default",
+  compactArg = false
+): string {
+  const opts: SvgCursorOptions =
+    typeof optionsOrHotX === "number"
+      ? { hotX: optionsOrHotX, hotY: hotYArg, fallback: fallbackArg, compact: compactArg }
+      : optionsOrHotX;
+
+  const normal = renderSvgCursor(paths, opts, false);
+  if (opts.mirrorable) {
+    cursorFlipMap.set(normal, renderSvgCursor(paths, opts, true));
+  }
+  return normal;
+}
+
+/**
+ * Returns the horizontally mirrored left-handed variant of a mirrorable cursor,
+ * or the original cursor unchanged for symmetric/excluded cursors.
+ */
+export function resolveCursorForHandedness(
+  cursor: string,
+  isLeftHanded: boolean
+): string {
+  if (!isLeftHanded) return cursor;
+  return cursorFlipMap.get(cursor) ?? cursor;
 }
 
 /**
@@ -289,40 +322,40 @@ const CURSOR_PATHS = {
 };
 
 export const CURSOR_MOVE = buildSvgCursor(CURSOR_PATHS.move, { hotX: 12, hotY: 12, fallback: "move" });
-export const CURSOR_PENCIL = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair" });
-export const CURSOR_PENCIL_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.6, cy: 4.6, r: 3.0 } });
-export const CURSOR_PENCIL_BLOCKED = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
-export const CURSOR_ERASER = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "crosshair" });
-export const CURSOR_ERASER_BLOCKED = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
-export const CURSOR_AIRBRUSH = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair" });
-export const CURSOR_AIRBRUSH_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.7, cy: 17.6, r: 3.0 } });
-export const CURSOR_AIRBRUSH_BLOCKED = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "not-allowed", notAllowedBadge: { cx: 4.7, cy: 7, r: 3.5, strokeWidth: 1.4, outlineWidth: 4, color: "#fff", fill: "#000" } });
-export const CURSOR_BUCKET = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "crosshair" });
-export const CURSOR_BUCKET_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.9, cy: 18.9, r: 3.5, strokeWidth: 1.4, outlineWidth: 3.3, color: "#fff", fill: "#000" } });
-export const CURSOR_BUCKET_ROLLER = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "crosshair" });
-export const CURSOR_BUCKET_ROLLER_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "not-allowed", notAllowedBadge: { cx: 4.5, cy: 13.1, r: 3.3, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" } });
-export const CURSOR_EYEDROPPER = buildSvgCursor(CURSOR_PATHS.eyedropper, { hotX: 3, hotY: 21, fallback: "crosshair" });
-export const CURSOR_MARQUEE = buildSvgCursor(CURSOR_PATHS.marquee, { hotX: 5, hotY: 5, fallback: "crosshair", strokeWidth: 0.9, outlineWidth: 3.3, fill: "#fff" });
-export const CURSOR_LASSO = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair" });
-export const CURSOR_LASSO_ADD = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add" });
-export const CURSOR_LASSO_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract" });
-export const CURSOR_LASSO_POLY = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair" });
-export const CURSOR_LASSO_POLY_ADD = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add" });
-export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract" });
-export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4 });
-export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
-export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select", stateBadge: { cx: 5, cy: 5, r: 3.5, outlineWidth: 1.2, color: "#fff" } });
-export const CURSOR_PEN_MARQUEE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "marquee", stateBadge: { cx: 5.5, cy: 5, r: 4.5, strokeWidth: 1.25, outlineWidth: 3.2, color: "#fff" } });
-export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" } });
-export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "close", stateBadge: { cx: 5.5, cy: 5, r: 3.4, strokeWidth: 1.7, outlineWidth: 4, color: "#fff" } });
-export const CURSOR_PEN_MOVE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "move", strokeWidth: 1.8, outlineWidth: 4, badge: "move", stateBadge: { cx: 6, cy: 6, r: 5.5, strokeWidth: 2.1, outlineWidth: 2.2, color: "#fff" } });
-export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 20, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9 });
-export const CURSOR_ZOOM = buildSvgCursor(CURSOR_PATHS.zoom, { hotX: 10, hotY: 10, fallback: "zoom-in", compact: true });
-export const CURSOR_ZOOM_OUT = buildSvgCursor(CURSOR_PATHS.zoomOut, { hotX: 10, hotY: 10, fallback: "zoom-out", compact: true });
+export const CURSOR_PENCIL = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair", mirrorable: true });
+export const CURSOR_PENCIL_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.6, cy: 4.6, r: 3.0 }, mirrorable: true });
+export const CURSOR_PENCIL_BLOCKED = buildSvgCursor(CURSOR_PATHS.pencil, { hotX: 3, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" }, mirrorable: true });
+export const CURSOR_ERASER = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "crosshair", mirrorable: true });
+export const CURSOR_ERASER_BLOCKED = buildSvgCursor(CURSOR_PATHS.eraser, { hotX: 5, hotY: 20, fallback: "not-allowed", notAllowedBadge: { cx: 4.6, cy: 4.6, r: 3.2, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" }, mirrorable: true });
+export const CURSOR_AIRBRUSH = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair", mirrorable: true });
+export const CURSOR_AIRBRUSH_ALPHA_LOCK = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "crosshair", badge: "alphaLock", stateBadge: { cx: 4.7, cy: 17.6, r: 3.0 }, mirrorable: true });
+export const CURSOR_AIRBRUSH_BLOCKED = buildSvgCursor(CURSOR_PATHS.airbrush, { hotX: 1, hotY: 7, fallback: "not-allowed", notAllowedBadge: { cx: 4.7, cy: 7, r: 3.5, strokeWidth: 1.4, outlineWidth: 4, color: "#fff", fill: "#000" }, mirrorable: true });
+export const CURSOR_BUCKET = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "crosshair", mirrorable: true });
+export const CURSOR_BUCKET_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucket, { hotX: 5, hotY: 21, fallback: "not-allowed", notAllowedBadge: { cx: 4.9, cy: 18.9, r: 3.5, strokeWidth: 1.4, outlineWidth: 3.3, color: "#fff", fill: "#000" }, mirrorable: true });
+export const CURSOR_BUCKET_ROLLER = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "crosshair", mirrorable: true });
+export const CURSOR_BUCKET_ROLLER_BLOCKED = buildSvgCursor(CURSOR_PATHS.bucketRoller, { hotX: 5, hotY: 1, fallback: "not-allowed", notAllowedBadge: { cx: 4.5, cy: 13.1, r: 3.3, strokeWidth: 1.4, outlineWidth: 3.5, color: "#fff", fill: "#000" }, mirrorable: true });
+export const CURSOR_EYEDROPPER = buildSvgCursor(CURSOR_PATHS.eyedropper, { hotX: 3, hotY: 21, fallback: "crosshair", mirrorable: true });
+export const CURSOR_MARQUEE = buildSvgCursor(CURSOR_PATHS.marquee, { hotX: 5, hotY: 5, fallback: "crosshair", strokeWidth: 0.9, outlineWidth: 3.3, fill: "#fff", mirrorable: true });
+export const CURSOR_LASSO = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair", mirrorable: true });
+export const CURSOR_LASSO_ADD = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add", mirrorable: true });
+export const CURSOR_LASSO_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lasso, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract", mirrorable: true });
+export const CURSOR_LASSO_POLY = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", mirrorable: true });
+export const CURSOR_LASSO_POLY_ADD = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "add", mirrorable: true });
+export const CURSOR_LASSO_POLY_SUBTRACT = buildSvgCursor(CURSOR_PATHS.lassoPoly, { hotX: 6, hotY: 22, fallback: "crosshair", badge: "subtract", mirrorable: true });
+export const CURSOR_PEN = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, mirrorable: true });
+export const CURSOR_PEN_ADD = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "add", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_SELECT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "select", stateBadge: { cx: 5, cy: 5, r: 3.5, outlineWidth: 1.2, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_MARQUEE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "marquee", stateBadge: { cx: 5.5, cy: 5, r: 4.5, strokeWidth: 1.25, outlineWidth: 3.2, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_SUBTRACT = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "subtract", stateBadge: { cx: 5.5, cy: 5.5, r: 4, strokeWidth: 2, outlineWidth: 4, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_CLOSE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 4, badge: "close", stateBadge: { cx: 5.5, cy: 5, r: 3.4, strokeWidth: 1.7, outlineWidth: 4, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_MOVE = buildSvgCursor(CURSOR_PATHS.pen, { hotX: 5, hotY: 23, fallback: "move", strokeWidth: 1.8, outlineWidth: 4, badge: "move", stateBadge: { cx: 6, cy: 6, r: 5.5, strokeWidth: 2.1, outlineWidth: 2.2, color: "#fff" }, mirrorable: true });
+export const CURSOR_PEN_HANDLE = buildSvgCursor(CURSOR_PATHS.penHandle, { hotX: 4, hotY: 20, fallback: "pointer", compact: true, strokeWidth: 2.4, outlineWidth: 4.9, mirrorable: true });
+export const CURSOR_ZOOM = buildSvgCursor(CURSOR_PATHS.zoom, { hotX: 10, hotY: 10, fallback: "zoom-in", compact: true, mirrorable: true });
+export const CURSOR_ZOOM_OUT = buildSvgCursor(CURSOR_PATHS.zoomOut, { hotX: 10, hotY: 10, fallback: "zoom-out", compact: true, mirrorable: true });
 
-export const CURSOR_GRAB = buildSvgCursor(CURSOR_PATHS.grab, { hotX: 12, hotY: 3, fallback: "grab", compact: true, outlineWidth: 4.4, fill: "#000" });
-export const CURSOR_GRABBING = buildSvgCursor(CURSOR_PATHS.grabbing, { hotX: 12, hotY: 8, fallback: "grabbing", compact: true, outlineWidth: 4.4, fill: "#000" });
-export const CURSOR_POINTER = buildSvgCursor(CURSOR_PATHS.pointer, { hotX: 10, hotY: 5, fallback: "pointer", compact: true, outlineWidth: 4.4, fill: "#000" });
+export const CURSOR_GRAB = buildSvgCursor(CURSOR_PATHS.grab, { hotX: 12, hotY: 3, fallback: "grab", compact: true, outlineWidth: 4.4, fill: "#000", mirrorable: true });
+export const CURSOR_GRABBING = buildSvgCursor(CURSOR_PATHS.grabbing, { hotX: 12, hotY: 8, fallback: "grabbing", compact: true, outlineWidth: 4.4, fill: "#000", mirrorable: true });
+export const CURSOR_POINTER = buildSvgCursor(CURSOR_PATHS.pointer, { hotX: 10, hotY: 5, fallback: "pointer", compact: true, outlineWidth: 4.4, fill: "#000", mirrorable: true });
 
 export const CURSOR_EW_RESIZE = buildSvgCursor(CURSOR_PATHS.ewResize, { hotX: 12, hotY: 12, fallback: "ew-resize" });
 export const CURSOR_NS_RESIZE = buildSvgCursor(CURSOR_PATHS.nsResize, { hotX: 12, hotY: 12, fallback: "ns-resize" });
@@ -358,8 +391,29 @@ export function getRotatedResizeCursor(angleDeg: number): string {
 }
 export const CURSOR_CROSSHAIR = buildSvgCursor(CURSOR_PATHS.crosshair, { hotX: 12, hotY: 12, fallback: "crosshair" });
 export const CURSOR_ROTATE = buildSvgCursor(CURSOR_PATHS.rotate, { hotX: 12, hotY: 12, fallback: "crosshair", strokeWidth: 2, outlineWidth: 4 });
-export const CURSOR_LAYER_PICK = buildSvgCursor(CURSOR_PATHS.layerPick, { hotX: 10, hotY: 10, fallback: "crosshair" });
+export const CURSOR_LAYER_PICK = buildSvgCursor(CURSOR_PATHS.layerPick, { hotX: 10, hotY: 10, fallback: "crosshair", mirrorable: true });
 export const CURSOR_NOT_ALLOWED = buildSvgCursor(CURSOR_PATHS.notAllowed, { hotX: 12, hotY: 12, fallback: "not-allowed" });
+
+/**
+ * Updates mirrorable `:root` CSS cursor variables for the active handedness.
+ * Diagonal resize and timeline left/right cursors are intentionally excluded.
+ */
+export function updateCursorCssVarsForHandedness(isLeftHanded: boolean): void {
+  if (typeof document === "undefined") return;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty(
+    "--cursor-grab",
+    resolveCursorForHandedness(CURSOR_GRAB, isLeftHanded)
+  );
+  rootStyle.setProperty(
+    "--cursor-grabbing",
+    resolveCursorForHandedness(CURSOR_GRABBING, isLeftHanded)
+  );
+  rootStyle.setProperty(
+    "--cursor-pointer",
+    resolveCursorForHandedness(CURSOR_POINTER, isLeftHanded)
+  );
+}
 
 /**
  * Initializes `:root` CSS cursor variables using the calibrated 25x25 cursor set.
@@ -367,12 +421,10 @@ export const CURSOR_NOT_ALLOWED = buildSvgCursor(CURSOR_PATHS.notAllowed, { hotX
 export function initCursorCssVars(): void {
   if (typeof document === "undefined") return;
   const rootStyle = document.documentElement.style;
-  rootStyle.setProperty("--cursor-grab", CURSOR_GRAB);
-  rootStyle.setProperty("--cursor-grabbing", CURSOR_GRABBING);
+  updateCursorCssVarsForHandedness(false);
   rootStyle.setProperty("--cursor-ew-resize", CURSOR_EW_RESIZE);
   rootStyle.setProperty("--cursor-ns-resize", CURSOR_NS_RESIZE);
   rootStyle.setProperty("--cursor-crosshair", CURSOR_CROSSHAIR);
-  rootStyle.setProperty("--cursor-pointer", CURSOR_POINTER);
   rootStyle.setProperty("--cursor-tl-reorder", buildSvgCursor(CURSOR_PATHS.tlReorder, { hotX: 12, hotY: 12, fallback: "ew-resize" }));
   rootStyle.setProperty("--cursor-tl-left", buildSvgCursor(CURSOR_PATHS.tlLeft, { hotX: 12, hotY: 12, fallback: "w-resize" }));
   rootStyle.setProperty("--cursor-tl-right", buildSvgCursor(CURSOR_PATHS.tlRight, { hotX: 12, hotY: 12, fallback: "e-resize" }));

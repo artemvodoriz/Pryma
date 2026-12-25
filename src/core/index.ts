@@ -81,6 +81,8 @@ export {
   CURSOR_ZOOM_OUT,
   getRotatedResizeCursor,
   initCursorCssVars,
+  resolveCursorForHandedness,
+  updateCursorCssVarsForHandedness,
   type SvgCursorOptions,
 } from "./cursors";
 export {

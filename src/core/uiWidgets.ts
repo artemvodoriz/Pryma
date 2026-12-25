@@ -616,18 +616,23 @@ export function attachFloatingWindowDrag(
 }
 
 /**
- * Computes the default bottom-right position inside the viewport canvas area
- * for floating adjustment and color picker windows.
+ * Computes the default bottom corner position inside the viewport canvas area
+ * for floating adjustment and color picker windows (bottom-right for right-handed,
+ * bottom-left for left-handed).
  */
 export function getViewportBottomRightPos(
   viewportEl: HTMLElement,
   win: HTMLElement,
-  margin = 12
+  margin = 12,
+  isLeftHanded = false
 ): { left: number; top: number } {
   const vp = viewportEl.getBoundingClientRect();
   const mr = win.getBoundingClientRect();
+  const left = isLeftHanded
+    ? Math.max(12, Math.round(vp.left + margin))
+    : Math.max(12, Math.round(vp.right - mr.width - margin));
   return {
-    left: Math.max(12, Math.round(vp.right - mr.width - margin)),
+    left,
     top: Math.max(48, Math.round(vp.bottom - mr.height - margin)),
   };
 }
