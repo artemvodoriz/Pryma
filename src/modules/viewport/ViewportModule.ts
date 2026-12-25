@@ -3721,10 +3721,12 @@ export class ViewportModule implements PrymaModule {
         const isLeftHanded = this.hub.handedness === "left";
 
         // Place badge away from the working hand: top-left for right-handed, top-right for left-handed
+        const minX = isLeftHanded ? 6 : 24;
+        const maxX = isLeftHanded ? this.viewWidth - w - 24 : this.viewWidth - w - 6;
         let bx = isLeftHanded ? cursorX + offset : cursorX - w - offset;
-        if (isLeftHanded && bx + w > this.viewWidth - 6) {
+        if (isLeftHanded && bx > maxX) {
           bx = cursorX - w - offset;
-        } else if (!isLeftHanded && bx < 24) {
+        } else if (!isLeftHanded && bx < minX) {
           bx = cursorX + offset;
         }
 
@@ -3733,7 +3735,7 @@ export class ViewportModule implements PrymaModule {
           by = cursorY + offset;
         }
 
-        bx = Math.round(Math.min(this.viewWidth - w - 6, Math.max(24, bx)));
+        bx = Math.round(Math.min(maxX, Math.max(minX, bx)));
         by = Math.round(Math.min(this.viewHeight - h - 6, Math.max(24, by)));
 
         ctx.setLineDash([]);

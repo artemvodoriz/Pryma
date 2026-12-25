@@ -90,7 +90,14 @@ export interface LayoutSlots {
   timeline: HTMLElement;
   rightPanels: HTMLElement;
   registerRightPanel(config: RightPanelConfig): void;
+  openRightPanel(panelId: string): void;
+  closeRightPanel(panelId: string): void;
+  registerMenuDropdown(
+    btn: HTMLButtonElement,
+    dropdown: HTMLElement
+  ): MenuDropdownController;
   gallery: HTMLElement;
+  gallerySystemSlot: HTMLElement;
 }
 ```
 

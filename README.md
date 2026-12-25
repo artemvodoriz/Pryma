@@ -11,7 +11,7 @@ Pryma combines a crisp software pixel pipeline with a compact single-line animat
 - **Pixel-Crisp Drawing & Vector Tools:** Pencil (`B`, Pixel-Perfect, angle snapping, integer-step lines, temporary `Cmd/Ctrl` Alpha Lock), Eraser (`E`), Airbrush (`A`, 4 shapes, softness, build-up toggle), Paint Bucket (`G`, `Fill | Replace` modes with live preview), Eyedropper (`I` / `Alt`, `Composite` / `Raw Layer`), Move (`V`), Marquee (`M`), Lasso & Polygonal Lasso (`L`), Shapes (`U`), Pen (`P`), Crop (`C`), Symmetry (`S`), Zoom (`Z`), and Hand panning (`Space`).
 - **Deep Layer Hierarchy:** Unlimited nested folders and layers, blend modes, clipping/erase/alpha masks, non-destructive `Levels` & `HSB`, Alpha Lock & Layer Lock, non-destructive overscan, multi-selection, OS clipboard image paste (`Cmd/Ctrl+V`), and global canvas layer picking (`Opt+Cmd+Click`).
 - **Animator's Timeline:** Compact single-line tracks for animated folders, independent tracks, cel cloning (`Clone Cel`), duration handles, play ranges, variable playback speed (`-5x .. +5x`), reverse play, per-track Onion Skin, and non-destructive `Transform (T)` & `Opacity (O)` keyframes with cubic Bezier easing.
-- **Color, Export & Workspace:** Floating Color HUD with adaptive 2D picker (`RGB`, `HSL`, `OKLCH`) and 10-color `.pryma` MRU history, named `Crop Zones`, animated `GIF` / `PNG Sprite Sheet` / `PNG Frames` export, floating Reference Board (`mod-refboard`), pixel rulers & angled/grid guides (`mod-rulers`), and `Pastel` / `Vivid` / `Acid` UI color schemes.
+- **Color, Dynamic Palette, Export & Workspace:** Floating Color HUD with adaptive 2D picker (`RGB`, `HSL`, `OKLCH`) and 10-color `.pryma` MRU history, live **Dynamic Fractal Palette** (`mod-dynamic-palette`) floating directly in the viewport with automatic OKLCH ramp linking and `+` midpoint bridges, named `Crop Zones`, animated `GIF` / lossless `WebP` / `PNG Sprite Sheet` / `JPG` / `PNG Frames` export, floating Reference Board (`mod-refboard`), pixel rulers & angled/grid guides (`mod-rulers`), symmetrical **Gallery** footer with tips & support cards, and `Pastel` / `Vivid` / `Acid` UI color schemes.
 - **Built-in Signed Updater:** Checks signed GitHub Releases (`latest.json`) silently in the background, shows a non-blocking notification in the bottom-right corner of **Gallery** (`Skip` / `Install`), and displays release notes before installing. Designed with an extensible `hub.registerUpdateProvider(...)` API for future independent module updates.
 - **Persistent History & `.pryma` v2 Format:** Unified Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`) backed by `dirtyRect` pixel diffs, deduplicated binary `.pryma` v2 format, multi-tab workspace with Gallery & crash recovery, and exportable/importable settings (`pryma-settings.json`).
 
@@ -28,16 +28,17 @@ Every editor feature is isolated inside `src/modules/` and communicates only thr
 | `mod-layers` | `src/modules/layers/` | Layer/folder tree, masks, effects, locks, blend modes, clipboard |
 | `mod-timeline` | `src/modules/timeline/` | Single-line cels, clones, play ranges, playback, onion skin, `T`/`O` keyframes |
 | `mod-color` | `src/modules/color/` | Floating Color HUD, adaptive RGB/HSL/OKLCH picker, MRU swatches |
+| `mod-dynamic-palette` | `src/modules/dynamic-palette/` | Live viewport fractal palette with auto OKLCH ramps and midpoint bridges |
 | `mod-transform` | `src/modules/transform/` | Free transform, rotation, skew, resampling (`RotSprite`/`Nearest`/`Bicubic`) |
 | `mod-crop` | `src/modules/crop/` | Non-destructive canvas crop & dimension controls |
 | `mod-crop-zones` | `src/modules/crop-zones/` | Named export crop zones attached to layers and folders |
 | `mod-symmetry` | `src/modules/symmetry/` | Multi-source mirror and rotational symmetry |
-| `mod-export` | `src/modules/export/` | Animated GIF, PNG sprite sheets, and PNG frame sequence export |
+| `mod-export` | `src/modules/export/` | Animated GIF, lossless WebP, PNG sprite sheets, JPG, and frame sequence export |
 | `mod-rulers` | `src/modules/rulers/` | Pixel rulers, angled guidelines, and grid guideline overlay |
 | `mod-refboard` | `src/modules/refboard/` | Floating reference images with opacity, skew, and transform |
 | `mod-history` | `src/modules/history/` | Undo/Redo history stack panel |
 | `mod-file` | `src/modules/file/` | `.pryma` file save/load, native dialogs, multi-tab menu actions |
-| `mod-gallery` | `src/modules/gallery/` | Pinned project gallery tab, draft management, and crash recovery |
+| `mod-gallery` | `src/modules/gallery/` | Pinned project gallery tab, drafts, crash recovery, tips widget, and footer |
 | `mod-updater` | `src/modules/updater/` | Signed GitHub Releases updater with Gallery toast, changelog modal, and provider API |
 | `mod-debug` | `src/modules/debug/` | Diagnostic EventBus/input log panel (disabled by default in **Settings -> Modules**) |
 

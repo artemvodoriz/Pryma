@@ -7368,9 +7368,30 @@ body.pryma-cursor-grabbing * {
   justify-content: flex-end;
 }
 
+.pryma-shell.is-left-handed .pryma-tool-btn.is-mirrorable svg {
+  transform: scaleX(-1);
+}
+
 .pryma-shell.is-left-handed .pryma-viewport-host.pryma-has-rulers .pryma-floating-top-right {
   right: auto;
-  left: 26px;
+  left: 8px;
+}
+
+.pryma-shell.is-left-handed .pryma-ruler-corner {
+  left: auto;
+  right: 0;
+  border-right: none;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.pryma-shell.is-left-handed .pryma-ruler-top {
+  left: 0;
+  right: 18px;
+}
+
+.pryma-shell.is-left-handed .pryma-ruler-left {
+  left: auto;
+  right: 0;
 }
 
 .pryma-shell.is-left-handed .pryma-save-indicator {
@@ -7380,7 +7401,7 @@ body.pryma-cursor-grabbing * {
 
 .pryma-shell.is-left-handed .pryma-viewport-host.pryma-has-rulers .pryma-save-indicator {
   left: auto;
-  right: 50px;
+  right: 68px;
 }
 
 .pryma-shell.is-left-handed .pryma-timeline-fab {
@@ -7390,7 +7411,7 @@ body.pryma-cursor-grabbing * {
 
 .pryma-shell.is-left-handed .pryma-has-rulers .pryma-timeline-fab {
   left: auto;
-  right: 8px;
+  right: 26px;
 }
 
 .pryma-shell.is-left-handed .pryma-dp-fab {
@@ -7400,7 +7421,7 @@ body.pryma-cursor-grabbing * {
 
 .pryma-shell.is-left-handed .pryma-has-rulers .pryma-dp-fab {
   left: auto;
-  right: 50px;
+  right: 68px;
 }
 
 .pryma-shell.is-left-handed .pryma-viewport-color-hud {

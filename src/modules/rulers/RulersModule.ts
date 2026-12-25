@@ -1034,6 +1034,7 @@ export class RulersModule implements PrymaModule {
       }),
       this.hub.events.on("settings:handedness-changed", () => {
         this.syncVisibility();
+        this.scheduleRender();
       }),
       () => {
         window.removeEventListener("keydown", onKeyDown);
@@ -1230,8 +1231,11 @@ export class RulersModule implements PrymaModule {
 
     // Any guide (vertical, horizontal, or angled) is deleted when dropped onto either ruler
     const rulerOffset = this.visible ? RULER_SIZE : 0;
+    const isLeftHanded = this.hub.handedness === "left";
     this.dragGuide.overRuler =
-      e.clientX < rect.left + rulerOffset ||
+      (isLeftHanded
+        ? e.clientX > rect.right - rulerOffset
+        : e.clientX < rect.left + rulerOffset) ||
       e.clientY < rect.top + rulerOffset;
 
     this.emitGuides();
@@ -1874,9 +1878,9 @@ export class RulersModule implements PrymaModule {
     this.popoverEl.style.top = `${topOffset + 38}px`;
     if (isLeftHanded) {
       this.settingsBtn.style.left = "auto";
-      this.settingsBtn.style.right = "8px";
+      this.settingsBtn.style.right = `${topOffset}px`;
       this.popoverEl.style.left = "auto";
-      this.popoverEl.style.right = "8px";
+      this.popoverEl.style.right = `${topOffset}px`;
     } else {
       this.settingsBtn.style.left = `${topOffset}px`;
       this.settingsBtn.style.right = "auto";
@@ -1913,9 +1917,10 @@ export class RulersModule implements PrymaModule {
     if (viewWidth <= RULER_SIZE || viewHeight <= RULER_SIZE) return;
 
     const dpr = window.devicePixelRatio || 1;
+    const isLeftHanded = this.hub.handedness === "left";
     this.renderHorizontalRuler(
       viewWidth - RULER_SIZE,
-      panX - RULER_SIZE,
+      isLeftHanded ? panX : panX - RULER_SIZE,
       zoom,
       dpr
     );
@@ -1923,7 +1928,8 @@ export class RulersModule implements PrymaModule {
       viewHeight - RULER_SIZE,
       panY - RULER_SIZE,
       zoom,
-      dpr
+      dpr,
+      isLeftHanded
     );
   }
 
@@ -2029,7 +2035,8 @@ export class RulersModule implements PrymaModule {
     height: number,
     offsetPanY: number,
     zoom: number,
-    dpr: number
+    dpr: number,
+    isLeftHanded: boolean
   ): void {
     const targetW = Math.round(RULER_SIZE * dpr);
     const targetH = Math.round(height * dpr);
@@ -2054,6 +2061,11 @@ export class RulersModule implements PrymaModule {
     ctx.textBaseline = "top";
     ctx.lineWidth = 1;
 
+    const tickEdgeX = isLeftHanded ? 0 : RULER_SIZE;
+    const majorTickEndX = isLeftHanded ? RULER_SIZE - 2 : 2;
+    const minorTickEndX = isLeftHanded ? 5 : RULER_SIZE - 5;
+    const labelX = isLeftHanded ? 6 : 2;
+
     ctx.beginPath();
     if (this.unit === "percent") {
       const majorPct = this.pickMajorPercentStep(zoom, docHeight);
@@ -2067,11 +2079,11 @@ export class RulersModule implements PrymaModule {
         const sy = Math.round(offsetPanY + py * zoom) + 0.5;
         if (sy < 0 || sy > height) continue;
         const isMajor = Math.abs(roundedPct % majorPct) < 1e-4;
-        ctx.moveTo(isMajor ? 2 : RULER_SIZE - 5, sy);
-        ctx.lineTo(RULER_SIZE, sy);
+        ctx.moveTo(isMajor ? majorTickEndX : minorTickEndX, sy);
+        ctx.lineTo(tickEdgeX, sy);
         if (isMajor) {
           ctx.save();
-          ctx.translate(2, sy + 3);
+          ctx.translate(labelX, sy + 3);
           ctx.rotate(-Math.PI / 2);
           ctx.textAlign = "right";
           ctx.fillText(`${Math.round(roundedPct)}%`, 0, 0);
@@ -2089,11 +2101,11 @@ export class RulersModule implements PrymaModule {
         const sy = Math.round(offsetPanY + py * zoom) + 0.5;
         if (sy < 0 || sy > height) continue;
         const isMajor = py % majorStep === 0;
-        ctx.moveTo(isMajor ? 2 : RULER_SIZE - 5, sy);
-        ctx.lineTo(RULER_SIZE, sy);
+        ctx.moveTo(isMajor ? majorTickEndX : minorTickEndX, sy);
+        ctx.lineTo(tickEdgeX, sy);
         if (isMajor) {
           ctx.save();
-          ctx.translate(2, sy + 3);
+          ctx.translate(labelX, sy + 3);
           ctx.rotate(-Math.PI / 2);
           ctx.textAlign = "right";
           ctx.fillText(String(py), 0, 0);
@@ -2103,7 +2115,8 @@ export class RulersModule implements PrymaModule {
     }
     ctx.stroke();
 
-    // Guide markers on left ruler
+    // Guide markers on vertical ruler
+    const markerX = isLeftHanded ? 0 : RULER_SIZE - 5;
     for (const g of this.guides) {
       if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) {
         continue;
@@ -2111,7 +2124,7 @@ export class RulersModule implements PrymaModule {
       if (g.axis !== "y") continue;
       ctx.fillStyle = resolveUiColor(g.color ?? this.guideColor);
       const gy = Math.round(offsetPanY + g.pos * zoom);
-      ctx.fillRect(RULER_SIZE - 5, gy - 1, 5, 3);
+      ctx.fillRect(markerX, gy - 1, 5, 3);
     }
 
     // Cursor indicator
@@ -2124,10 +2137,11 @@ export class RulersModule implements PrymaModule {
       ctx.stroke();
     }
 
+    const borderX = isLeftHanded ? 0.5 : RULER_SIZE - 0.5;
     ctx.strokeStyle = "#32323a";
     ctx.beginPath();
-    ctx.moveTo(RULER_SIZE - 0.5, 0);
-    ctx.lineTo(RULER_SIZE - 0.5, height);
+    ctx.moveTo(borderX, 0);
+    ctx.lineTo(borderX, height);
     ctx.stroke();
 
     ctx.restore();

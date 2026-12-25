@@ -109,6 +109,18 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "zoom", badge: "Z", title: "Zoom (Z)" },
 ];
 
+/** Tools whose toolbar icon mirrors horizontally in left-handed mode to match their canvas cursor. */
+const MIRRORABLE_TOOL_ICONS = new Set<ToolId>([
+  "pencil",
+  "eraser",
+  "airbrush",
+  "bucket",
+  "eyedropper",
+  "lasso",
+  "pen",
+  "zoom",
+]);
+
 const MAX_BRUSH_SIZE = 256;
 
 /**
@@ -363,7 +375,9 @@ export class ToolsModule implements PrymaModule {
     for (const def of TOOL_BUTTONS) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "pryma-tool-btn";
+      btn.className = MIRRORABLE_TOOL_ICONS.has(def.id)
+        ? "pryma-tool-btn is-mirrorable"
+        : "pryma-tool-btn";
       if (getToolIconSvg(def.id as IconId)) {
         setIcon(btn, def.id as IconId);
       } else {
