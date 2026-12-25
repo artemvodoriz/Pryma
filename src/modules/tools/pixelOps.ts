@@ -1,12 +1,16 @@
 import {
   blendPackedPixel,
   isPointInSymmetrySector,
+  isTiledX,
+  isTiledY,
   packRgba,
   unpackRgba,
+  wrapTilePoint,
   type DocumentNode,
   type PackedColor,
   type Rect,
   type SymmetrySource,
+  type TiledMode,
   type UnifiedLayerBuffer,
 } from "../../core";
 
@@ -249,9 +253,16 @@ export function floodFill(
   opacity = 100,
   alphaLocked = false,
   contiguous = true,
-  sectorClip?: FloodFillSectorClip
+  sectorClip?: FloodFillSectorClip,
+  tiledMode: TiledMode = "off"
 ): Rect | null {
-  if (startX < 0 || startY < 0 || startX >= width || startY >= height) {
+  const startPt =
+    tiledMode !== "off"
+      ? wrapTilePoint(startX, startY, width, height, tiledMode)
+      : { x: startX, y: startY };
+  const sx0 = startPt.x;
+  const sy0 = startPt.y;
+  if (sx0 < 0 || sy0 < 0 || sx0 >= width || sy0 >= height) {
     return null;
   }
 
@@ -259,11 +270,11 @@ export function floodFill(
     !sectorClip ||
     isPointInSymmetrySector(x, y, sectorClip.sectorIndex, sectorClip.source);
 
-  if (!inSector(startX, startY)) {
+  if (!inSector(sx0, sy0)) {
     return null;
   }
 
-  const startIdx = startY * width + startX;
+  const startIdx = sy0 * width + sx0;
   if (hasSelection && selectionMask[startIdx] === 0) {
     return null;
   }
@@ -323,11 +334,26 @@ export function floodFill(
   stack[sp++] = startIdx;
   visited[startIdx] = 1;
 
-  let minX = startX;
-  let maxX = startX;
-  let minY = startY;
-  let maxY = startY;
+  let minX = sx0;
+  let maxX = sx0;
+  let minY = sy0;
+  let maxY = sy0;
   let changed = false;
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+
+  const tryPush = (nx: number, ny: number): void => {
+    const nIdx = ny * width + nx;
+    if (
+      !visited[nIdx] &&
+      pixels[nIdx] === targetColor &&
+      (!hasSelection || selectionMask[nIdx] !== 0) &&
+      inSector(nx, ny)
+    ) {
+      visited[nIdx] = 1;
+      stack[sp++] = nIdx;
+    }
+  };
 
   while (sp > 0) {
     const idx = stack[--sp];
@@ -342,58 +368,17 @@ export function floodFill(
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
 
-    // Left
-    if (x > 0) {
-      const nIdx = idx - 1;
-      if (
-        !visited[nIdx] &&
-        pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0) &&
-        inSector(x - 1, y)
-      ) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    // Right
-    if (x + 1 < width) {
-      const nIdx = idx + 1;
-      if (
-        !visited[nIdx] &&
-        pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0) &&
-        inSector(x + 1, y)
-      ) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    // Up
-    if (y > 0) {
-      const nIdx = idx - width;
-      if (
-        !visited[nIdx] &&
-        pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0) &&
-        inSector(x, y - 1)
-      ) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    // Down
-    if (y + 1 < height) {
-      const nIdx = idx + width;
-      if (
-        !visited[nIdx] &&
-        pixels[nIdx] === targetColor &&
-        (!hasSelection || selectionMask[nIdx] !== 0) &&
-        inSector(x, y + 1)
-      ) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
+    if (x > 0) tryPush(x - 1, y);
+    else if (tx && width > 1) tryPush(width - 1, y);
+
+    if (x + 1 < width) tryPush(x + 1, y);
+    else if (tx && width > 1) tryPush(0, y);
+
+    if (y > 0) tryPush(x, y - 1);
+    else if (ty && height > 1) tryPush(x, height - 1);
+
+    if (y + 1 < height) tryPush(x, y + 1);
+    else if (ty && height > 1) tryPush(x, 0);
   }
 
   return changed
@@ -418,12 +403,17 @@ export function floodFillUnified(
   opacity = 100,
   alphaLocked = false,
   contiguous = true,
-  sectorClip?: FloodFillSectorClip
+  sectorClip?: FloodFillSectorClip,
+  tiledMode: TiledMode = "off"
 ): boolean {
   const uW = unified.width;
   const uH = unified.height;
-  const ux0 = worldX - unified.minX;
-  const uy0 = worldY - unified.minY;
+  const wrapped =
+    tiledMode !== "off"
+      ? wrapTilePoint(worldX, worldY, docW, docH, tiledMode)
+      : { x: worldX, y: worldY };
+  const ux0 = wrapped.x - unified.minX;
+  const uy0 = wrapped.y - unified.minY;
 
   if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) {
     return false;
@@ -497,48 +487,46 @@ export function floodFillUnified(
   stack[sp++] = startIdx;
   visited[startIdx] = 1;
 
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+
+  const tryPushUnified = (nxu: number, nyu: number): void => {
+    if (nxu < 0 || nyu < 0 || nxu >= uW || nyu >= uH) return;
+    const nIdx = nyu * uW + nxu;
+    if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(nxu, nyu)) {
+      visited[nIdx] = 1;
+      stack[sp++] = nIdx;
+    }
+  };
+
   while (sp > 0) {
     const idx = stack[--sp];
     const ux = idx % uW;
     const uy = (idx - ux) / uW;
+    const wx = unified.minX + ux;
+    const wy = unified.minY + uy;
 
     if (
       checkLeak &&
-      (ux === 0 || ux === uW - 1 || uy === 0 || uy === uH - 1)
+      ((!tx && (ux === 0 || ux === uW - 1)) ||
+        (!ty && (uy === 0 || uy === uH - 1)))
     ) {
       return false;
     }
 
     filled.push(idx);
 
-    if (ux > 0) {
-      const nIdx = idx - 1;
-      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux - 1, uy)) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    if (ux + 1 < uW) {
-      const nIdx = idx + 1;
-      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux + 1, uy)) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    if (uy > 0) {
-      const nIdx = idx - uW;
-      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux, uy - 1)) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
-    if (uy + 1 < uH) {
-      const nIdx = idx + uW;
-      if (!visited[nIdx] && pixels[nIdx] === targetColor && isAllowed(ux, uy + 1)) {
-        visited[nIdx] = 1;
-        stack[sp++] = nIdx;
-      }
-    }
+    if (tx && wx === 0) tryPushUnified(docW - 1 - unified.minX, uy);
+    else if (!tx || wx > 0) tryPushUnified(ux - 1, uy);
+
+    if (tx && wx === docW - 1) tryPushUnified(-unified.minX, uy);
+    else if (!tx || wx < docW - 1) tryPushUnified(ux + 1, uy);
+
+    if (ty && wy === 0) tryPushUnified(ux, docH - 1 - unified.minY);
+    else if (!ty || wy > 0) tryPushUnified(ux, uy - 1);
+
+    if (ty && wy === docH - 1) tryPushUnified(ux, -unified.minY);
+    else if (!ty || wy < docH - 1) tryPushUnified(ux, uy + 1);
   }
 
   if (filled.length === 0) return false;
@@ -566,7 +554,8 @@ export function collectMatchedRgbIndices(
   hasSelection: boolean,
   selectionMask: Uint8Array,
   contiguous: boolean,
-  clippedSectors?: ReadonlyArray<FloodFillSectorClip>
+  clippedSectors?: ReadonlyArray<FloodFillSectorClip>,
+  tiledMode: TiledMode = "off"
 ): MatchedRgbResult | null {
   const rgbMask = 0x00ffffff;
   const target = targetRgb & rgbMask;
@@ -611,10 +600,16 @@ export function collectMatchedRgbIndices(
   } else {
     const visited = new Uint8Array(total);
     const stack = new Int32Array(total);
+    const tx = isTiledX(tiledMode);
+    const ty = isTiledY(tiledMode);
 
     for (let s = 0; s < startPoints.length; s++) {
-      const sx = startPoints[s].x;
-      const sy = startPoints[s].y;
+      const spPt =
+        tiledMode !== "off"
+          ? wrapTilePoint(startPoints[s].x, startPoints[s].y, width, height, tiledMode)
+          : startPoints[s];
+      const sx = spPt.x;
+      const sy = spPt.y;
       if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
       const sectorClip = clippedSectors ? clippedSectors[s] : undefined;
       const inSector = (x: number, y: number): boolean =>
@@ -631,6 +626,19 @@ export function collectMatchedRgbIndices(
         continue;
       }
 
+      const tryPushRgb = (nx: number, ny: number): void => {
+        const nIdx = ny * width + nx;
+        if (
+          !visited[nIdx] &&
+          inSelection(nIdx) &&
+          matchesPixel(nIdx) &&
+          inSector(nx, ny)
+        ) {
+          visited[nIdx] = 1;
+          stack[sp++] = nIdx;
+        }
+      };
+
       let sp = 0;
       visited[startIdx] = 1;
       stack[sp++] = startIdx;
@@ -646,54 +654,17 @@ export function collectMatchedRgbIndices(
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
 
-        if (x > 0) {
-          const nIdx = idx - 1;
-          if (
-            !visited[nIdx] &&
-            inSelection(nIdx) &&
-            matchesPixel(nIdx) &&
-            inSector(x - 1, y)
-          ) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (x + 1 < width) {
-          const nIdx = idx + 1;
-          if (
-            !visited[nIdx] &&
-            inSelection(nIdx) &&
-            matchesPixel(nIdx) &&
-            inSector(x + 1, y)
-          ) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (y > 0) {
-          const nIdx = idx - width;
-          if (
-            !visited[nIdx] &&
-            inSelection(nIdx) &&
-            matchesPixel(nIdx) &&
-            inSector(x, y - 1)
-          ) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (y + 1 < height) {
-          const nIdx = idx + width;
-          if (
-            !visited[nIdx] &&
-            inSelection(nIdx) &&
-            matchesPixel(nIdx) &&
-            inSector(x, y + 1)
-          ) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
+        if (x > 0) tryPushRgb(x - 1, y);
+        else if (tx && width > 1) tryPushRgb(width - 1, y);
+
+        if (x + 1 < width) tryPushRgb(x + 1, y);
+        else if (tx && width > 1) tryPushRgb(0, y);
+
+        if (y > 0) tryPushRgb(x, y - 1);
+        else if (ty && height > 1) tryPushRgb(x, height - 1);
+
+        if (y + 1 < height) tryPushRgb(x, y + 1);
+        else if (ty && height > 1) tryPushRgb(x, 0);
       }
     }
   }
@@ -723,7 +694,8 @@ export function collectMatchedRgbIndicesUnified(
   hasSelection: boolean,
   selectionMask: Uint8Array,
   contiguous: boolean,
-  clippedSectors?: ReadonlyArray<FloodFillSectorClip>
+  clippedSectors?: ReadonlyArray<FloodFillSectorClip>,
+  tiledMode: TiledMode = "off"
 ): Int32Array | null {
   const uW = unified.width;
   const uH = unified.height;
@@ -770,10 +742,16 @@ export function collectMatchedRgbIndicesUnified(
   } else {
     const visited = new Uint8Array(total);
     const stack = new Int32Array(total);
+    const tx = isTiledX(tiledMode);
+    const ty = isTiledY(tiledMode);
 
     for (let s = 0; s < startPoints.length; s++) {
-      const wx0 = startPoints[s].x;
-      const wy0 = startPoints[s].y;
+      const spPt =
+        tiledMode !== "off"
+          ? wrapTilePoint(startPoints[s].x, startPoints[s].y, docW, docH, tiledMode)
+          : startPoints[s];
+      const wx0 = spPt.x;
+      const wy0 = spPt.y;
       const ux0 = wx0 - unified.minX;
       const uy0 = wy0 - unified.minY;
       if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) continue;
@@ -796,6 +774,15 @@ export function collectMatchedRgbIndicesUnified(
         continue;
       }
 
+      const tryPushUnifiedRgb = (nxu: number, nyu: number): void => {
+        if (nxu < 0 || nyu < 0 || nxu >= uW || nyu >= uH) return;
+        const nIdx = nyu * uW + nxu;
+        if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(nxu, nyu)) {
+          visited[nIdx] = 1;
+          stack[sp++] = nIdx;
+        }
+      };
+
       let sp = 0;
       visited[startIdx] = 1;
       stack[sp++] = startIdx;
@@ -805,35 +792,20 @@ export function collectMatchedRgbIndicesUnified(
         matched.push(idx);
         const ux = idx % uW;
         const uy = (idx - ux) / uW;
+        const wx = unified.minX + ux;
+        const wy = unified.minY + uy;
 
-        if (ux > 0) {
-          const nIdx = idx - 1;
-          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux - 1, uy)) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (ux + 1 < uW) {
-          const nIdx = idx + 1;
-          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux + 1, uy)) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (uy > 0) {
-          const nIdx = idx - uW;
-          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux, uy - 1)) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
-        if (uy + 1 < uH) {
-          const nIdx = idx + uW;
-          if (!visited[nIdx] && matchesPixel(nIdx) && isAllowed(ux, uy + 1)) {
-            visited[nIdx] = 1;
-            stack[sp++] = nIdx;
-          }
-        }
+        if (tx && wx === 0) tryPushUnifiedRgb(docW - 1 - unified.minX, uy);
+        else if (!tx || wx > 0) tryPushUnifiedRgb(ux - 1, uy);
+
+        if (tx && wx === docW - 1) tryPushUnifiedRgb(-unified.minX, uy);
+        else if (!tx || wx < docW - 1) tryPushUnifiedRgb(ux + 1, uy);
+
+        if (ty && wy === 0) tryPushUnifiedRgb(ux, docH - 1 - unified.minY);
+        else if (!ty || wy > 0) tryPushUnifiedRgb(ux, uy - 1);
+
+        if (ty && wy === docH - 1) tryPushUnifiedRgb(ux, -unified.minY);
+        else if (!ty || wy < docH - 1) tryPushUnifiedRgb(ux, uy + 1);
       }
     }
   }

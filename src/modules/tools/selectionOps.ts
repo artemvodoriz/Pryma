@@ -1,7 +1,11 @@
-import type {
-  Command,
-  DocumentStore,
-  Rect,
+import {
+  isTiledX,
+  isTiledY,
+  wrapTileCoord,
+  type Command,
+  type DocumentStore,
+  type Rect,
+  type TiledMode,
 } from "../../core";
 import type { Point } from "./pixelOps";
 
@@ -25,17 +29,41 @@ export function normalizeRect(
   };
 }
 
-export function buildRectMask(width: number, height: number, rect: Rect): Uint8Array {
+export function buildRectMask(
+  width: number,
+  height: number,
+  rect: Rect,
+  tiledMode: TiledMode = "off"
+): Uint8Array {
   const mask = new Uint8Array(width * height);
-  const x0 = Math.max(0, rect.x);
-  const y0 = Math.max(0, rect.y);
-  const x1 = Math.min(width, rect.x + rect.w);
-  const y1 = Math.min(height, rect.y + rect.h);
+  if (tiledMode === "off") {
+    const x0 = Math.max(0, rect.x);
+    const y0 = Math.max(0, rect.y);
+    const x1 = Math.min(width, rect.x + rect.w);
+    const y1 = Math.min(height, rect.y + rect.h);
+
+    for (let y = y0; y < y1; y++) {
+      const rowOffset = y * width;
+      for (let x = x0; x < x1; x++) {
+        mask[rowOffset + x] = 1;
+      }
+    }
+    return mask;
+  }
+
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+  const x0 = tx ? rect.x : Math.max(0, rect.x);
+  const y0 = ty ? rect.y : Math.max(0, rect.y);
+  const x1 = tx ? Math.min(rect.x + rect.w, rect.x + width) : Math.min(width, rect.x + rect.w);
+  const y1 = ty ? Math.min(rect.y + rect.h, rect.y + height) : Math.min(height, rect.y + rect.h);
 
   for (let y = y0; y < y1; y++) {
-    const rowOffset = y * width;
+    const wy = ty ? wrapTileCoord(y, height) : y;
+    const rowOffset = wy * width;
     for (let x = x0; x < x1; x++) {
-      mask[rowOffset + x] = 1;
+      const wx = tx ? wrapTileCoord(x, width) : x;
+      mask[rowOffset + wx] = 1;
     }
   }
   return mask;
@@ -48,7 +76,8 @@ export function buildRectMask(width: number, height: number, rect: Rect): Uint8A
 export function buildLassoMask(
   width: number,
   height: number,
-  points: Point[]
+  points: Point[],
+  tiledMode: TiledMode = "off"
 ): Uint8Array {
   const mask = new Uint8Array(width * height);
   if (points.length < 3) return mask;
@@ -73,7 +102,7 @@ export function buildLassoMask(
   const bH = bMaxY - bMinY + 1;
 
   if (bW <= 0 || bH <= 0 || bW * bH > 4_000_000) {
-    return buildLassoMaskScanline(width, height, points);
+    return buildLassoMaskScanline(width, height, points, tiledMode);
   }
 
   // 0 = unvisited, 1 = boundary, 2 = exterior
@@ -147,18 +176,40 @@ export function buildLassoMask(
     }
   }
 
-  const xStart = Math.max(0, bMinX);
-  const yStart = Math.max(0, bMinY);
-  const xEnd = Math.min(width - 1, bMaxX);
-  const yEnd = Math.min(height - 1, bMaxY);
+  if (tiledMode === "off") {
+    const xStart = Math.max(0, bMinX);
+    const yStart = Math.max(0, bMinY);
+    const xEnd = Math.min(width - 1, bMaxX);
+    const yEnd = Math.min(height - 1, bMaxY);
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const gy = y - bMinY;
+      const gridRow = gy * bW;
+      const maskRow = y * width;
+      for (let x = xStart; x <= xEnd; x++) {
+        if (grid[gridRow + (x - bMinX)] !== 2) {
+          mask[maskRow + x] = 1;
+        }
+      }
+    }
+    return mask;
+  }
+
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+  const xStart = tx ? bMinX : Math.max(0, bMinX);
+  const yStart = ty ? bMinY : Math.max(0, bMinY);
+  const xEnd = tx ? bMaxX : Math.min(width - 1, bMaxX);
+  const yEnd = ty ? bMaxY : Math.min(height - 1, bMaxY);
 
   for (let y = yStart; y <= yEnd; y++) {
-    const gy = y - bMinY;
-    const gridRow = gy * bW;
-    const maskRow = y * width;
+    const wy = ty ? wrapTileCoord(y, height) : y;
+    const gridRow = (y - bMinY) * bW;
+    const maskRow = wy * width;
     for (let x = xStart; x <= xEnd; x++) {
       if (grid[gridRow + (x - bMinX)] !== 2) {
-        mask[maskRow + x] = 1;
+        const wx = tx ? wrapTileCoord(x, width) : x;
+        mask[maskRow + wx] = 1;
       }
     }
   }
@@ -169,19 +220,25 @@ export function buildLassoMask(
 function buildLassoMaskScanline(
   width: number,
   height: number,
-  points: Point[]
+  points: Point[],
+  tiledMode: TiledMode = "off"
 ): Uint8Array {
   const mask = new Uint8Array(width * height);
   if (points.length < 3) return mask;
 
-  let minY = height - 1;
-  let maxY = 0;
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (const p of points) {
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
   }
-  minY = Math.max(0, minY);
-  maxY = Math.min(height - 1, maxY);
+  if (!ty) {
+    minY = Math.max(0, minY);
+    maxY = Math.min(height - 1, maxY);
+  }
 
   const intersections: number[] = [];
   const n = points.length;
@@ -204,12 +261,16 @@ function buildLassoMaskScanline(
 
     intersections.sort((a, b) => a - b);
 
+    const wy = ty ? wrapTileCoord(y, height) : y;
+    const rowOffset = wy * width;
     for (let k = 0; k + 1 < intersections.length; k += 2) {
-      const xStart = Math.max(0, Math.ceil(intersections[k] - 0.5));
-      const xEnd = Math.min(width - 1, Math.floor(intersections[k + 1] - 0.5));
-      const rowOffset = y * width;
+      const rawStart = Math.ceil(intersections[k] - 0.5);
+      const rawEnd = Math.floor(intersections[k + 1] - 0.5);
+      const xStart = tx ? rawStart : Math.max(0, rawStart);
+      const xEnd = tx ? Math.min(rawEnd, rawStart + width - 1) : Math.min(width - 1, rawEnd);
       for (let x = xStart; x <= xEnd; x++) {
-        mask[rowOffset + x] = 1;
+        const wx = tx ? wrapTileCoord(x, width) : x;
+        mask[rowOffset + wx] = 1;
       }
     }
   }

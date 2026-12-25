@@ -799,6 +799,7 @@ export interface SerializedHistoryData {
 
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
 export type RulerUnit = "px" | "percent";
+export type TiledMode = "off" | "x" | "y" | "xy";
 export type GridGuidelineMode = "ortho" | "1:1" | "2:1" | "3:1";
 export type GridGuidelineSteps = [
   number | null,
@@ -878,6 +879,9 @@ export interface RulerSettings {
   gridGuideV?: GridGuidelineSteps;
   gridGuideH?: GridGuidelineSteps;
   gridGuideDiag?: number | null;
+  tiledMode?: TiledMode;
+  tiledOpacity?: number;
+  tiledShowBorder?: boolean;
 }
 
 export interface PixelPatch {
@@ -1217,6 +1221,11 @@ export interface CoreEventMap {
   "viewport:pointermove": ViewportPointerPayload;
   "viewport:pointerup": ViewportPointerPayload;
   "viewport:draw-off-canvas": { enabled: boolean };
+  "viewport:tiled-changed": {
+    mode: TiledMode;
+    opacity: number;
+    showBorder: boolean;
+  };
   "guides:changed": {
     guides: GuideLine[];
     preview: GuideLine | null;

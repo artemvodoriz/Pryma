@@ -404,6 +404,7 @@ export {
   type TimelinePlayRange,
   type TimelineTrack,
   type TimelineTransformKey,
+  type TiledMode,
   type ToolId,
   type ToolPixelPreview,
   type TransformOverlayState,
@@ -417,6 +418,22 @@ export {
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "./types";
+export {
+  getAllTileOffsets,
+  getSurroundingTileOffsets,
+  getTiledRangeBounds,
+  isInsideTiledPreviewBounds,
+  isTiledX,
+  isTiledY,
+  nearestPeriodicPoint,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
+  shiftLayerTiled,
+  shiftMaskTiled,
+  wrapTileCoord,
+  wrapTilePoint,
+  type TileOffset,
+} from "./tiled";
 export {
   COMP_DEFLATE,
   COMP_GZIP,

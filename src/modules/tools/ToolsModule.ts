@@ -15,19 +15,29 @@ import {
   getAirbrushMask,
   getBrushMask,
   getSymmetrySectorIndex,
+  getTiledRangeBounds,
+  isInsideTiledPreviewBounds,
   isPointInSymmetrySector,
+  isTiledX,
+  isTiledY,
   mapSymmetryPoints,
+  nearestPeriodicPoint,
+  normalizeTiledMode,
   packRgba,
   rasterizeShapeLayerData,
   sampleRawLayerPixel,
   sampleReferenceColorAt,
   setIcon,
   shiftLayerNonDestructive,
+  shiftLayerTiled,
+  shiftMaskTiled,
   STORAGE_PRESSURE_PREFS_KEY,
   syncUnifiedToLayer,
   translateShapeItem,
   translateShapeLayerData,
   unpackRgba,
+  wrapTileCoord,
+  wrapTilePoint,
   type AirbrushShape,
   type BrushShape,
   type Command,
@@ -45,6 +55,7 @@ import {
   type Rect,
   type ShapeLayerData,
   type SymmetrySource,
+  type TiledMode,
   type TimelineData,
   type TimelineTransformKey,
   type ToggleSwitchHandle,
@@ -84,7 +95,6 @@ import {
   createMoveCommand,
   createSelectionCommand,
   normalizeRect,
-  shiftMask,
   type SelectionMode,
 } from "./selectionOps";
 
@@ -230,6 +240,7 @@ export class ToolsModule implements PrymaModule {
   // Active stroke state
   private isDrawing = false;
   private strokeOffCanvas = false;
+  private strokeTiledMode: TiledMode = "off";
   private strokeSymmetry: SymmetrySource | null = null;
   private strokeSymmetrySector = 0;
   private pendingPickedColor: PackedColor | null = null;
@@ -1461,7 +1472,12 @@ export class ToolsModule implements PrymaModule {
       }
       if (e.button === 2) {
         const { width, height } = this.hub.doc.getState();
-        if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
+        const tiledMode = this.getTiledMode();
+        const inCanvas =
+          tiledMode !== "off"
+            ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+            : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
+        if (inCanvas) {
           this.openBrushContextMenu(e.clientX, e.clientY);
         }
         return;
@@ -1485,7 +1501,12 @@ export class ToolsModule implements PrymaModule {
       }
       if (e.button === 2) {
         const { width, height } = this.hub.doc.getState();
-        if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
+        const tiledMode = this.getTiledMode();
+        const inCanvas =
+          tiledMode !== "off"
+            ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+            : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
+        if (inCanvas) {
           this.deselect();
         }
         return;
@@ -1643,6 +1664,11 @@ export class ToolsModule implements PrymaModule {
     return this.cachedCompositeBuf[y * state.width + x] ?? 0;
   }
 
+  private getTiledMode(): TiledMode {
+    if (!this.hub.doc.hasActiveDocument()) return "off";
+    return normalizeTiledMode(this.hub.doc.getState().rulers.tiledMode);
+  }
+
   private pickColorAt(
     x: number,
     y: number,
@@ -1650,6 +1676,13 @@ export class ToolsModule implements PrymaModule {
     shiftKey = false
   ): void {
     const state = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
+    const pt =
+      tiledMode !== "off"
+        ? wrapTilePoint(x, y, state.width, state.height, tiledMode)
+        : { x, y };
+    const sx = pt.x;
+    const sy = pt.y;
     const useRaw = this.isTemporaryTool
       ? shiftKey
       : this.eyedropperMode === "raw" || shiftKey;
@@ -1663,8 +1696,8 @@ export class ToolsModule implements PrymaModule {
         this.hub.doc.getActiveNode(),
         state.width,
         state.height,
-        x,
-        y
+        sx,
+        sy
       );
       if (((sampled >>> 24) & 0xff) === 0 && hasRefs) {
         sampled = sampleReferenceColorAt(state.references, x + 0.5, y + 0.5);
@@ -1677,10 +1710,10 @@ export class ToolsModule implements PrymaModule {
       if (refAlpha === 255) {
         sampled = refPx;
       } else if (refAlpha > 0) {
-        const bg = this.getCompositePixelAt(x, y);
+        const bg = this.getCompositePixelAt(sx, sy);
         sampled = ((bg >>> 24) & 0xff) > 0 ? blendPackedPixel(bg, refPx, "normal") : refPx;
       } else {
-        sampled = this.getCompositePixelAt(x, y);
+        sampled = this.getCompositePixelAt(sx, sy);
       }
     }
     if (((sampled >>> 24) & 0xff) === 0) return;
@@ -1711,15 +1744,20 @@ export class ToolsModule implements PrymaModule {
       ? !this.bucketContiguous
       : this.bucketContiguous;
     const state = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
+    const clickPt =
+      tiledMode !== "off"
+        ? wrapTilePoint(x, y, state.width, state.height, tiledMode)
+        : { x, y };
     const fillColor = useSecondary ? state.secondaryColor : state.primaryColor;
     this.hub.events.emit("color:used", { color: fillColor });
 
     const activeSym = this.hub.doc.getActiveSymmetrySource();
     const startPoints = activeSym
-      ? mapSymmetryPoints(x, y, activeSym, true)
-      : [{ x, y }];
+      ? mapSymmetryPoints(clickPt.x, clickPt.y, activeSym, true)
+      : [clickPt];
 
-    if (this.hub.drawOffCanvas) {
+    if (this.hub.drawOffCanvas && tiledMode !== "xy") {
       const snaps: Array<{
         layer: LayerNode;
         beforePixels: Uint32Array;
@@ -1758,7 +1796,8 @@ export class ToolsModule implements PrymaModule {
             this.bucketOpacity,
             Boolean(layer.alphaLocked),
             contiguous,
-            sectorClip
+            sectorClip,
+            tiledMode
           );
           if (changed) anyChanged = true;
           if (!contiguous && (!activeSym || activeSym.clipMode !== "clipped")) {
@@ -1835,7 +1874,8 @@ export class ToolsModule implements PrymaModule {
           this.bucketOpacity,
           Boolean(layer.alphaLocked),
           contiguous,
-          sectorClip
+          sectorClip,
+          tiledMode
         );
         if (dr) {
           if (!layerDirty) {
@@ -1894,13 +1934,20 @@ export class ToolsModule implements PrymaModule {
     if (layers.length === 0) return;
 
     const state = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
+    const clickPt =
+      tiledMode !== "off"
+        ? wrapTilePoint(x, y, state.width, state.height, tiledMode)
+        : { x, y };
+    const cx = clickPt.x;
+    const cy = clickPt.y;
     if (
       state.hasSelection &&
-      (x < 0 ||
-        y < 0 ||
-        x >= state.width ||
-        y >= state.height ||
-        state.selectionMask[y * state.width + x] === 0)
+      (cx < 0 ||
+        cy < 0 ||
+        cx >= state.width ||
+        cy >= state.height ||
+        state.selectionMask[cy * state.width + cx] === 0)
     ) {
       return;
     }
@@ -1909,8 +1956,8 @@ export class ToolsModule implements PrymaModule {
     const contiguous = false;
     const activeSym = this.hub.doc.getActiveSymmetrySource();
     const startPoints = activeSym
-      ? mapSymmetryPoints(x, y, activeSym, true)
-      : [{ x, y }];
+      ? mapSymmetryPoints(cx, cy, activeSym, true)
+      : [{ x: cx, y: cy }];
     const clippedSectors: FloodFillSectorClip[] | undefined =
       activeSym && activeSym.clipMode === "clipped"
         ? startPoints.map((sp) => ({
@@ -1921,7 +1968,7 @@ export class ToolsModule implements PrymaModule {
 
     const doc = this.hub.doc;
 
-    if (this.hub.drawOffCanvas) {
+    if (this.hub.drawOffCanvas && tiledMode !== "xy") {
       const prepared = layers.map((layer) => ({
         layer,
         unified: buildUnifiedLayerBuffer(
@@ -1934,8 +1981,8 @@ export class ToolsModule implements PrymaModule {
 
       let seedColor = 0;
       for (const item of prepared) {
-        const ux = x - item.unified.minX;
-        const uy = y - item.unified.minY;
+        const ux = cx - item.unified.minX;
+        const uy = cy - item.unified.minY;
         if (
           ux < 0 ||
           uy < 0 ||
@@ -1972,7 +2019,8 @@ export class ToolsModule implements PrymaModule {
           state.hasSelection,
           state.selectionMask,
           contiguous,
-          clippedSectors
+          clippedSectors,
+          tiledMode
         );
         if (!indices) continue;
 
@@ -2071,9 +2119,9 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
-    if (x < 0 || y < 0 || x >= state.width || y >= state.height) return;
+    if (cx < 0 || cy < 0 || cx >= state.width || cy >= state.height) return;
 
-    const seedIdx = y * state.width + x;
+    const seedIdx = cy * state.width + cx;
     let seedColor = 0;
     for (const layer of layers) {
       const px = layer.pixels[seedIdx];
@@ -2103,7 +2151,8 @@ export class ToolsModule implements PrymaModule {
         state.hasSelection,
         state.selectionMask,
         contiguous,
-        clippedSectors
+        clippedSectors,
+        tiledMode
       );
       if (!res) continue;
 
@@ -2228,12 +2277,18 @@ export class ToolsModule implements PrymaModule {
     }
 
     this.isDrawing = true;
-    const offCanvas = this.hub.drawOffCanvas;
+    const tiledMode = this.getTiledMode();
+    this.strokeTiledMode = tiledMode;
+    const offCanvas = this.hub.drawOffCanvas && tiledMode !== "xy";
     this.strokeOffCanvas = offCanvas;
     const activeSym = this.hub.doc.getActiveSymmetrySource();
     this.strokeSymmetry = activeSym ? { ...activeSym } : null;
+    const symOrigin =
+      tiledMode !== "off"
+        ? wrapTilePoint(e.x, e.y, state.width, state.height, tiledMode)
+        : { x: e.x, y: e.y };
     this.strokeSymmetrySector = activeSym
-      ? getSymmetrySectorIndex(e.x, e.y, activeSym)
+      ? getSymmetrySectorIndex(symOrigin.x, symOrigin.y, activeSym)
       : 0;
     this.clearShiftLinePreview();
     const isAirbrush = this.activeTool === "airbrush";
@@ -2300,21 +2355,20 @@ export class ToolsModule implements PrymaModule {
       this.lastStrokeEnd.targetKey === targetKey
     ) {
       this.strokeIsShiftClickLine = true;
-      this.strokeOrigin = { ...this.lastStrokeEnd.point };
+      const startPt = nearestPeriodicPoint(
+        this.lastStrokeEnd.point.x,
+        this.lastStrokeEnd.point.y,
+        e.x,
+        e.y,
+        state.width,
+        state.height,
+        tiledMode
+      );
+      this.strokeOrigin = { ...startPt };
       const useSteps = e.metaKey || e.ctrlKey;
       const linePts = useSteps
-        ? pixelStepLine(
-            this.lastStrokeEnd.point.x,
-            this.lastStrokeEnd.point.y,
-            e.x,
-            e.y
-          )
-        : bresenhamLine(
-            this.lastStrokeEnd.point.x,
-            this.lastStrokeEnd.point.y,
-            e.x,
-            e.y
-          );
+        ? pixelStepLine(startPt.x, startPt.y, e.x, e.y)
+        : bresenhamLine(startPt.x, startPt.y, e.x, e.y);
       this.strokeRawPath = linePts;
       for (let i = 0; i < layers.length; i++) {
         this.stampPoints(
@@ -2691,16 +2745,27 @@ export class ToolsModule implements PrymaModule {
       return;
     }
 
+    const docState = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
+    const startPt = nearestPeriodicPoint(
+      this.lastStrokeEnd.point.x,
+      this.lastStrokeEnd.point.y,
+      this.lastCursor.x,
+      this.lastCursor.y,
+      docState.width,
+      docState.height,
+      tiledMode
+    );
     const points = this.isStepSnapDown
       ? pixelStepLine(
-          this.lastStrokeEnd.point.x,
-          this.lastStrokeEnd.point.y,
+          startPt.x,
+          startPt.y,
           this.lastCursor.x,
           this.lastCursor.y
         )
       : bresenhamLine(
-          this.lastStrokeEnd.point.x,
-          this.lastStrokeEnd.point.y,
+          startPt.x,
+          startPt.y,
           this.lastCursor.x,
           this.lastCursor.y
         );
@@ -2767,6 +2832,7 @@ export class ToolsModule implements PrymaModule {
     this.strokeLastEffectiveSize = this.brushSize;
     this.emitPressureSize(null);
     this.strokeOffCanvas = false;
+    this.strokeTiledMode = "off";
     this.strokeSymmetry = null;
     this.strokeSymmetrySector = 0;
     this.strokeTargets = [];
@@ -3132,6 +3198,7 @@ export class ToolsModule implements PrymaModule {
     );
 
     const offCanvas = this.strokeOffCanvas && target.unified !== null;
+    const tiledMode = this.strokeTiledMode;
     const sym = this.strokeSymmetry;
     const clipToSector = sym !== null && sym.clipMode === "clipped";
     const opacityScale = this.airbrushOpacity / 100;
@@ -3141,10 +3208,10 @@ export class ToolsModule implements PrymaModule {
       sym && (this.airbrushBuildUp || !target.touched) ? new Set<number>() : null;
 
     if (offCanvas) {
-      let minPx = xBase;
-      let minPy = yBase;
-      let maxPx = xBase + s - 1;
-      let maxPy = yBase + s - 1;
+      let minPx = isTiledX(tiledMode) ? 0 : xBase;
+      let minPy = isTiledY(tiledMode) ? 0 : yBase;
+      let maxPx = isTiledX(tiledMode) ? width - 1 : xBase + s - 1;
+      let maxPy = isTiledY(tiledMode) ? height - 1 : yBase + s - 1;
       if (sym) {
         const corners = [
           { x: xBase, y: yBase },
@@ -3154,10 +3221,14 @@ export class ToolsModule implements PrymaModule {
         ];
         for (const c of corners) {
           for (const mp of mapSymmetryPoints(c.x, c.y, sym, false)) {
-            if (mp.x < minPx) minPx = mp.x;
-            if (mp.y < minPy) minPy = mp.y;
-            if (mp.x > maxPx) maxPx = mp.x;
-            if (mp.y > maxPy) maxPy = mp.y;
+            if (!isTiledX(tiledMode)) {
+              if (mp.x < minPx) minPx = mp.x;
+              if (mp.x > maxPx) maxPx = mp.x;
+            }
+            if (!isTiledY(tiledMode)) {
+              if (mp.y < minPy) minPy = mp.y;
+              if (mp.y > maxPy) maxPy = mp.y;
+            }
           }
         }
       }
@@ -3169,7 +3240,13 @@ export class ToolsModule implements PrymaModule {
     const bufMinY = offCanvas ? target.unified!.minY : 0;
     const bufW = offCanvas ? target.unified!.width : width;
 
-    const writePixel = (px: number, py: number, m: number): void => {
+    const writePixel = (rawX: number, rawY: number, m: number): void => {
+      const wp =
+        tiledMode !== "off"
+          ? wrapTilePoint(rawX, rawY, width, height, tiledMode)
+          : { x: rawX, y: rawY };
+      const px = wp.x;
+      const py = wp.y;
       if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
         return;
       }
@@ -3268,14 +3345,15 @@ export class ToolsModule implements PrymaModule {
     const mask = getBrushMask(s, this.brushShape);
 
     const offCanvas = this.strokeOffCanvas && target.unified !== null;
+    const tiledMode = this.strokeTiledMode;
     const sym = this.strokeSymmetry;
     const clipToSector = sym !== null && sym.clipMode === "clipped";
 
     if (offCanvas) {
-      let minPx = xBase;
-      let minPy = yBase;
-      let maxPx = xBase + s - 1;
-      let maxPy = yBase + s - 1;
+      let minPx = isTiledX(tiledMode) ? 0 : xBase;
+      let minPy = isTiledY(tiledMode) ? 0 : yBase;
+      let maxPx = isTiledX(tiledMode) ? width - 1 : xBase + s - 1;
+      let maxPy = isTiledY(tiledMode) ? height - 1 : yBase + s - 1;
       if (sym) {
         const corners = [
           { x: xBase, y: yBase },
@@ -3285,10 +3363,14 @@ export class ToolsModule implements PrymaModule {
         ];
         for (const c of corners) {
           for (const mp of mapSymmetryPoints(c.x, c.y, sym, false)) {
-            if (mp.x < minPx) minPx = mp.x;
-            if (mp.y < minPy) minPy = mp.y;
-            if (mp.x > maxPx) maxPx = mp.x;
-            if (mp.y > maxPy) maxPy = mp.y;
+            if (!isTiledX(tiledMode)) {
+              if (mp.x < minPx) minPx = mp.x;
+              if (mp.x > maxPx) maxPx = mp.x;
+            }
+            if (!isTiledY(tiledMode)) {
+              if (mp.y < minPy) minPy = mp.y;
+              if (mp.y > maxPy) maxPy = mp.y;
+            }
           }
         }
       }
@@ -3306,7 +3388,13 @@ export class ToolsModule implements PrymaModule {
     const opacityScale = activeOpacity / 100;
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
 
-    const writePixel = (px: number, py: number): void => {
+    const writePixel = (rawX: number, rawY: number): void => {
+      const wp =
+        tiledMode !== "off"
+          ? wrapTilePoint(rawX, rawY, width, height, tiledMode)
+          : { x: rawX, y: rawY };
+      const px = wp.x;
+      const py = wp.y;
       if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
         return;
       }
@@ -3444,10 +3532,17 @@ export class ToolsModule implements PrymaModule {
   ): Point {
     let px = x;
     let py = y;
+    const state = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
     if (!this.hub.drawOffCanvas) {
-      const state = this.hub.doc.getState();
-      px = Math.max(0, Math.min(state.width - 1, px));
-      py = Math.max(0, Math.min(state.height - 1, py));
+      if (tiledMode === "off") {
+        px = Math.max(0, Math.min(state.width - 1, px));
+        py = Math.max(0, Math.min(state.height - 1, py));
+      } else {
+        const range = getTiledRangeBounds(state.width, state.height, tiledMode);
+        px = Math.max(range.minX, Math.min(range.maxX - 1, px));
+        py = Math.max(range.minY, Math.min(range.maxY - 1, py));
+      }
     }
 
     // While dragging a selection with symmetry active, keep axis-aligned drags inside the starting sector
@@ -3564,6 +3659,7 @@ export class ToolsModule implements PrymaModule {
       this.selectStart.x === this.selectEnd.x &&
       this.selectStart.y === this.selectEnd.y;
 
+    const tiledMode = this.getTiledMode();
     if (this.selectKind === "marquee") {
       if (isClickWithoutDrag && this.selectModeEffective === "replace") {
         this.cancelSelectionDrag();
@@ -3576,7 +3672,7 @@ export class ToolsModule implements PrymaModule {
         this.selectEnd.x,
         this.selectEnd.y
       );
-      incomingMask = buildRectMask(state.width, state.height, rect);
+      incomingMask = buildRectMask(state.width, state.height, rect, tiledMode);
     } else {
       if (this.lassoPoints.length < 3) {
         this.cancelSelectionDrag();
@@ -3585,7 +3681,12 @@ export class ToolsModule implements PrymaModule {
         }
         return;
       }
-      incomingMask = buildLassoMask(state.width, state.height, this.lassoPoints);
+      incomingMask = buildLassoMask(
+        state.width,
+        state.height,
+        this.lassoPoints,
+        tiledMode
+      );
     }
 
     // With symmetry active, clip selection strictly to the starting sector and mirror it
@@ -3900,6 +4001,9 @@ export class ToolsModule implements PrymaModule {
 
     const state = this.hub.doc.getState();
     const { width, height } = state;
+    const tiledMode = this.getTiledMode();
+    const tx = isTiledX(tiledMode);
+    const ty = isTiledY(tiledMode);
 
     if (
       this.moveMode === "selection" &&
@@ -3911,6 +4015,7 @@ export class ToolsModule implements PrymaModule {
     ) {
       const layer = this.moveLayers[0].layer;
       // Preserve floating selection pixels moved outside canvas bounds in overscan
+      // while wrapping cyclically along active tiled axes.
       const dst: UnifiedLayerBuffer = {
         minX: this.moveStaticBaseUnified.minX,
         minY: this.moveStaticBaseUnified.minY,
@@ -3918,16 +4023,24 @@ export class ToolsModule implements PrymaModule {
         height: this.moveStaticBaseUnified.height,
         pixels: new Uint32Array(this.moveStaticBaseUnified.pixels),
       };
-      ensureUnifiedBounds(dst, dx, dy, width + dx, height + dy, 0);
+      ensureUnifiedBounds(
+        dst,
+        tx ? 0 : dx,
+        ty ? 0 : dy,
+        tx ? width : width + dx,
+        ty ? height : height + dy,
+        0
+      );
 
       for (let y = 0; y < height; y++) {
-        const ny = y + dy;
+        const ny = ty ? wrapTileCoord(y + dy, height) : y + dy;
         const srcRow = y * width;
         const dstRow = (ny - dst.minY) * dst.width;
         for (let x = 0; x < width; x++) {
           const px = this.moveFloating[srcRow + x];
           if (px !== 0) {
-            dst.pixels[dstRow + (x + dx - dst.minX)] = px;
+            const nx = tx ? wrapTileCoord(x + dx, width) : x + dx;
+            dst.pixels[dstRow + (nx - dst.minX)] = px;
           }
         }
       }
@@ -3936,7 +4049,14 @@ export class ToolsModule implements PrymaModule {
       layer.pixels = next.pixels;
       layer.overscan = next.overscan;
 
-      const shiftedMask = shiftMask(this.moveMaskBefore, width, height, dx, dy);
+      const shiftedMask = shiftMaskTiled(
+        this.moveMaskBefore,
+        width,
+        height,
+        dx,
+        dy,
+        tiledMode
+      );
       this.hub.doc.setSelectionMask(shiftedMask);
       this.hub.doc.markDirty();
       return;
@@ -3972,13 +4092,23 @@ export class ToolsModule implements PrymaModule {
         item.layer.pixels = rasterizeShapeLayerData(nextShape, width, height);
         continue;
       }
-      const shifted = shiftLayerNonDestructive(
-        { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
-        width,
-        height,
-        dx,
-        dy
-      );
+      const shifted =
+        tiledMode !== "off"
+          ? shiftLayerTiled(
+              { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
+              width,
+              height,
+              dx,
+              dy,
+              tiledMode
+            )
+          : shiftLayerNonDestructive(
+              { ...item.layer, pixels: item.before, overscan: item.beforeOverscan },
+              width,
+              height,
+              dx,
+              dy
+            );
       item.layer.pixels = shifted.pixels;
       item.layer.overscan = shifted.overscan;
     }

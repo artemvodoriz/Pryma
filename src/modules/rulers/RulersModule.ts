@@ -16,6 +16,8 @@ import {
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
   resolveUiColor,
   setIcon,
   type GridGuidelineMode,
@@ -26,10 +28,13 @@ import {
   type PrymaHub,
   type PrymaModule,
   type RulerUnit,
+  type TiledMode,
   type ToggleSwitchHandle,
   type ToolId,
   type ViewportTransform,
 } from "../../core";
+
+type ViewportPopoverTab = "rulers" | "tiled";
 
 const RULER_SIZE = 18;
 const SNAP_PRESETS = [2, 5, 10, 16, 32];
@@ -171,6 +176,16 @@ export class RulersModule implements PrymaModule {
   private gridGuideV: GridGuidelineSteps = [null, null, null, null];
   private gridGuideH: GridGuidelineSteps = [null, null, null, null];
   private gridGuideDiag: number | null = null;
+  private popoverTab: ViewportPopoverTab = "rulers";
+  private readonly popoverTabBtns = new Map<ViewportPopoverTab, HTMLButtonElement>();
+  private rulersPageEl!: HTMLElement;
+  private tiledPageEl!: HTMLElement;
+  private readonly tiledModeBtns = new Map<TiledMode, HTMLButtonElement>();
+  private tiledMode: TiledMode = "off";
+  private tiledOpacityInput!: HTMLInputElement;
+  private tiledOpacity = 100;
+  private tiledShowBorderSwitch!: ToggleSwitchHandle;
+  private tiledShowBorder = true;
   private popoverOpen = false;
 
   private visible = true;
@@ -257,8 +272,8 @@ export class RulersModule implements PrymaModule {
     this.settingsBtn.type = "button";
     this.settingsBtn.className = "pryma-ruler-fab";
     setIcon(this.settingsBtn, "ruler", { size: 24 });
-    this.settingsBtn.title = "Ruler & Guide Settings";
-    this.settingsBtn.setAttribute("aria-label", "Ruler & Guide Settings");
+    this.settingsBtn.title = "Viewport Settings";
+    this.settingsBtn.setAttribute("aria-label", "Viewport Settings");
     this.settingsBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.settingsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -272,7 +287,25 @@ export class RulersModule implements PrymaModule {
 
     const title = document.createElement("div");
     title.className = "pryma-ruler-popover-title";
-    title.textContent = "Rulers & Guides";
+    title.textContent = "Viewport";
+
+    const tabsRow = document.createElement("div");
+    tabsRow.className = "pryma-viewport-popover-tabs";
+    tabsRow.setAttribute("role", "tablist");
+    const popoverTabs: Array<{ id: ViewportPopoverTab; label: string }> = [
+      { id: "rulers", label: "Rulers & Guides" },
+      { id: "tiled", label: "Tiled" },
+    ];
+    for (const def of popoverTabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-viewport-popover-tab";
+      btn.textContent = def.label;
+      btn.setAttribute("role", "tab");
+      btn.addEventListener("click", () => this.setPopoverTab(def.id));
+      this.popoverTabBtns.set(def.id, btn);
+      tabsRow.appendChild(btn);
+    }
 
     const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
       const block = document.createElement("div");
@@ -617,12 +650,84 @@ export class RulersModule implements PrymaModule {
     const form = document.createElement("div");
     form.className = "pryma-modal-form";
     form.append(rulersBlock, gridBlock, guidesBlock, gridGuideBlock);
+    this.rulersPageEl = form;
 
-    this.popoverEl.append(title, form);
+    // Tiled page
+    const tiledModeRow = document.createElement("div");
+    tiledModeRow.className = "pryma-ruler-grid-mode-row";
+    const tiledModes: Array<{ mode: TiledMode; label: string; title: string }> = [
+      { mode: "off", label: "Off", title: "Disable seamless tiled mode" },
+      { mode: "x", label: "X", title: "Repeat seamlessly along horizontal X axis" },
+      { mode: "y", label: "Y", title: "Repeat seamlessly along vertical Y axis" },
+      { mode: "xy", label: "X + Y", title: "Repeat seamlessly in 3x3 grid (X and Y)" },
+    ];
+    for (const def of tiledModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => this.setTiledMode(def.mode));
+      this.tiledModeBtns.set(def.mode, btn);
+      tiledModeRow.appendChild(btn);
+    }
+    const tiledModeBlock = createBlock("Tiled Mode", tiledModeRow);
+
+    const tiledOpacityRow = document.createElement("label");
+    tiledOpacityRow.className = "pryma-option-group pryma-tiled-opacity-row";
+    const tiledOpLabel = document.createElement("span");
+    tiledOpLabel.textContent = "Surrounding Opacity (%):";
+
+    this.tiledOpacityInput = document.createElement("input");
+    this.tiledOpacityInput.type = "number";
+    this.tiledOpacityInput.min = "0";
+    this.tiledOpacityInput.max = "100";
+    this.tiledOpacityInput.step = "1";
+    this.tiledOpacityInput.value = String(this.tiledOpacity);
+    this.tiledOpacityInput.className = "pryma-option-input";
+    this.tiledOpacityInput.title = "Opacity of surrounding tile copies (0–100%)";
+    attachLabelScrub(tiledOpLabel, this.tiledOpacityInput, {
+      dispatchChangeLive: true,
+    });
+    this.tiledOpacityInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
+      if (!Number.isNaN(parsed)) {
+        this.tiledOpacity = normalizeTiledOpacity(parsed);
+        this.persistToDocument();
+        this.emitTiled();
+      }
+    });
+    this.tiledOpacityInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
+      this.setTiledOpacity(Number.isNaN(parsed) ? 100 : parsed);
+    });
+    tiledOpacityRow.append(tiledOpLabel, this.tiledOpacityInput);
+
+    this.tiledShowBorderSwitch = createToggleSwitch({
+      label: "Show Main Tile Border",
+      checked: this.tiledShowBorder,
+      title: "Show or hide the boundary outline of the center tile",
+      onChange: (checked) => this.setTiledShowBorder(checked),
+    });
+
+    const tiledPreviewBlock = createBlock(
+      "Tile Preview",
+      tiledOpacityRow,
+      this.tiledShowBorderSwitch.row
+    );
+
+    const tiledForm = document.createElement("div");
+    tiledForm.className = "pryma-modal-form";
+    tiledForm.append(tiledModeBlock, tiledPreviewBlock);
+    this.tiledPageEl = tiledForm;
+
+    this.popoverEl.append(title, tabsRow, form, tiledForm);
 
     this.hub.ui.viewport.append(this.settingsBtn, this.popoverEl);
+    this.setPopoverTab(this.popoverTab);
     this.syncSnapButtons();
     this.syncStyleButtons();
+    this.syncTiledUI();
   }
 
   private setVisible(next: boolean): void {
@@ -714,10 +819,15 @@ export class RulersModule implements PrymaModule {
       rulers.gridGuideDiag,
       this.gridGuideMode
     );
+    this.tiledMode = normalizeTiledMode(rulers.tiledMode);
+    this.tiledOpacity = normalizeTiledOpacity(rulers.tiledOpacity);
+    this.tiledShowBorder = rulers.tiledShowBorder ?? true;
     this.syncGridGuideModeUI();
     this.syncGridGuideInputs();
     this.syncGridButtons();
+    this.syncTiledUI();
     this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
+    this.emitTiled();
     this.syncSnapButtons();
     this.syncStyleButtons();
     this.syncVisibility();
@@ -741,6 +851,63 @@ export class RulersModule implements PrymaModule {
       gridGuideV: [...this.gridGuideV],
       gridGuideH: [...this.gridGuideH],
       gridGuideDiag: this.gridGuideDiag,
+      tiledMode: this.tiledMode,
+      tiledOpacity: this.tiledOpacity,
+      tiledShowBorder: this.tiledShowBorder,
+    });
+  }
+
+  private setPopoverTab(tab: ViewportPopoverTab): void {
+    this.popoverTab = tab;
+    for (const [id, btn] of this.popoverTabBtns) {
+      const active = id === tab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    this.rulersPageEl.style.display = tab === "rulers" ? "flex" : "none";
+    this.tiledPageEl.style.display = tab === "tiled" ? "flex" : "none";
+  }
+
+  private setTiledMode(mode: TiledMode): void {
+    if (this.tiledMode === mode) return;
+    this.tiledMode = mode;
+    this.syncTiledUI();
+    this.persistToDocument();
+    this.emitTiled();
+  }
+
+  private setTiledOpacity(next: number): void {
+    const normalized = normalizeTiledOpacity(next);
+    this.tiledOpacity = normalized;
+    this.tiledOpacityInput.value = String(normalized);
+    this.persistToDocument();
+    this.emitTiled();
+  }
+
+  private setTiledShowBorder(next: boolean): void {
+    if (this.tiledShowBorder === next) return;
+    this.tiledShowBorder = next;
+    this.syncTiledUI();
+    this.persistToDocument();
+    this.emitTiled();
+  }
+
+  private syncTiledUI(): void {
+    for (const [mode, btn] of this.tiledModeBtns) {
+      btn.classList.toggle("is-active", mode === this.tiledMode);
+    }
+    if (this.tiledOpacityInput && document.activeElement !== this.tiledOpacityInput) {
+      this.tiledOpacityInput.value = String(this.tiledOpacity);
+    }
+    this.tiledShowBorderSwitch.setChecked(this.tiledShowBorder);
+    this.settingsBtn.classList.toggle("has-tiled", this.tiledMode !== "off");
+  }
+
+  private emitTiled(): void {
+    this.hub.events.emit("viewport:tiled-changed", {
+      mode: this.tiledMode,
+      opacity: this.tiledOpacity,
+      showBorder: this.tiledShowBorder,
     });
   }
 

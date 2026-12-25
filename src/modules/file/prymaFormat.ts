@@ -16,6 +16,8 @@ import {
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
   normalizeShapeLayerData,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
   rasterizeShapeLayerData,
   uint32ArraysEqual,
   type CompressedPixelBlob,
@@ -925,6 +927,9 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
       raw?.gridGuideDiag,
       normalizeGridGuidelineMode(raw?.gridGuideMode)
     ),
+    tiledMode: normalizeTiledMode(raw?.tiledMode),
+    tiledOpacity: normalizeTiledOpacity(raw?.tiledOpacity),
+    tiledShowBorder: raw?.tiledShowBorder ?? true,
   };
 }
 

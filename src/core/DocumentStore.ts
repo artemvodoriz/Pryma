@@ -4,6 +4,7 @@ import {
 } from "./timelineEval";
 import { compositeNodeTree } from "./blendOps";
 import { cloneExportCropZone, cloneExportZoneSettings } from "./exportCropZone";
+import { normalizeTiledMode, normalizeTiledOpacity } from "./tiled";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
@@ -1042,6 +1043,14 @@ export class DocumentStore {
         ? normalizeGridGuidelineSteps(patch.gridGuideH)
         : normalizeGridGuidelineSteps(this.state.rulers.gridGuideH),
       gridGuideDiag: normalizeGridGuidelineDiag(nextDiagRaw, nextMode),
+      tiledMode: normalizeTiledMode(
+        patch.tiledMode ?? this.state.rulers.tiledMode
+      ),
+      tiledOpacity: normalizeTiledOpacity(
+        patch.tiledOpacity ?? this.state.rulers.tiledOpacity
+      ),
+      tiledShowBorder:
+        patch.tiledShowBorder ?? this.state.rulers.tiledShowBorder ?? true,
     };
   }
 
@@ -1202,6 +1211,9 @@ export class DocumentStore {
         gridGuideV: [null, null, null, null],
         gridGuideH: [null, null, null, null],
         gridGuideDiag: null,
+        tiledMode: "off",
+        tiledOpacity: 100,
+        tiledShowBorder: true,
       },
       timeline: {
         version: 1,

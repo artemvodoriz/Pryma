@@ -17,12 +17,17 @@ import {
   isInputFocused,
   isPointInSymmetrySector,
   isShapeLayer,
+  isTiledX,
+  isTiledY,
+  normalizeTiledMode,
   packRgba,
   rasterizeShapeLayerData,
   setIcon,
   showConfirmDialog,
   syncUnifiedToLayer,
   transformShapeItem,
+  wrapTileCoord,
+  wrapTilePoint,
   type Command,
   type GuideLine,
   type LayerNode,
@@ -34,6 +39,7 @@ import {
   type ShapeLayerData,
   type ShapeVec2,
   type SymmetrySource,
+  type TiledMode,
   type ToolId,
   type TransformOverlayState,
   type UnifiedLayerBuffer,
@@ -110,6 +116,55 @@ interface ActiveTransform {
   skewDisabled: boolean;
   /** Set when transforming a single primitive so move/rotate/scale/flip stay lossless. */
   singlePrimitiveItemId: string | null;
+}
+
+function computeCyclicSpan(
+  active: Uint8Array,
+  counts: Uint32Array,
+  size: number
+): { min: number; max: number } | null {
+  let activeCount = 0;
+  for (let i = 0; i < size; i++) {
+    if (active[i] !== 0) activeCount++;
+  }
+  if (activeCount === 0) return null;
+  if (activeCount === size) return { min: 0, max: size - 1 };
+
+  let bestGapLen = 0;
+  let bestGapEnd = -1;
+  let curLen = 0;
+  for (let i = 0; i < size * 2; i++) {
+    const idx = i % size;
+    if (active[idx] === 0) {
+      curLen++;
+      if (curLen > bestGapLen && curLen < size) {
+        bestGapLen = curLen;
+        bestGapEnd = idx;
+      }
+    } else {
+      curLen = 0;
+    }
+  }
+
+  if (bestGapLen === 0 || bestGapEnd === -1) {
+    return { min: 0, max: size - 1 };
+  }
+
+  const start = (bestGapEnd + 1) % size;
+  const spanLen = size - bestGapLen;
+  const end = start + spanLen - 1;
+  if (end < size) {
+    return { min: start, max: end };
+  }
+
+  let rightWeight = 0;
+  let leftWeight = 0;
+  for (let i = start; i < size; i++) rightWeight += counts[i];
+  for (let i = 0; i <= end - size; i++) leftWeight += counts[i];
+  if (leftWeight > rightWeight) {
+    return { min: start - size, max: end - size };
+  }
+  return { min: start, max: end };
 }
 
 interface TransformSnapshot {
@@ -701,6 +756,9 @@ export class TransformModule implements PrymaModule {
 
     const docW = state.width;
     const docH = state.height;
+    const tiledMode: TiledMode = normalizeTiledMode(state.rulers.tiledMode);
+    const tx = isTiledX(tiledMode);
+    const ty = isTiledY(tiledMode);
     const activeSymRaw = this.hub.doc.getActiveSymmetrySource();
     const sym: SymmetrySource | null = activeSymRaw ? { ...activeSymRaw } : null;
     const symTransforms = sym ? getSymmetryTransforms(sym.preset) : null;
@@ -813,70 +871,198 @@ export class TransformModule implements PrymaModule {
       maxX = origCx + primW / 2;
       maxY = origCy + primH / 2;
     } else if (state.hasSelection && state.selectionBounds) {
-      for (const layer of layers) {
-        for (let y = 0; y < docH; y++) {
+      if (!sym && (tx || ty)) {
+        const activeCols = new Uint8Array(docW);
+        const colCounts = new Uint32Array(docW);
+        const activeRows = new Uint8Array(docH);
+        const rowCounts = new Uint32Array(docH);
+        let anyPixel = false;
+
+        for (const layer of layers) {
+          for (let y = 0; y < docH; y++) {
+            const rowOff = y * docW;
+            for (let x = 0; x < docW; x++) {
+              const idx = rowOff + x;
+              if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+                anyPixel = true;
+                activeCols[x] = 1;
+                colCounts[x]++;
+                activeRows[y] = 1;
+                rowCounts[y]++;
+              }
+            }
+          }
+        }
+
+        if (!anyPixel) {
+          for (let y = 0; y < docH; y++) {
+            const rowOff = y * docW;
+            for (let x = 0; x < docW; x++) {
+              const idx = rowOff + x;
+              if (state.selectionMask[idx] !== 0) {
+                activeCols[x] = 1;
+                colCounts[x]++;
+                activeRows[y] = 1;
+                rowCounts[y]++;
+              }
+            }
+          }
+        }
+
+        const spanX = tx ? computeCyclicSpan(activeCols, colCounts, docW) : null;
+        const spanY = ty ? computeCyclicSpan(activeRows, rowCounts, docH) : null;
+
+        if (spanX) {
+          minX = spanX.min;
+          maxX = spanX.max;
+        } else {
           for (let x = 0; x < docW; x++) {
-            const idx = y * docW + x;
-            if (
-              state.selectionMask[idx] !== 0 &&
-              layer.pixels[idx] !== 0 &&
-              inPrimary(x, y)
-            ) {
+            if (activeCols[x] !== 0) {
               if (x < minX) minX = x;
-              if (y < minY) minY = y;
               if (x > maxX) maxX = x;
+            }
+          }
+        }
+        if (spanY) {
+          minY = spanY.min;
+          maxY = spanY.max;
+        } else {
+          for (let y = 0; y < docH; y++) {
+            if (activeRows[y] !== 0) {
+              if (y < minY) minY = y;
               if (y > maxY) maxY = y;
             }
           }
         }
-      }
-      if (maxX < minX && sym) {
-        for (let y = 0; y < docH; y++) {
-          const rowOff = y * docW;
-          for (let x = 0; x < docW; x++) {
-            if (state.selectionMask[rowOff + x] !== 0 && inPrimary(x, y)) {
-              if (x < minX) minX = x;
-              if (y < minY) minY = y;
-              if (x > maxX) maxX = x;
-              if (y > maxY) maxY = y;
+        if (maxX < minX || maxY < minY) {
+          minX = state.selectionBounds.x;
+          minY = state.selectionBounds.y;
+          maxX = state.selectionBounds.x + state.selectionBounds.w - 1;
+          maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
+        }
+      } else {
+        for (const layer of layers) {
+          for (let y = 0; y < docH; y++) {
+            for (let x = 0; x < docW; x++) {
+              const idx = y * docW + x;
+              if (
+                state.selectionMask[idx] !== 0 &&
+                layer.pixels[idx] !== 0 &&
+                inPrimary(x, y)
+              ) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+              }
             }
           }
         }
-      }
-      if (maxX < minX) {
-        minX = state.selectionBounds.x;
-        minY = state.selectionBounds.y;
-        maxX = state.selectionBounds.x + state.selectionBounds.w - 1;
-        maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
+        if (maxX < minX && sym) {
+          for (let y = 0; y < docH; y++) {
+            const rowOff = y * docW;
+            for (let x = 0; x < docW; x++) {
+              if (state.selectionMask[rowOff + x] !== 0 && inPrimary(x, y)) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+        }
+        if (maxX < minX) {
+          minX = state.selectionBounds.x;
+          minY = state.selectionBounds.y;
+          maxX = state.selectionBounds.x + state.selectionBounds.w - 1;
+          maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
+        }
       }
     } else {
       // Scan unified buffers so off-canvas overscan pixels and vector shapes are included in bounds
-      for (const layer of layers) {
-        if (layer.shape && layer.shape.items.length > 0) {
-          for (const item of layer.shape.items) {
-            if (!item.visible) continue;
-            if (selectedShapeItemSet && !selectedShapeItemSet.has(item.id)) continue;
-            const b = getShapeItemBounds(item);
-            if (!b) continue;
-            if (b.minX < minX) minX = Math.floor(b.minX);
-            if (b.minY < minY) minY = Math.floor(b.minY);
-            if (b.maxX > maxX) maxX = Math.ceil(b.maxX) - 1;
-            if (b.maxY > maxY) maxY = Math.ceil(b.maxY) - 1;
+      const canUseCyclicLayerBounds =
+        !sym &&
+        (tx || ty) &&
+        layers.every((l) => !l.shape || l.shape.items.length === 0);
+
+      if (canUseCyclicLayerBounds) {
+        const activeCols = new Uint8Array(docW);
+        const colCounts = new Uint32Array(docW);
+        const activeRows = new Uint8Array(docH);
+        const rowCounts = new Uint32Array(docH);
+        let hasOutX = false;
+        let hasOutY = false;
+
+        for (const layer of layers) {
+          const u = unifiedByLayer.get(layer.id)!;
+          for (let uy = 0; uy < u.height; uy++) {
+            const rowOff = uy * u.width;
+            const worldY = u.minY + uy;
+            for (let ux = 0; ux < u.width; ux++) {
+              if (u.pixels[rowOff + ux] === 0) continue;
+              const worldX = u.minX + ux;
+              if (worldX < 0 || worldX >= docW) {
+                hasOutX = true;
+              } else {
+                activeCols[worldX] = 1;
+                colCounts[worldX]++;
+              }
+              if (worldY < 0 || worldY >= docH) {
+                hasOutY = true;
+              } else {
+                activeRows[worldY] = 1;
+                rowCounts[worldY]++;
+              }
+              if (worldX < minX) minX = worldX;
+              if (worldY < minY) minY = worldY;
+              if (worldX > maxX) maxX = worldX;
+              if (worldY > maxY) maxY = worldY;
+            }
           }
-          continue;
         }
-        const u = unifiedByLayer.get(layer.id)!;
-        for (let uy = 0; uy < u.height; uy++) {
-          const rowOff = uy * u.width;
-          const worldY = u.minY + uy;
-          for (let ux = 0; ux < u.width; ux++) {
-            if (u.pixels[rowOff + ux] === 0) continue;
-            const worldX = u.minX + ux;
-            if (!inPrimary(worldX, worldY)) continue;
-            if (worldX < minX) minX = worldX;
-            if (worldY < minY) minY = worldY;
-            if (worldX > maxX) maxX = worldX;
-            if (worldY > maxY) maxY = worldY;
+
+        if (tx && !hasOutX) {
+          const spanX = computeCyclicSpan(activeCols, colCounts, docW);
+          if (spanX) {
+            minX = spanX.min;
+            maxX = spanX.max;
+          }
+        }
+        if (ty && !hasOutY) {
+          const spanY = computeCyclicSpan(activeRows, rowCounts, docH);
+          if (spanY) {
+            minY = spanY.min;
+            maxY = spanY.max;
+          }
+        }
+      } else {
+        for (const layer of layers) {
+          if (layer.shape && layer.shape.items.length > 0) {
+            for (const item of layer.shape.items) {
+              if (!item.visible) continue;
+              if (selectedShapeItemSet && !selectedShapeItemSet.has(item.id)) continue;
+              const b = getShapeItemBounds(item);
+              if (!b) continue;
+              if (b.minX < minX) minX = Math.floor(b.minX);
+              if (b.minY < minY) minY = Math.floor(b.minY);
+              if (b.maxX > maxX) maxX = Math.ceil(b.maxX) - 1;
+              if (b.maxY > maxY) maxY = Math.ceil(b.maxY) - 1;
+            }
+            continue;
+          }
+          const u = unifiedByLayer.get(layer.id)!;
+          for (let uy = 0; uy < u.height; uy++) {
+            const rowOff = uy * u.width;
+            const worldY = u.minY + uy;
+            for (let ux = 0; ux < u.width; ux++) {
+              if (u.pixels[rowOff + ux] === 0) continue;
+              const worldX = u.minX + ux;
+              if (!inPrimary(worldX, worldY)) continue;
+              if (worldX < minX) minX = worldX;
+              if (worldY < minY) minY = worldY;
+              if (worldX > maxX) maxX = worldX;
+              if (worldY > maxY) maxY = worldY;
+            }
           }
         }
       }
@@ -928,9 +1114,11 @@ export class TransformModule implements PrymaModule {
         const srcPixels = new Uint32Array(srcW * srcH);
         const tf = symTransforms ? symTransforms[bi] : null;
         for (let sy = 0; sy < srcH; sy++) {
-          const pwy = minY + sy;
+          const rawY = minY + sy;
+          const pwy = ty ? wrapTileCoord(rawY, docH) : rawY;
           for (let sx = 0; sx < srcW; sx++) {
-            const pwx = minX + sx;
+            const rawX = minX + sx;
+            const pwx = tx ? wrapTileCoord(rawX, docW) : rawX;
             if (sym && !inPrimary(pwx, pwy)) continue;
             if (state.hasSelection) {
               if (pwx < 0 || pwy < 0 || pwx >= docW || pwy >= docH) continue;
@@ -1529,6 +1717,11 @@ export class TransformModule implements PrymaModule {
     const sym = tr.symmetry;
     const symTransforms = sym ? getSymmetryTransforms(sym.preset) : null;
     const clipToSector = sym !== null && sym.clipMode === "clipped";
+    const tiledMode: TiledMode = normalizeTiledMode(
+      this.hub.doc.getState().rulers.tiledMode
+    );
+    const tx = isTiledX(tiledMode);
+    const ty = isTiledY(tiledMode);
 
     // Expand destination bounds to cover all mirrored branch bounding boxes
     let reqMinX = minPX;
@@ -1551,6 +1744,14 @@ export class TransformModule implements PrymaModule {
           if (mp.y + 1 > reqMaxY) reqMaxY = mp.y + 1;
         }
       }
+    }
+    if (tx) {
+      reqMinX = 0;
+      reqMaxX = tr.docW;
+    }
+    if (ty) {
+      reqMinY = 0;
+      reqMaxY = tr.docH;
     }
 
     const normalizedAngle = ((tr.angleDeg % 360) + 360) % 360;
@@ -1660,7 +1861,11 @@ export class TransformModule implements PrymaModule {
 
             if (src === 0) continue;
 
-            const dp = tf ? tf(px, py, sym!.cx, sym!.cy) : { x: px, y: py };
+            const rawDp = tf ? tf(px, py, sym!.cx, sym!.cy) : { x: px, y: py };
+            const dp =
+              tiledMode !== "off"
+                ? wrapTilePoint(rawDp.x, rawDp.y, tr.docW, tr.docH, tiledMode)
+                : rawDp;
             const idx = (dp.y - dst.minY) * dst.width + (dp.x - dst.minX);
             dst.pixels[idx] = this.blendPixel(dst.pixels[idx], src);
           }

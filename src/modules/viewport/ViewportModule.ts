@@ -54,16 +54,24 @@ import {
   flattenShapeItem,
   computeGuideFlagLayout,
   getAirbrushMask,
+  getAllTileOffsets,
   getBrushMask,
   getNodeTimelineOffset,
   getOnionSkinPrefs,
+  getSurroundingTileOffsets,
   getSymmetryAxesFlags,
+  getTiledRangeBounds,
   GUIDE_FLAG_FONT,
   isAngledGuide,
+  isInsideTiledPreviewBounds,
   isNodeHiddenByTimeline,
   isShapeLayer,
+  isTiledX,
+  isTiledY,
   mirrorShapeItemWithSymmetry,
   normalizeGridGuidelineDiag,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
   resolveExportCropZoneRect,
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
@@ -74,6 +82,7 @@ import {
   sampleReferenceColorAt,
   setIcon,
   unpackRgba,
+  wrapTilePoint,
   type AirbrushParams,
   type BrushResizePreview,
   type BrushShape,
@@ -100,6 +109,7 @@ import {
   type ShapeItem,
   type ShapeLayerData,
   type ShapeStrokeStyle,
+  type TiledMode,
   type TimelineNodeOverride,
   type ToolId,
   type ToolPixelPreview,
@@ -196,6 +206,9 @@ export class ViewportModule implements PrymaModule {
   private zoom = 1;
 
   private gridMode: PixelGridMode = "off";
+  private tiledMode: TiledMode = "off";
+  private tiledOpacity = 100;
+  private tiledShowBorder = true;
   private showActivePixelIndicator = false;
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
@@ -585,6 +598,9 @@ export class ViewportModule implements PrymaModule {
         .filter((t) => t.onionSkin)
         .map((t) => t.id);
       this.needsOnionComposite = true;
+      this.tiledMode = normalizeTiledMode(docState.rulers.tiledMode);
+      this.tiledOpacity = normalizeTiledOpacity(docState.rulers.tiledOpacity);
+      this.tiledShowBorder = docState.rulers.tiledShowBorder ?? true;
 
       const savedCamera = docState.camera;
       if (savedCamera) {
@@ -717,6 +733,15 @@ export class ViewportModule implements PrymaModule {
         this.gridMode = mode;
         this.scheduleRender();
       }),
+      this.hub.events.on(
+        "viewport:tiled-changed",
+        ({ mode, opacity, showBorder }) => {
+          this.tiledMode = mode;
+          this.tiledOpacity = opacity;
+          this.tiledShowBorder = showBorder;
+          this.scheduleRender();
+        }
+      ),
       this.hub.events.on("tool:brush-size", ({ size }) => {
         this.brushSize = Math.max(1, size);
         this.scheduleRender();
@@ -1639,7 +1664,13 @@ export class ViewportModule implements PrymaModule {
 
   private findTopLayerAtPixel(px: number, py: number): string | null {
     const state = this.hub.doc.getState();
-    if (px < 0 || py < 0 || px >= state.width || py >= state.height) {
+    const pt =
+      this.tiledMode !== "off"
+        ? wrapTilePoint(px, py, state.width, state.height, this.tiledMode)
+        : { x: px, y: py };
+    const tx = pt.x;
+    const ty = pt.y;
+    if (tx < 0 || ty < 0 || tx >= state.width || ty >= state.height) {
       return null;
     }
     const overrides = evaluateTimelineOverrides(state.timeline);
@@ -1669,8 +1700,8 @@ export class ViewportModule implements PrymaModule {
           const found = scan(node.children, dx, dy);
           if (found) return found;
         } else {
-          const lx = px - dx;
-          const ly = py - dy;
+          const lx = tx - dx;
+          const ly = ty - dy;
           if (lx >= 0 && ly >= 0 && lx < state.width && ly < state.height) {
             const pixel = node.pixels[ly * state.width + lx];
             if (((pixel >>> 24) & 0xff) > 0) {
@@ -1823,7 +1854,14 @@ export class ViewportModule implements PrymaModule {
   private updateCursorCoords(clientX: number, clientY: number): void {
     const { width, height } = this.hub.doc.getState();
     const { px, py } = this.clientToDocPixel(clientX, clientY);
-    const inside = px >= 0 && py >= 0 && px < width && py < height;
+    const inside =
+      this.tiledMode !== "off"
+        ? isInsideTiledPreviewBounds(px, py, width, height, this.tiledMode)
+        : px >= 0 && py >= 0 && px < width && py < height;
+    const displayPt =
+      this.tiledMode !== "off" && inside
+        ? wrapTilePoint(px, py, width, height, this.tiledMode)
+        : { x: px, y: py };
 
     if (
       px !== this.cursorPx ||
@@ -1836,8 +1874,8 @@ export class ViewportModule implements PrymaModule {
       this.cursorInside = inside;
       this.cursorInViewport = true;
       this.hub.events.emit("viewport:cursor", {
-        x: px,
-        y: py,
+        x: displayPt.x,
+        y: displayPt.y,
         inside,
         inViewport: true,
       });
@@ -1928,18 +1966,45 @@ export class ViewportModule implements PrymaModule {
       });
     }
 
-    // 2. Transparency checkerboard inside document bounds
+    // 2. Transparency checkerboard inside document bounds (and surrounding tiles)
+    const surroundingTiles =
+      this.tiledMode !== "off" && this.tiledOpacity > 0
+        ? getSurroundingTileOffsets(this.tiledMode)
+        : [];
+    const tileAlpha = this.tiledOpacity / 100;
+
     if (this.checkerPattern) {
       ctx.save();
       ctx.translate(drawX, drawY);
       ctx.fillStyle = this.checkerPattern;
       ctx.fillRect(0, 0, drawW, drawH);
+      if (surroundingTiles.length > 0) {
+        ctx.globalAlpha = tileAlpha;
+        for (const t of surroundingTiles) {
+          ctx.fillRect(t.tx * drawW, t.ty * drawH, drawW, drawH);
+        }
+      }
       ctx.restore();
     }
 
     // 3. Composited pixel document (crisp nearest-neighbor)
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.offscreenCanvas, drawX, drawY, drawW, drawH);
+    if (surroundingTiles.length > 0) {
+      ctx.save();
+      ctx.globalAlpha = tileAlpha;
+      ctx.imageSmoothingEnabled = false;
+      for (const t of surroundingTiles) {
+        ctx.drawImage(
+          this.offscreenCanvas,
+          drawX + t.tx * drawW,
+          drawY + t.ty * drawH,
+          drawW,
+          drawH
+        );
+      }
+      ctx.restore();
+    }
 
     // 3.1. Onion Skin overlay (previous = warm red, next = cool blue)
     if (
@@ -1978,36 +2043,105 @@ export class ViewportModule implements PrymaModule {
       (this.gridMode === "auto" && this.zoom >= AUTO_GRID_THRESHOLD);
 
     if (showGrid && this.zoom >= 3) {
+      const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+      const visMinX = Math.max(range.minX, Math.floor(-drawX / this.zoom));
+      const visMaxX = Math.min(range.maxX, Math.ceil((this.viewWidth - drawX) / this.zoom));
+      const visMinY = Math.max(range.minY, Math.floor(-drawY / this.zoom));
+      const visMaxY = Math.min(range.maxY, Math.ceil((this.viewHeight - drawY) / this.zoom));
+      const gridLeft = drawX + range.minX * this.zoom;
+      const gridRight = drawX + range.maxX * this.zoom;
+      const gridTop = drawY + range.minY * this.zoom;
+      const gridBottom = drawY + range.maxY * this.zoom;
+
       ctx.beginPath();
       ctx.strokeStyle = "rgba(255, 255, 255, 0.09)";
       ctx.lineWidth = 1;
 
-      for (let x = 1; x < docW; x++) {
+      for (let x = visMinX + 1; x < visMaxX; x++) {
         const gx = Math.round(drawX + x * this.zoom) + 0.5;
-        ctx.moveTo(gx, drawY);
-        ctx.lineTo(gx, drawY + drawH);
+        ctx.moveTo(gx, gridTop);
+        ctx.lineTo(gx, gridBottom);
       }
-      for (let y = 1; y < docH; y++) {
+      for (let y = visMinY + 1; y < visMaxY; y++) {
         const gy = Math.round(drawY + y * this.zoom) + 0.5;
-        ctx.moveTo(drawX, gy);
-        ctx.lineTo(drawX + drawW, gy);
+        ctx.moveTo(gridLeft, gy);
+        ctx.lineTo(gridRight, gy);
       }
       ctx.stroke();
     }
 
-    // 5. Document border
-    ctx.strokeStyle = "#484854";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(
-      Math.round(drawX) - 0.5,
-      Math.round(drawY) - 0.5,
-      Math.round(drawW) + 1,
-      Math.round(drawH) + 1
-    );
+    // 5. Document border (outer tiled perimeter + optional center tile boundary)
+    if (this.tiledMode === "off") {
+      ctx.strokeStyle = "#484854";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        Math.round(drawX) - 0.5,
+        Math.round(drawY) - 0.5,
+        Math.round(drawW) + 1,
+        Math.round(drawH) + 1
+      );
+    } else {
+      const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+      const outerX = Math.round(drawX + range.minX * this.zoom);
+      const outerY = Math.round(drawY + range.minY * this.zoom);
+      const outerW = Math.round((range.maxX - range.minX) * this.zoom);
+      const outerH = Math.round((range.maxY - range.minY) * this.zoom);
+      ctx.strokeStyle = "#484854";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(outerX - 0.5, outerY - 0.5, outerW + 1, outerH + 1);
+
+      if (this.tiledShowBorder) {
+        const bx = Math.round(drawX) - 0.5;
+        const by = Math.round(drawY) - 0.5;
+        const bw = Math.round(drawW) + 1;
+        const bh = Math.round(drawH) + 1;
+        ctx.save();
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = "round";
+        ctx.setLineDash([0.1, 5]);
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.restore();
+      }
+    }
 
     // 6. Active selection marching ants & interactive preview
     if (state.hasSelection && state.selectionBounds) {
-      this.renderMarchingAnts(ctx, drawX, drawY, docW, docH, state.selectionMask, state.selectionBounds);
+      if (this.tiledMode === "off" || this.tiledOpacity === 0) {
+        this.renderMarchingAnts(
+          ctx,
+          drawX,
+          drawY,
+          docW,
+          docH,
+          state.selectionMask,
+          state.selectionBounds
+        );
+      } else {
+        const txOn = isTiledX(this.tiledMode);
+        const tyOn = isTiledY(this.tiledMode);
+        const minTx = txOn ? -1 : 0;
+        const maxTx = txOn ? 1 : 0;
+        const minTy = tyOn ? -1 : 0;
+        const maxTy = tyOn ? 1 : 0;
+        for (const t of getAllTileOffsets(this.tiledMode)) {
+          this.renderMarchingAnts(
+            ctx,
+            drawX + t.tx * drawW,
+            drawY + t.ty * drawH,
+            docW,
+            docH,
+            state.selectionMask,
+            state.selectionBounds,
+            {
+              wrapTop: tyOn && t.ty > minTy,
+              wrapBot: tyOn && t.ty < maxTy,
+              wrapLeft: txOn && t.tx > minTx,
+              wrapRight: txOn && t.tx < maxTx,
+            }
+          );
+        }
+      }
     }
     if (this.selectionPreview) {
       this.renderSelectionPreview(
@@ -2125,43 +2259,92 @@ export class ViewportModule implements PrymaModule {
         (!showBrush && this.showActivePixelIndicator && this.cursorInside)
       ) {
         ctx.save();
-        if (!this.drawOffCanvas) {
+        const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+        if (!this.drawOffCanvas || this.tiledMode !== "off") {
+          const clipMinX =
+            this.drawOffCanvas && !isTiledX(this.tiledMode)
+              ? -1_000_000
+              : drawX + range.minX * this.zoom;
+          const clipMaxX =
+            this.drawOffCanvas && !isTiledX(this.tiledMode)
+              ? 1_000_000
+              : drawX + range.maxX * this.zoom;
+          const clipMinY =
+            this.drawOffCanvas && !isTiledY(this.tiledMode)
+              ? -1_000_000
+              : drawY + range.minY * this.zoom;
+          const clipMaxY =
+            this.drawOffCanvas && !isTiledY(this.tiledMode)
+              ? 1_000_000
+              : drawY + range.maxY * this.zoom;
           ctx.beginPath();
-          ctx.rect(drawX, drawY, docW * this.zoom, docH * this.zoom);
+          ctx.rect(
+            clipMinX,
+            clipMinY,
+            clipMaxX - clipMinX,
+            clipMaxY - clipMinY
+          );
           ctx.clip();
         }
         const liveBrushSize = this.activePressureSize ?? this.brushSize;
-        if (this.activeTool === "airbrush") {
-          this.renderAirbrushPreview(
-            ctx,
-            drawX,
-            drawY,
-            this.cursorPx,
-            this.cursorPy,
-            liveBrushSize,
-            state.primaryColor
-          );
+        const size = showBrush ? liveBrushSize : 1;
+        const shape = showBrush ? this.brushShape : "square";
+        const previewMode =
+          this.activeTool === "pencil"
+            ? "color"
+            : this.activeTool === "eraser"
+              ? "erase"
+              : "outline";
+
+        const drawBrushStampAt = (bx: number, by: number) => {
+          if (this.activeTool === "airbrush") {
+            this.renderAirbrushPreview(
+              ctx,
+              drawX,
+              drawY,
+              bx,
+              by,
+              liveBrushSize,
+              state.primaryColor
+            );
+          } else {
+            this.renderBrushOutline(
+              ctx,
+              drawX,
+              drawY,
+              bx,
+              by,
+              size,
+              shape,
+              undefined,
+              previewMode,
+              state.primaryColor
+            );
+          }
+        };
+
+        if (this.tiledMode === "off") {
+          drawBrushStampAt(this.cursorPx, this.cursorPy);
         } else {
-          const size = showBrush ? liveBrushSize : 1;
-          const shape = showBrush ? this.brushShape : "square";
-          const previewMode =
-            this.activeTool === "pencil"
-              ? "color"
-              : this.activeTool === "eraser"
-                ? "erase"
-                : "outline";
-          this.renderBrushOutline(
-            ctx,
-            drawX,
-            drawY,
+          const base = wrapTilePoint(
             this.cursorPx,
             this.cursorPy,
-            size,
-            shape,
-            undefined,
-            previewMode,
-            state.primaryColor
+            docW,
+            docH,
+            this.tiledMode
           );
+          const half = Math.floor((size - 1) / 2);
+          const txList = isTiledX(this.tiledMode) ? [-2, -1, 0, 1, 2] : [0];
+          const tyList = isTiledY(this.tiledMode) ? [-2, -1, 0, 1, 2] : [0];
+          for (const ty of tyList) {
+            const cy = base.y + ty * docH;
+            if (cy - half + size <= range.minY || cy - half >= range.maxY) continue;
+            for (const tx of txList) {
+              const cx = base.x + tx * docW;
+              if (cx - half + size <= range.minX || cx - half >= range.maxX) continue;
+              drawBrushStampAt(cx, cy);
+            }
+          }
         }
         ctx.restore();
       }
@@ -2210,7 +2393,13 @@ export class ViewportModule implements PrymaModule {
     docW: number,
     docH: number,
     mask: Uint8Array,
-    bounds: { x: number; y: number; w: number; h: number }
+    bounds: { x: number; y: number; w: number; h: number },
+    tileWrap?: {
+      wrapTop: boolean;
+      wrapBot: boolean;
+      wrapLeft: boolean;
+      wrapRight: boolean;
+    }
   ): void {
     ctx.save();
     ctx.beginPath();
@@ -2218,6 +2407,10 @@ export class ViewportModule implements PrymaModule {
     const xEnd = bounds.x + bounds.w;
     const yEnd = bounds.y + bounds.h;
     const z = this.zoom;
+    const wrapTop = tileWrap?.wrapTop ?? false;
+    const wrapBot = tileWrap?.wrapBot ?? false;
+    const wrapLeft = tileWrap?.wrapLeft ?? false;
+    const wrapRight = tileWrap?.wrapRight ?? false;
 
     // Merge horizontal boundary segments per row so line dashes stay uniform at any zoom
     for (let y = bounds.y; y < yEnd; y++) {
@@ -2230,8 +2423,14 @@ export class ViewportModule implements PrymaModule {
       for (let x = bounds.x; x <= xEnd; x++) {
         const idx = rowOffset + x;
         const selected = x < xEnd && mask[idx] !== 0;
-        const hasTop = selected && (y === 0 || mask[idx - docW] === 0);
-        const hasBot = selected && (y === docH - 1 || mask[idx + docW] === 0);
+        const topNeighborSelected =
+          y > 0
+            ? mask[idx - docW] !== 0
+            : wrapTop && mask[(docH - 1) * docW + x] !== 0;
+        const botNeighborSelected =
+          y < docH - 1 ? mask[idx + docW] !== 0 : wrapBot && mask[x] !== 0;
+        const hasTop = selected && !topNeighborSelected;
+        const hasBot = selected && !botNeighborSelected;
 
         if (hasTop && topStart === -1) topStart = x;
         else if (!hasTop && topStart !== -1) {
@@ -2257,10 +2456,17 @@ export class ViewportModule implements PrymaModule {
       let leftStart = -1;
       let rightStart = -1;
       for (let y = bounds.y; y <= yEnd; y++) {
-        const idx = y * docW + x;
+        const rowStart = y * docW;
+        const idx = rowStart + x;
         const selected = y < yEnd && mask[idx] !== 0;
-        const hasLeft = selected && (x === 0 || mask[idx - 1] === 0);
-        const hasRight = selected && (x === docW - 1 || mask[idx + 1] === 0);
+        const leftNeighborSelected =
+          x > 0
+            ? mask[idx - 1] !== 0
+            : wrapLeft && mask[rowStart + docW - 1] !== 0;
+        const rightNeighborSelected =
+          x < docW - 1 ? mask[idx + 1] !== 0 : wrapRight && mask[rowStart] !== 0;
+        const hasLeft = selected && !leftNeighborSelected;
+        const hasRight = selected && !rightNeighborSelected;
 
         if (hasLeft && leftStart === -1) leftStart = y;
         else if (!hasLeft && leftStart !== -1) {
@@ -2570,24 +2776,40 @@ export class ViewportModule implements PrymaModule {
     const STRIDE = 65536;
     const OFFSET = 32768;
 
+    const txMode = this.tiledMode;
+    const txOn = isTiledX(txMode);
+    const tyOn = isTiledY(txMode);
+
     for (let i = 0; i < preview.points.length; i++) {
       const pt = preview.points[i];
       const xBase = pt.x - half;
       const yBase = pt.y - half;
-      const x0 = this.drawOffCanvas ? xBase : Math.max(0, xBase);
-      const y0 = this.drawOffCanvas ? yBase : Math.max(0, yBase);
-      const x1 = this.drawOffCanvas ? xBase + s - 1 : Math.min(docW - 1, xBase + s - 1);
-      const y1 = this.drawOffCanvas ? yBase + s - 1 : Math.min(docH - 1, yBase + s - 1);
+      const x0 = this.drawOffCanvas || txOn ? xBase : Math.max(0, xBase);
+      const y0 = this.drawOffCanvas || tyOn ? yBase : Math.max(0, yBase);
+      const x1 =
+        this.drawOffCanvas || txOn
+          ? xBase + s - 1
+          : Math.min(docW - 1, xBase + s - 1);
+      const y1 =
+        this.drawOffCanvas || tyOn
+          ? yBase + s - 1
+          : Math.min(docH - 1, yBase + s - 1);
 
       for (let y = y0; y <= y1; y++) {
         const maskRow = (y - yBase) * s;
         for (let x = x0; x <= x1; x++) {
           if (mask[maskRow + (x - xBase)] === 0) continue;
+          const wrapped =
+            txMode !== "off"
+              ? wrapTilePoint(x, y, docW, docH, txMode)
+              : { x, y };
+          const wx = wrapped.x;
+          const wy = wrapped.y;
           if (hasSelection) {
-            if (x < 0 || y < 0 || x >= docW || y >= docH) continue;
-            if (selectionMask[y * docW + x] === 0) continue;
+            if (wx < 0 || wy < 0 || wx >= docW || wy >= docH) continue;
+            if (selectionMask[wy * docW + wx] === 0) continue;
           }
-          uniquePixels.add((y + OFFSET) * STRIDE + (x + OFFSET));
+          uniquePixels.add((wy + OFFSET) * STRIDE + (wx + OFFSET));
         }
       }
     }
@@ -2603,25 +2825,32 @@ export class ViewportModule implements PrymaModule {
     const z = this.zoom;
     ctx.beginPath();
 
-    let i = 0;
-    while (i < sorted.length) {
-      const startKey = sorted[i];
-      const y = Math.floor(startKey / STRIDE) - OFFSET;
-      const xStart = (startKey % STRIDE) - OFFSET;
-      let xEnd = xStart;
+    const tileOffsets =
+      txMode !== "off" ? getAllTileOffsets(txMode) : [{ tx: 0, ty: 0 }];
 
-      const rowBase = (y + OFFSET) * STRIDE + OFFSET;
-      while (i + 1 < sorted.length && sorted[i + 1] === rowBase + xEnd + 1) {
+    for (const tile of tileOffsets) {
+      const tileOffX = tile.tx * docW;
+      const tileOffY = tile.ty * docH;
+      let i = 0;
+      while (i < sorted.length) {
+        const startKey = sorted[i];
+        const y = Math.floor(startKey / STRIDE) - OFFSET;
+        const xStart = (startKey % STRIDE) - OFFSET;
+        let xEnd = xStart;
+
+        const rowBase = (y + OFFSET) * STRIDE + OFFSET;
+        while (i + 1 < sorted.length && sorted[i + 1] === rowBase + xEnd + 1) {
+          i++;
+          xEnd++;
+        }
+
+        const px0 = Math.round(drawX + (xStart + tileOffX) * z);
+        const px1 = Math.round(drawX + (xEnd + 1 + tileOffX) * z);
+        const py0 = Math.round(drawY + (y + tileOffY) * z);
+        const py1 = Math.round(drawY + (y + 1 + tileOffY) * z);
+        ctx.rect(px0, py0, px1 - px0, py1 - py0);
         i++;
-        xEnd++;
       }
-
-      const px0 = Math.round(drawX + xStart * z);
-      const px1 = Math.round(drawX + (xEnd + 1) * z);
-      const py0 = Math.round(drawY + y * z);
-      const py1 = Math.round(drawY + (y + 1) * z);
-      ctx.rect(px0, py0, px1 - px0, py1 - py0);
-      i++;
     }
 
     if (preview.kind === "draw") {
@@ -4462,6 +4691,18 @@ export class ViewportModule implements PrymaModule {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.onionCanvas, drawX, drawY, drawW, drawH);
+    if (this.tiledMode !== "off" && this.tiledOpacity > 0) {
+      ctx.globalAlpha = this.tiledOpacity / 100;
+      for (const t of getSurroundingTileOffsets(this.tiledMode)) {
+        ctx.drawImage(
+          this.onionCanvas,
+          drawX + t.tx * drawW,
+          drawY + t.ty * drawH,
+          drawW,
+          drawH
+        );
+      }
+    }
     ctx.restore();
   }
 
@@ -4821,12 +5062,18 @@ export class ViewportModule implements PrymaModule {
     const onRefReady = () => this.scheduleRender();
 
     const sampleAt = (px: number, py: number): number => {
-      const inCanvas = px >= 0 && py >= 0 && px < docW && py < docH;
-      const canvasPx = inCanvas ? (this.compositeBuffer[py * docW + px] ?? 0) : 0;
+      const pt =
+        this.tiledMode !== "off"
+          ? wrapTilePoint(px, py, docW, docH, this.tiledMode)
+          : { x: px, y: py };
+      const sx = pt.x;
+      const sy = pt.y;
+      const inCanvas = sx >= 0 && sy >= 0 && sx < docW && sy < docH;
+      const canvasPx = inCanvas ? (this.compositeBuffer[sy * docW + sx] ?? 0) : 0;
 
       if (useRaw) {
         const rawPx = inCanvas
-          ? sampleRawLayerPixel(state.nodes, activeNode, docW, docH, px, py)
+          ? sampleRawLayerPixel(state.nodes, activeNode, docW, docH, sx, sy)
           : 0;
         if (((rawPx >>> 24) & 0xff) > 0) return rawPx;
         return hasRefs

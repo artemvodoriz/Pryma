@@ -2914,6 +2914,11 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #ffffff;
 }
 
+.pryma-ruler-fab.has-tiled:not(.is-active) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .pryma-timeline-fab {
   bottom: 8px;
   left: 8px;
@@ -2948,6 +2953,47 @@ input[type="number"]::-webkit-outer-spin-button {
   font-weight: 600;
   text-align: center;
   color: var(--text-primary);
+}
+
+.pryma-viewport-popover-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  background-color: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+}
+
+.pryma-viewport-popover-tab {
+  height: 22px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: var(--cursor-pointer);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.pryma-viewport-popover-tab:hover {
+  color: var(--text-primary);
+}
+
+.pryma-viewport-popover-tab.is-active {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-tiled-opacity-row {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.pryma-tiled-opacity-row span {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .pryma-switch-row {

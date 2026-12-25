@@ -498,6 +498,22 @@ export class GalleryModule implements PrymaModule {
     this.renderRecoveryBanner();
     this.gridEl.innerHTML = "";
 
+    const newCard = document.createElement("button");
+    newCard.type = "button";
+    newCard.className = "pryma-gallery-card pryma-gallery-new-card";
+    newCard.title = "Create New Canvas";
+    const plusIcon = document.createElement("span");
+    plusIcon.className = "pryma-gallery-new-plus";
+    plusIcon.textContent = "+";
+    const newLabel = document.createElement("span");
+    newLabel.className = "pryma-gallery-new-label";
+    newLabel.textContent = "New Canvas";
+    newCard.append(plusIcon, newLabel);
+    newCard.addEventListener("click", () => {
+      this.hub.events.emit("file:new-request", {});
+    });
+    this.gridEl.appendChild(newCard);
+
     const openTabs = this.hub.doc.getTabs();
 
     for (const item of this.items) {
@@ -641,22 +657,6 @@ export class GalleryModule implements PrymaModule {
 
       this.gridEl.appendChild(card);
     }
-
-    const newCard = document.createElement("button");
-    newCard.type = "button";
-    newCard.className = "pryma-gallery-card pryma-gallery-new-card";
-    newCard.title = "Create New Canvas";
-    const plusIcon = document.createElement("span");
-    plusIcon.className = "pryma-gallery-new-plus";
-    plusIcon.textContent = "+";
-    const newLabel = document.createElement("span");
-    newLabel.className = "pryma-gallery-new-label";
-    newLabel.textContent = "New Canvas";
-    newCard.append(plusIcon, newLabel);
-    newCard.addEventListener("click", () => {
-      this.hub.events.emit("file:new-request", {});
-    });
-    this.gridEl.appendChild(newCard);
   }
 
   private openRemoveConfirmModal(item: GalleryItem, isOpen: boolean): void {
