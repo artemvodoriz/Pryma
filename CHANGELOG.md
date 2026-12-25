@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Dynamic Fractal Palette (`mod-dynamic-palette`):** New standalone optional module that scans the active layer or visible composite after each stroke and floats an interactive, transparent OKLab/OKLCH fractal palette directly inside the viewport. Features flat color discs (no sheen) sized by pixel frequency (`8..20px`), clean straight gradient links (`1.5px`), click-through empty space, stroke-time dimming, `LMB` Primary / `RMB` Secondary (or delete draft), `+` on any link to insert a perceptual OKLCH midpoint bridge (`virtual` dashed ring promoting automatically to `used` once painted), draggable cluster pill & pinnable nodes, `Comp | Layer` scope toggle, automatic OKLab clustering above 64 unique colors, and a bottom-left toggle button beside the timeline FAB.
+- **Left-Handed Working Mode (`core/`, workspace panels, `mod-rulers`, `mod-tools`):** Added `Working Hand` (`Right-handed` / `Left-handed`, persisted in `pryma:handedness` and `pryma-settings.json`) in `Settings -> General`. Mirrors the entire workspace layout: right dock/icon rail/pinned `Layers`/flyouts/resize handles move to the left; floating tools dock and options pill move to the top-left; `Color HUD` and `ColorPickerModal` mirror to the bottom-left; vertical ruler and corner unit indicator move to the right edge with mirrored ticks/markers/drag-delete zone so `Color HUD` never overlaps the ruler; `Rulers & Guides`, `Timeline`, and `Dynamic Palette` FABs shift cleanly around the right ruler; directional toolbar icons (`is-mirrorable`) and canvas cursors (`mirrorable: true`) flip horizontally; and eyedropper loupe, guide coordinate badges, and layer/refboard drag ghosts flip away from the working hand.
+- **Gallery Symmetrical Footer, Tips Widget & Corner Art (`mod-gallery`, `mod-updater`):** Added a fixed-height (`112px`) symmetrical footer in **Gallery** featuring a local Ko-fi support card on the left and the shared `hub.ui.gallerySystemSlot` on the right (`GalleryTipsWidget` showing 52 categorized tips with navigation controls when no update is available, swapped seamlessly for `GalleryUpdateToast` when an update is ready), plus two subtle corner WebP ornaments (`gallery-bg.webp`, `gallery-bg-top-right.webp`).
+
+### Changed
+- **Shared Core Color Math (`src/core/colorMath.ts`):** Moved `colorMath.ts` from `src/modules/color/` into `src/core/` and added `rgbToOklab`, `oklabToRgb`, `oklabDistance`, `shortestHueDelta`, and `interpolateOklch` helpers so `mod-color` and `mod-dynamic-palette` share one implementation with zero cross-module imports.
+- **Rust Release Profile (`src-tauri/Cargo.toml`):** Added `[profile.release]` optimizations (`opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) to shrink release binaries and speed up native encoders.
+
+### Fixed
+- **Static Full-Canvas Export (`src/core/exportRenderer.ts`):** Export a single frame instead of duplicating frames when exporting a static full-canvas document.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
