@@ -399,8 +399,40 @@ export function resolveExportFrameRange(
   }
 
   if (node === null) {
-    const maxFrame = Math.max(0, tl.totalFrames - 1);
-    return { startFrame: 0, endFrame: maxFrame };
+    let hasAnimation = false;
+    let maxFrame = 0;
+    for (const track of tl.tracks) {
+      for (const cel of track.cels) {
+        hasAnimation = true;
+        const end = Math.max(0, cel.startFrame) + Math.max(1, cel.duration) - 1;
+        if (end > maxFrame) maxFrame = end;
+      }
+      for (const kf of track.keyframes) {
+        hasAnimation = true;
+        if (kf.frame > maxFrame) maxFrame = kf.frame;
+      }
+      for (const kf of track.opacityKeyframes) {
+        hasAnimation = true;
+        if (kf.frame > maxFrame) maxFrame = kf.frame;
+      }
+      if (track.levelsKeyframes) {
+        for (const kf of track.levelsKeyframes) {
+          hasAnimation = true;
+          if (kf.frame > maxFrame) maxFrame = kf.frame;
+        }
+      }
+      if (track.hsbKeyframes) {
+        for (const kf of track.hsbKeyframes) {
+          hasAnimation = true;
+          if (kf.frame > maxFrame) maxFrame = kf.frame;
+        }
+      }
+    }
+    if (!hasAnimation) {
+      const curr = Math.max(0, Math.round(tl.currentFrame));
+      return { startFrame: curr, endFrame: curr };
+    }
+    return { startFrame: 0, endFrame: Math.max(0, Math.round(maxFrame)) };
   }
 
   const animated = isNodeInAnimatedHierarchy(doc, node.id);
