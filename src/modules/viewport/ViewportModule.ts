@@ -3250,8 +3250,10 @@ export class ViewportModule implements PrymaModule {
         resolveExportCropZoneRect(state, node, zone);
       const sx = Math.round(drawX + rect.x * z) + 0.5;
       const sy = Math.round(drawY + rect.y * z) + 0.5;
-      const sw = Math.max(1, Math.round(rect.w * z));
-      const sh = Math.max(1, Math.round(rect.h * z));
+      const ex = Math.round(drawX + (rect.x + rect.w) * z) + 0.5;
+      const ey = Math.round(drawY + (rect.y + rect.h) * z) + 0.5;
+      const sw = Math.max(1, ex - sx);
+      const sh = Math.max(1, ey - sy);
 
       const isSelected = node.id === this.selectedCropZoneNodeId || isEditing;
       const color = resolveUiColor(node.color ?? "#649AF2");
@@ -3307,6 +3309,36 @@ export class ViewportModule implements PrymaModule {
 
       ctx.fillStyle = "#f4f4f5";
       ctx.fillText(label, pillX + padX, pillY + pillH * 0.5 + 0.5);
+
+      // Edge/corner resize handles when editing in Fixed mode
+      if (isEditing && zone.mode === "fixed") {
+        const midX = sx + sw * 0.5;
+        const midY = sy + sh * 0.5;
+        const handles: Array<{ x: number; y: number }> = [
+          { x: sx, y: sy },
+          { x: sx + sw, y: sy },
+          { x: sx + sw, y: sy + sh },
+          { x: sx, y: sy + sh },
+        ];
+        if (sw >= 24) {
+          handles.push({ x: midX, y: sy }, { x: midX, y: sy + sh });
+        }
+        if (sh >= 24) {
+          handles.push({ x: sx + sw, y: midY }, { x: sx, y: midY });
+        }
+        for (const pt of handles) {
+          const hx = Math.round(pt.x) - 3;
+          const hy = Math.round(pt.y) - 3;
+          ctx.fillStyle = "rgba(20, 20, 24, 0.9)";
+          ctx.fillRect(hx, hy, 6, 6);
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+          ctx.lineWidth = 2.5;
+          ctx.strokeRect(hx, hy, 6, 6);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(hx, hy, 6, 6);
+        }
+      }
 
       // Static anchor crosshair (interactive handle ring when editing)
       if (isSelected) {

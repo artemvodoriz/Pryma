@@ -740,24 +740,33 @@ function ceilToMultipleOf4(value: number): number {
   return Math.max(4, Math.ceil(Math.max(1, value) / 4) * 4);
 }
 
-function snapRectToMultipleOf4(rect: Rect, anchor: Anchor3x3): Rect {
+function snapRectToMultipleOf4(
+  rect: Rect,
+  anchor: Anchor3x3,
+  anchorX?: number,
+  anchorY?: number
+): Rect {
   const targetW = ceilToMultipleOf4(rect.w);
   const targetH = ceilToMultipleOf4(rect.h);
-  if (targetW === rect.w && targetH === rect.h) {
-    return rect;
-  }
-
   const { rx, ry } = getAnchorRatios(anchor);
-  const extraW = targetW - rect.w;
-  const extraH = targetH - rect.h;
 
   let x = rect.x;
-  if (rx === 1) x -= extraW;
-  else if (rx === 0.5) x -= Math.floor(extraW / 2);
+  if (anchorX !== undefined && Number.isFinite(anchorX)) {
+    x = Math.round(anchorX - targetW * rx);
+  } else if (targetW !== rect.w) {
+    const extraW = targetW - rect.w;
+    if (rx === 1) x -= extraW;
+    else if (rx === 0.5) x -= Math.floor(extraW / 2);
+  }
 
   let y = rect.y;
-  if (ry === 1) y -= extraH;
-  else if (ry === 0.5) y -= Math.floor(extraH / 2);
+  if (anchorY !== undefined && Number.isFinite(anchorY)) {
+    y = Math.round(anchorY - targetH * ry);
+  } else if (targetH !== rect.h) {
+    const extraH = targetH - rect.h;
+    if (ry === 1) y -= extraH;
+    else if (ry === 0.5) y -= Math.floor(extraH / 2);
+  }
 
   return {
     x: Math.round(x),
@@ -791,20 +800,24 @@ export function resolveExportCropZoneRect(
       w: Math.max(1, Math.round(zone.width)),
       h: Math.max(1, Math.round(zone.height)),
     };
-    return snap4 ? snapRectToMultipleOf4(fixedRect, zone.anchor) : fixedRect;
+    return snap4
+      ? snapRectToMultipleOf4(fixedRect, zone.anchor, zone.anchorX, zone.anchorY)
+      : fixedRect;
   }
 
   const content = computeNodeAutoContentBounds(doc, node, zone.frameRange);
   if (!content) {
-    const fallbackRect: Rect = {
-      x: Math.round(zone.x),
-      y: Math.round(zone.y),
-      w: Math.max(1, Math.round(zone.width)),
-      h: Math.max(1, Math.round(zone.height)),
+    const rawW = Math.max(1, Math.round(zone.width));
+    const rawH = Math.max(1, Math.round(zone.height));
+    const targetW = snap4 ? ceilToMultipleOf4(rawW) : rawW;
+    const targetH = snap4 ? ceilToMultipleOf4(rawH) : rawH;
+    const { rx, ry } = getAnchorRatios(zone.anchor);
+    return {
+      x: Math.round(zone.anchorX - targetW * rx),
+      y: Math.round(zone.anchorY - targetH * ry),
+      w: targetW,
+      h: targetH,
     };
-    return snap4
-      ? snapRectToMultipleOf4(fallbackRect, zone.anchor)
-      : fallbackRect;
   }
 
   const minX = content.x - zone.padding.left;
@@ -819,11 +832,11 @@ export function resolveExportCropZoneRect(
   let left: number;
   let right: number;
   if (rx === 0) {
-    left = ax - zone.padding.left;
+    left = ax;
     const rawW = Math.max(1, maxX - left);
     right = left + (snap4 ? ceilToMultipleOf4(rawW) : rawW);
   } else if (rx === 1) {
-    right = ax + zone.padding.right;
+    right = ax;
     const rawW = Math.max(1, right - minX);
     left = right - (snap4 ? ceilToMultipleOf4(rawW) : rawW);
   } else {
@@ -838,11 +851,11 @@ export function resolveExportCropZoneRect(
   let top: number;
   let bottom: number;
   if (ry === 0) {
-    top = ay - zone.padding.top;
+    top = ay;
     const rawH = Math.max(1, maxY - top);
     bottom = top + (snap4 ? ceilToMultipleOf4(rawH) : rawH);
   } else if (ry === 1) {
-    bottom = ay + zone.padding.bottom;
+    bottom = ay;
     const rawH = Math.max(1, bottom - minY);
     top = bottom - (snap4 ? ceilToMultipleOf4(rawH) : rawH);
   } else {

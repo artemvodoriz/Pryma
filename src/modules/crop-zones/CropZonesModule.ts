@@ -31,6 +31,7 @@ import {
   type ExportCropZone,
   type PrymaHub,
   type PrymaModule,
+  type Rect,
   type SegmentedToggleHandle,
   type ToolId,
   type ViewportTransform,
@@ -40,7 +41,8 @@ const DEFAULT_ZONE_COLOR = "#649AF2";
 const ANCHOR_HIT_RADIUS_PX = 11;
 const ZONE_HIT_MARGIN_PX = 6;
 
-type CropZoneDragTarget = "anchor" | "zone";
+type CropHandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+type CropZoneDragTarget = "anchor" | "zone" | CropHandleId;
 type AxisLock = "h" | "v" | "nwse" | "nesw" | null;
 
 /**
@@ -114,9 +116,17 @@ export class CropZonesModule implements PrymaModule {
     startClientX: number;
     startClientY: number;
     origZone: ExportCropZone;
+    origResolved: Rect;
     lastDx: number;
     lastDy: number;
     lockedAxis: AxisLock;
+  } | null = null;
+  private pendingInputSession: {
+    docId: string;
+    nodeId: string;
+    input: HTMLInputElement;
+    before: ExportCropZone;
+    label: string;
   } | null = null;
   private isPanelVisible = false;
   private isSyncingInputs = false;
@@ -131,6 +141,7 @@ export class CropZonesModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.commitPendingInputSession();
     this.stopEdit();
     if (this.copyFeedbackTimer !== null) {
       window.clearTimeout(this.copyFeedbackTimer);
@@ -325,24 +336,32 @@ export class CropZonesModule implements PrymaModule {
 
     const anchorCoords = document.createElement("div");
     anchorCoords.className = "pryma-crop-zones-coord-col";
-    const axGroup = this.makeNumberField("Pos X", -8192, 8192, (v) =>
-      this.patchSelectedZone((z) => {
+    const axGroup = this.makeNumberField(
+      "Pos X",
+      -8192,
+      8192,
+      (z, _node, v) => {
         const dx = v - z.anchorX;
         z.anchorX = v;
         if (z.mode === "fixed") {
           z.x += dx;
         }
-      }, "Move Crop Zone Anchor")
+      },
+      "Move Crop Zone Anchor"
     );
     this.axInput = axGroup.input;
-    const ayGroup = this.makeNumberField("Pos Y", -8192, 8192, (v) =>
-      this.patchSelectedZone((z) => {
+    const ayGroup = this.makeNumberField(
+      "Pos Y",
+      -8192,
+      8192,
+      (z, _node, v) => {
         const dy = v - z.anchorY;
         z.anchorY = v;
         if (z.mode === "fixed") {
           z.y += dy;
         }
-      }, "Move Crop Zone Anchor")
+      },
+      "Move Crop Zone Anchor"
     );
     this.ayInput = ayGroup.input;
     anchorCoords.append(axGroup.el, ayGroup.el);
@@ -362,22 +381,30 @@ export class CropZonesModule implements PrymaModule {
     const sizeGrid = document.createElement("div");
     sizeGrid.className = "pryma-crop-zones-grid-2";
 
-    const wField = this.makeNumberField("W", 1, 16384, (v) =>
-      this.patchSelectedZone((z) => {
+    const wField = this.makeNumberField(
+      "W",
+      1,
+      16384,
+      (z, _node, v) => {
         z.width = Math.max(1, v);
         const { rx } = getAnchorRatios(z.anchor);
         z.x = Math.round(z.anchorX - z.width * rx);
-      }, "Resize Crop Zone")
+      },
+      "Resize Crop Zone"
     );
     this.wFieldEl = wField.el;
     this.wInput = wField.input;
 
-    const hField = this.makeNumberField("H", 1, 16384, (v) =>
-      this.patchSelectedZone((z) => {
+    const hField = this.makeNumberField(
+      "H",
+      1,
+      16384,
+      (z, _node, v) => {
         z.height = Math.max(1, v);
         const { ry } = getAnchorRatios(z.anchor);
         z.y = Math.round(z.anchorY - z.height * ry);
-      }, "Resize Crop Zone")
+      },
+      "Resize Crop Zone"
     );
     this.hFieldEl = hField.el;
     this.hInput = hField.input;
@@ -389,44 +416,64 @@ export class CropZonesModule implements PrymaModule {
     const padPairs = document.createElement("div");
     padPairs.className = "pryma-crop-zones-pad-pairs";
 
-    const pt = this.makeNumberField("Top", 0, 2048, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const pt = this.makeNumberField(
+      "Top",
+      0,
+      2048,
+      (z, node, v) => {
         const val = Math.max(0, v);
-        z.padding.top = val;
+        const updates: Partial<ExportCropZone["padding"]> = { top: val };
         if (this.isAxisLinked(node.id, z, "v")) {
-          z.padding.bottom = val;
+          updates.bottom = val;
         }
-      }, "Change Crop Zone Padding")
+        this.applyPaddingWithAnchorSync(z, updates);
+      },
+      "Change Crop Zone Padding"
     );
     this.padTopInput = pt.input;
-    const pr = this.makeNumberField("Right", 0, 2048, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const pr = this.makeNumberField(
+      "Right",
+      0,
+      2048,
+      (z, node, v) => {
         const val = Math.max(0, v);
-        z.padding.right = val;
+        const updates: Partial<ExportCropZone["padding"]> = { right: val };
         if (this.isAxisLinked(node.id, z, "h")) {
-          z.padding.left = val;
+          updates.left = val;
         }
-      }, "Change Crop Zone Padding")
+        this.applyPaddingWithAnchorSync(z, updates);
+      },
+      "Change Crop Zone Padding"
     );
     this.padRightInput = pr.input;
-    const pb = this.makeNumberField("Bottom", 0, 2048, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const pb = this.makeNumberField(
+      "Bottom",
+      0,
+      2048,
+      (z, node, v) => {
         const val = Math.max(0, v);
-        z.padding.bottom = val;
+        const updates: Partial<ExportCropZone["padding"]> = { bottom: val };
         if (this.isAxisLinked(node.id, z, "v")) {
-          z.padding.top = val;
+          updates.top = val;
         }
-      }, "Change Crop Zone Padding")
+        this.applyPaddingWithAnchorSync(z, updates);
+      },
+      "Change Crop Zone Padding"
     );
     this.padBottomInput = pb.input;
-    const pl = this.makeNumberField("Left", 0, 2048, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const pl = this.makeNumberField(
+      "Left",
+      0,
+      2048,
+      (z, node, v) => {
         const val = Math.max(0, v);
-        z.padding.left = val;
+        const updates: Partial<ExportCropZone["padding"]> = { left: val };
         if (this.isAxisLinked(node.id, z, "h")) {
-          z.padding.right = val;
+          updates.right = val;
         }
-      }, "Change Crop Zone Padding")
+        this.applyPaddingWithAnchorSync(z, updates);
+      },
+      "Change Crop Zone Padding"
     );
     this.padLeftInput = pl.input;
 
@@ -498,8 +545,11 @@ export class CropZonesModule implements PrymaModule {
     this.frameRangeRowEl = document.createElement("div");
     this.frameRangeRowEl.className = "pryma-crop-zones-grid-2";
 
-    const sf = this.makeNumberField("Start", 1, 9999, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const sf = this.makeNumberField(
+      "Start",
+      1,
+      9999,
+      (z, node, v) => {
         const autoBounds = getNodeAnimationFrameBounds(
           this.hub.doc.getState(),
           node
@@ -511,12 +561,16 @@ export class CropZonesModule implements PrymaModule {
         const currentEnd = z.frameRange?.endFrame ?? autoBounds.endFrame;
         const end0 = Math.max(start0, currentEnd);
         z.frameRange = { mode: "custom", startFrame: start0, endFrame: end0 };
-      }, "Change Crop Zone Frame Range")
+      },
+      "Change Crop Zone Frame Range"
     );
     this.startFrameInput = sf.input;
 
-    const ef = this.makeNumberField("End", 1, 9999, (v) =>
-      this.patchSelectedZone((z, node) => {
+    const ef = this.makeNumberField(
+      "End",
+      1,
+      9999,
+      (z, node, v) => {
         const autoBounds = getNodeAnimationFrameBounds(
           this.hub.doc.getState(),
           node
@@ -528,7 +582,8 @@ export class CropZonesModule implements PrymaModule {
         const start0 = Math.max(0, currentStart);
         const end0 = Math.max(start0, v - 1);
         z.frameRange = { mode: "custom", startFrame: start0, endFrame: end0 };
-      }, "Change Crop Zone Frame Range")
+      },
+      "Change Crop Zone Frame Range"
     );
     this.endFrameInput = ef.input;
     this.frameRangeRowEl.append(sf.el, ef.el);
@@ -551,7 +606,8 @@ export class CropZonesModule implements PrymaModule {
     labelText: string,
     min: number,
     max: number,
-    onCommit: (val: number) => void
+    onMutate: (zone: ExportCropZone, node: DocumentNode, val: number) => void,
+    actionLabel: string
   ): { el: HTMLElement; input: HTMLInputElement } {
     const el = document.createElement("label");
     el.className = "pryma-option-group pryma-crop-zones-field";
@@ -566,29 +622,123 @@ export class CropZonesModule implements PrymaModule {
     input.max = String(max);
     input.step = "1";
 
-    const commit = () => {
-      if (this.isSyncingInputs) return;
-      const parsed = Math.round(Number(input.value));
-      if (!Number.isFinite(parsed)) return;
-      const clamped = Math.max(min, Math.min(max, parsed));
-      onCommit(clamped);
+    const parseClamped = (): number | null => {
+      const raw = input.value.trim();
+      if (raw === "" || raw === "-") return null;
+      const parsed = Math.round(Number(raw));
+      if (!Number.isFinite(parsed)) return null;
+      return Math.max(min, Math.min(max, parsed));
     };
-    input.addEventListener("change", commit);
+
+    input.addEventListener("input", () => {
+      if (
+        this.isSyncingInputs ||
+        !this.selectedNodeId ||
+        !this.hub.doc.hasActiveDocument()
+      ) {
+        return;
+      }
+      const val = parseClamped();
+      if (val === null) return;
+      const node = this.hub.doc.findNode(this.selectedNodeId);
+      if (!node || !node.cropZone) return;
+      const docId = this.hub.doc.getState().id;
+      if (
+        !this.pendingInputSession ||
+        this.pendingInputSession.input !== input ||
+        this.pendingInputSession.nodeId !== node.id ||
+        this.pendingInputSession.docId !== docId
+      ) {
+        this.commitPendingInputSession();
+        this.pendingInputSession = {
+          docId,
+          nodeId: node.id,
+          input,
+          before: cloneExportCropZone(node.cropZone),
+          label: actionLabel,
+        };
+      }
+      const next = cloneExportCropZone(this.pendingInputSession.before);
+      onMutate(next, node, val);
+      this.hub.doc.updateNodeProps(node.id, { cropZone: next });
+    });
+
+    const finalize = () => {
+      if (this.isSyncingInputs) return;
+      if (this.pendingInputSession && this.pendingInputSession.input === input) {
+        this.commitPendingInputSession();
+        this.render();
+        return;
+      }
+      const val = parseClamped();
+      if (val === null) {
+        this.render();
+        return;
+      }
+      this.patchSelectedZone((z, node) => onMutate(z, node, val), actionLabel);
+    };
+
+    input.addEventListener("change", finalize);
+    input.addEventListener("blur", () => {
+      if (this.pendingInputSession && this.pendingInputSession.input === input) {
+        this.commitPendingInputSession();
+      }
+      this.render();
+    });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
         input.blur();
+      } else if (e.key === "Escape") {
+        if (this.pendingInputSession && this.pendingInputSession.input === input) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.revertPendingInputSession();
+          input.blur();
+        }
       }
     });
 
     attachLabelScrub(span, input, {
       pixelsPerStep: 4,
       shiftMultiplier: 5,
+      dispatchChangeLive: false,
     });
 
     el.append(span, input);
     return { el, input };
+  }
+
+  private commitPendingInputSession(): void {
+    const session = this.pendingInputSession;
+    if (!session) return;
+    this.pendingInputSession = null;
+
+    if (!this.hub.doc.hasActiveDocument()) return;
+    if (this.hub.doc.getState().id !== session.docId) return;
+    const node = this.hub.doc.findNode(session.nodeId);
+    if (!node || !node.cropZone) return;
+    if (JSON.stringify(session.before) === JSON.stringify(node.cropZone)) {
+      return;
+    }
+    this.commitZoneChange(
+      session.nodeId,
+      session.before,
+      node.cropZone,
+      session.label
+    );
+  }
+
+  private revertPendingInputSession(): void {
+    const session = this.pendingInputSession;
+    if (!session) return;
+    this.pendingInputSession = null;
+
+    if (!this.hub.doc.hasActiveDocument()) return;
+    if (this.hub.doc.getState().id !== session.docId) return;
+    this.hub.doc.updateNodeProps(session.nodeId, { cropZone: session.before });
+    this.render();
   }
 
   private bindEvents(): void {
@@ -609,11 +759,13 @@ export class CropZonesModule implements PrymaModule {
         this.render();
       }),
       this.hub.events.on("document:created", () => {
+        this.pendingInputSession = null;
         this.stopEdit();
         this.setSelectedNodeId(null);
         this.render();
       }),
       this.hub.events.on("tabs:changed", () => {
+        this.pendingInputSession = null;
         this.stopEdit();
         this.setSelectedNodeId(null);
         this.render();
@@ -661,17 +813,20 @@ export class CropZonesModule implements PrymaModule {
       e.preventDefault();
       e.stopPropagation();
 
+      const state = this.hub.doc.getState();
+      const origResolved = resolveExportCropZoneRect(state, node, node.cropZone);
       this.dragState = {
         nodeId: node.id,
         target,
         startClientX: e.clientX,
         startClientY: e.clientY,
         origZone: cloneExportCropZone(node.cropZone),
+        origResolved,
         lastDx: 0,
         lastDy: 0,
         lockedAxis: null,
       };
-      this.setHoverCursor(target === "anchor" ? CURSOR_GRABBING : CURSOR_MOVE);
+      this.setHoverCursor(this.cursorForEditTarget(target, true));
     };
 
     const onWindowMove = (e: PointerEvent) => {
@@ -693,12 +848,29 @@ export class CropZonesModule implements PrymaModule {
         const zoom = Math.max(0.01, this.viewportTransform.zoom);
         let dx = Math.round((e.clientX - this.dragState.startClientX) / zoom);
         let dy = Math.round((e.clientY - this.dragState.startClientY) / zoom);
+        const isMoveTarget =
+          this.dragState.target === "anchor" || this.dragState.target === "zone";
+
+        if (!isMoveTarget) {
+          if (dx === this.dragState.lastDx && dy === this.dragState.lastDy) return;
+          this.dragState.lastDx = dx;
+          this.dragState.lastDy = dy;
+          const next = this.applyFixedResizeDrag(
+            this.dragState.origZone,
+            this.dragState.origResolved,
+            this.dragState.target as CropHandleId,
+            dx,
+            dy
+          );
+          this.hub.doc.updateNodeProps(this.dragState.nodeId, { cropZone: next });
+          return;
+        }
 
         if (!e.shiftKey) {
           if (this.dragState.lockedAxis !== null) {
             this.dragState.lockedAxis = null;
             this.setHoverCursor(
-              this.dragState.target === "anchor" ? CURSOR_GRABBING : CURSOR_MOVE
+              this.cursorForEditTarget(this.dragState.target, true)
             );
           }
         } else if (e.metaKey || e.ctrlKey) {
@@ -757,9 +929,7 @@ export class CropZonesModule implements PrymaModule {
 
       if (isViewportCanvasTarget(e.target)) {
         const hit = this.hitTestEditTarget(node, node.cropZone, e.clientX, e.clientY);
-        const nextCursor =
-          hit === "anchor" ? CURSOR_GRAB : hit === "zone" ? CURSOR_MOVE : null;
-        this.setHoverCursor(nextCursor);
+        this.setHoverCursor(hit ? this.cursorForEditTarget(hit, false) : null);
       } else {
         this.setHoverCursor(null);
       }
@@ -791,7 +961,7 @@ export class CropZonesModule implements PrymaModule {
 
       if (!this.editingNodeId) return;
 
-      if (e.key === "Escape" || (e.key === "Enter" && !isInput)) {
+      if ((e.key === "Escape" || e.key === "Enter") && !isInput) {
         e.preventDefault();
         e.stopPropagation();
         this.stopEdit();
@@ -893,37 +1063,106 @@ export class CropZonesModule implements PrymaModule {
     }
   }
 
+  private cursorForEditTarget(target: CropZoneDragTarget, active: boolean): string {
+    if (target === "anchor") return active ? CURSOR_GRABBING : CURSOR_GRAB;
+    if (target === "zone") return CURSOR_MOVE;
+    if (target === "nw" || target === "se") return CURSOR_NWSE_RESIZE;
+    if (target === "ne" || target === "sw") return CURSOR_NESW_RESIZE;
+    if (target === "n" || target === "s") return CURSOR_NS_RESIZE;
+    return CURSOR_EW_RESIZE;
+  }
+
+  private applyFixedResizeDrag(
+    origZone: ExportCropZone,
+    origResolved: Rect,
+    handle: CropHandleId,
+    dx: number,
+    dy: number
+  ): ExportCropZone {
+    const next = cloneExportCropZone(origZone);
+    const snap4 = origZone.sizeSnap !== "exact";
+    const snapDim = (raw: number) =>
+      snap4
+        ? Math.max(4, Math.round(Math.max(1, raw) / 4) * 4)
+        : Math.max(1, raw);
+
+    let x = origResolved.x;
+    let y = origResolved.y;
+    let w = origResolved.w;
+    let h = origResolved.h;
+    const origRight = origResolved.x + origResolved.w;
+    const origBottom = origResolved.y + origResolved.h;
+
+    if (handle.includes("w")) {
+      w = snapDim(origResolved.w - dx);
+      x = origRight - w;
+    } else if (handle.includes("e")) {
+      w = snapDim(origResolved.w + dx);
+    }
+
+    if (handle.includes("n")) {
+      h = snapDim(origResolved.h - dy);
+      y = origBottom - h;
+    } else if (handle.includes("s")) {
+      h = snapDim(origResolved.h + dy);
+    }
+
+    next.x = x;
+    next.y = y;
+    next.width = w;
+    next.height = h;
+    const a = syncAnchorFromRect({ x, y, w, h }, next.anchor);
+    next.anchorX = a.anchorX;
+    next.anchorY = a.anchorY;
+    return next;
+  }
+
   private finishDrag(restoreCursor: boolean): void {
     if (!this.dragState) return;
-    const { nodeId, target, origZone, lastDx, lastDy } = this.dragState;
+    const { nodeId, target, origZone, origResolved, lastDx, lastDy } =
+      this.dragState;
     this.dragState = null;
 
     if (lastDx !== 0 || lastDy !== 0) {
-      const finalZone = cloneExportCropZone(origZone);
-      if (target === "anchor") {
-        finalZone.anchorX = origZone.anchorX + lastDx;
-        finalZone.anchorY = origZone.anchorY + lastDy;
+      if (target === "anchor" || target === "zone") {
+        const finalZone = cloneExportCropZone(origZone);
+        if (target === "anchor") {
+          finalZone.anchorX = origZone.anchorX + lastDx;
+          finalZone.anchorY = origZone.anchorY + lastDy;
+        } else {
+          finalZone.anchorX = origZone.anchorX + lastDx;
+          finalZone.anchorY = origZone.anchorY + lastDy;
+          finalZone.x = origZone.x + lastDx;
+          finalZone.y = origZone.y + lastDy;
+        }
+        this.commitZoneChange(
+          nodeId,
+          origZone,
+          finalZone,
+          target === "anchor" ? "Move Crop Zone Anchor" : "Move Crop Zone"
+        );
       } else {
-        finalZone.anchorX = origZone.anchorX + lastDx;
-        finalZone.anchorY = origZone.anchorY + lastDy;
-        finalZone.x = origZone.x + lastDx;
-        finalZone.y = origZone.y + lastDy;
+        const finalZone = this.applyFixedResizeDrag(
+          origZone,
+          origResolved,
+          target,
+          lastDx,
+          lastDy
+        );
+        if (JSON.stringify(origZone) !== JSON.stringify(finalZone)) {
+          this.commitZoneChange(nodeId, origZone, finalZone, "Resize Crop Zone");
+        }
       }
-      this.commitZoneChange(
-        nodeId,
-        origZone,
-        finalZone,
-        target === "anchor" ? "Move Crop Zone Anchor" : "Move Crop Zone"
-      );
     }
 
     if (restoreCursor && this.editingNodeId) {
-      this.setHoverCursor(target === "anchor" ? CURSOR_GRAB : CURSOR_MOVE);
+      this.setHoverCursor(this.cursorForEditTarget(target, false));
     }
   }
 
   private setSelectedNodeId(nodeId: string | null): void {
     if (this.selectedNodeId === nodeId) return;
+    this.commitPendingInputSession();
     this.selectedNodeId = nodeId;
     this.hub.events.emit("crop-zones:selected", { nodeId });
   }
@@ -998,16 +1237,55 @@ export class CropZonesModule implements PrymaModule {
     const resolved = resolveExportCropZoneRect(state, node, zone);
     const tl = this.docToClient(resolved.x, resolved.y);
     const br = this.docToClient(resolved.x + resolved.w, resolved.y + resolved.h);
+    const left = tl.x;
+    const top = tl.y;
+    const right = br.x;
+    const bottom = br.y;
+
     if (
-      clientX >= tl.x - ZONE_HIT_MARGIN_PX &&
-      clientX <= br.x + ZONE_HIT_MARGIN_PX &&
-      clientY >= tl.y - ZONE_HIT_MARGIN_PX &&
-      clientY <= br.y + ZONE_HIT_MARGIN_PX
+      clientX < left - ZONE_HIT_MARGIN_PX ||
+      clientX > right + ZONE_HIT_MARGIN_PX ||
+      clientY < top - ZONE_HIT_MARGIN_PX ||
+      clientY > bottom + ZONE_HIT_MARGIN_PX
     ) {
-      return "zone";
+      return null;
     }
 
-    return null;
+    if (zone.mode === "fixed") {
+      const innerX = Math.min(ZONE_HIT_MARGIN_PX, Math.max(2, (right - left) * 0.25));
+      const innerY = Math.min(ZONE_HIT_MARGIN_PX, Math.max(2, (bottom - top) * 0.25));
+
+      let nearLeft = clientX <= left + innerX;
+      let nearRight = clientX >= right - innerX;
+      if (nearLeft && nearRight) {
+        if (Math.abs(clientX - left) <= Math.abs(clientX - right)) {
+          nearRight = false;
+        } else {
+          nearLeft = false;
+        }
+      }
+
+      let nearTop = clientY <= top + innerY;
+      let nearBottom = clientY >= bottom - innerY;
+      if (nearTop && nearBottom) {
+        if (Math.abs(clientY - top) <= Math.abs(clientY - bottom)) {
+          nearBottom = false;
+        } else {
+          nearTop = false;
+        }
+      }
+
+      if (nearTop && nearLeft) return "nw";
+      if (nearTop && nearRight) return "ne";
+      if (nearBottom && nearLeft) return "sw";
+      if (nearBottom && nearRight) return "se";
+      if (nearTop) return "n";
+      if (nearBottom) return "s";
+      if (nearLeft) return "w";
+      if (nearRight) return "e";
+    }
+
+    return "zone";
   }
 
   private commitZoneChange(
@@ -1229,7 +1507,13 @@ export class CropZonesModule implements PrymaModule {
     const a = syncAnchorFromRect(resolved, anchor);
     next.anchorX = a.anchorX;
     next.anchorY = a.anchorY;
-    this.syncSymmetricPadding(next);
+    if (next.mode === "fixed") {
+      const { rx, ry } = getAnchorRatios(anchor);
+      next.x = Math.round(next.anchorX - next.width * rx);
+      next.y = Math.round(next.anchorY - next.height * ry);
+    } else {
+      this.syncSymmetricPadding(next);
+    }
     this.commitZoneChange(
       node.id,
       node.cropZone,
@@ -1296,6 +1580,21 @@ export class CropZonesModule implements PrymaModule {
     return axis === "v" ? Boolean(manual?.v) : Boolean(manual?.h);
   }
 
+  private applyPaddingWithAnchorSync(
+    z: ExportCropZone,
+    updates: Partial<ExportCropZone["padding"]>
+  ): void {
+    const prev = { ...z.padding };
+    Object.assign(z.padding, updates);
+    if (z.mode === "auto") {
+      const { rx, ry } = getAnchorRatios(z.anchor);
+      if (rx === 0) z.anchorX -= z.padding.left - prev.left;
+      else if (rx === 1) z.anchorX += z.padding.right - prev.right;
+      if (ry === 0) z.anchorY -= z.padding.top - prev.top;
+      else if (ry === 1) z.anchorY += z.padding.bottom - prev.bottom;
+    }
+  }
+
   private toggleManualPadLink(axis: "v" | "h"): void {
     if (!this.selectedNodeId) return;
     const node = this.hub.doc.findNode(this.selectedNodeId);
@@ -1314,12 +1613,10 @@ export class CropZonesModule implements PrymaModule {
       this.patchSelectedZone((z) => {
         if (axis === "v") {
           const val = Math.max(z.padding.top, z.padding.bottom);
-          z.padding.top = val;
-          z.padding.bottom = val;
+          this.applyPaddingWithAnchorSync(z, { top: val, bottom: val });
         } else {
           const val = Math.max(z.padding.left, z.padding.right);
-          z.padding.left = val;
-          z.padding.right = val;
+          this.applyPaddingWithAnchorSync(z, { left: val, right: val });
         }
       }, "Link Crop Zone Padding");
     } else {
@@ -1576,8 +1873,13 @@ export class CropZonesModule implements PrymaModule {
       setInputVal(this.ayInput, String(zone.anchorY));
 
       const isAuto = zone.mode === "auto";
+      const isFixedMult4 = !isAuto && zone.sizeSnap !== "exact";
       this.wInput.disabled = isAuto;
       this.hInput.disabled = isAuto;
+      this.wInput.min = isFixedMult4 ? "4" : "1";
+      this.wInput.step = isFixedMult4 ? "4" : "1";
+      this.hInput.min = isFixedMult4 ? "4" : "1";
+      this.hInput.step = isFixedMult4 ? "4" : "1";
       this.wFieldEl.classList.toggle("is-disabled", isAuto);
       this.hFieldEl.classList.toggle("is-disabled", isAuto);
       setInputVal(this.wInput, String(resolved.w));
