@@ -923,7 +923,7 @@ export class SmartObjectModule implements PrymaModule {
       source,
       state.width,
       state.height,
-      "rotsprite"
+      "crisp"
     );
 
     const isAnimated = source.frameCount > 1;
@@ -1114,7 +1114,7 @@ export class SmartObjectModule implements PrymaModule {
       source,
       state.width,
       state.height,
-      "rotsprite"
+      "crisp"
     );
     inst.x = Math.round(state.width / 2);
     inst.y = Math.round(state.height / 2);

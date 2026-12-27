@@ -33,6 +33,7 @@ import {
 import {
   attachFloatingWindowDrag,
   attachLabelScrub,
+  createSelectDropdown,
   createToggleSwitch,
   hasBlockingModalOpen,
 } from "./uiWidgets";
@@ -219,49 +220,34 @@ export class SettingsModal {
     const header = document.createElement("span");
     header.textContent = "Interface";
 
-    const row = document.createElement("label");
+    const row = document.createElement("div");
     row.className = "pryma-modal-field";
     const lbl = document.createElement("span");
     lbl.textContent = "Language";
 
-    const select = document.createElement("select");
-    select.className = "pryma-modal-input";
-    const opt = document.createElement("option");
-    opt.value = "en";
-    opt.textContent = "English";
-    select.appendChild(opt);
-    select.value = this.hub.language;
-    select.addEventListener("change", () => {
-      if (select.value === "en") {
-        this.hub.language = "en";
-        try {
-          localStorage.setItem(STORAGE_LANG_KEY, "en");
-        } catch {
-          // Ignore storage errors
+    const langDropdown = createSelectDropdown<"en">({
+      items: [{ value: "en", label: "English" }],
+      value: this.hub.language === "en" ? "en" : "en",
+      className: "pryma-modal-input",
+      title: "Language",
+      onChange: (val) => {
+        if (val === "en") {
+          this.hub.language = "en";
+          try {
+            localStorage.setItem(STORAGE_LANG_KEY, "en");
+          } catch {
+            // Ignore storage errors
+          }
         }
-      }
+      },
     });
 
-    row.append(lbl, select);
+    row.append(lbl, langDropdown.element);
 
-    const schemeRow = document.createElement("label");
+    const schemeRow = document.createElement("div");
     schemeRow.className = "pryma-modal-field";
     const schemeLbl = document.createElement("span");
     schemeLbl.textContent = "Color Scheme";
-
-    const schemeSelect = document.createElement("select");
-    schemeSelect.className = "pryma-modal-input";
-    for (const [val, text] of [
-      ["pastel", "Pastel (Default)"],
-      ["vivid", "Vivid"],
-      ["acid", "Acid"],
-    ] as const) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = text;
-      schemeSelect.appendChild(o);
-    }
-    schemeSelect.value = this.hub.colorScheme;
 
     const palettePreview = document.createElement("div");
     palettePreview.style.display = "grid";
@@ -283,38 +269,41 @@ export class SettingsModal {
     };
     renderPalettePreview(this.hub.colorScheme);
 
-    schemeSelect.addEventListener("change", () => {
-      const v = schemeSelect.value;
-      const next: UiColorScheme =
-        v === "vivid" || v === "acid" ? v : "pastel";
-      this.hub.setColorScheme(next);
-      renderPalettePreview(next);
+    const schemeDropdown = createSelectDropdown<UiColorScheme>({
+      items: [
+        { value: "pastel", label: "Pastel (Default)" },
+        { value: "vivid", label: "Vivid" },
+        { value: "acid", label: "Acid" },
+      ],
+      value: this.hub.colorScheme,
+      className: "pryma-modal-input",
+      title: "Color Scheme",
+      onChange: (next) => {
+        this.hub.setColorScheme(next);
+        renderPalettePreview(next);
+      },
     });
 
-    schemeRow.append(schemeLbl, schemeSelect);
+    schemeRow.append(schemeLbl, schemeDropdown.element);
 
-    const handRow = document.createElement("label");
+    const handRow = document.createElement("div");
     handRow.className = "pryma-modal-field";
     const handLbl = document.createElement("span");
     handLbl.textContent = "Working Hand";
 
-    const handSelect = document.createElement("select");
-    handSelect.className = "pryma-modal-input";
-    for (const [val, text] of [
-      ["right", "Right-handed (Default)"],
-      ["left", "Left-handed"],
-    ] as const) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = text;
-      handSelect.appendChild(o);
-    }
-    handSelect.value = this.hub.handedness;
-    handSelect.addEventListener("change", () => {
-      const next: Handedness = handSelect.value === "left" ? "left" : "right";
-      this.hub.setHandedness(next);
+    const handDropdown = createSelectDropdown<Handedness>({
+      items: [
+        { value: "right", label: "Right-handed (Default)" },
+        { value: "left", label: "Left-handed" },
+      ],
+      value: this.hub.handedness,
+      className: "pryma-modal-input",
+      title: "Working Hand",
+      onChange: (next) => {
+        this.hub.setHandedness(next);
+      },
     });
-    handRow.append(handLbl, handSelect);
+    handRow.append(handLbl, handDropdown.element);
 
     block.append(header, row, handRow, schemeRow, palettePreview);
 
@@ -562,43 +551,30 @@ export class SettingsModal {
     const header = document.createElement("span");
     header.textContent = "Onion Skin";
 
-    const rangeRow = document.createElement("label");
+    const rangeRow = document.createElement("div");
     rangeRow.className = "pryma-modal-field";
     const rangeLbl = document.createElement("span");
     rangeLbl.textContent = "Frames Before & After";
-    const rangeSelect = document.createElement("select");
-    rangeSelect.className = "pryma-modal-input";
-    for (const frames of [1, 2, 3] as const) {
-      const o = document.createElement("option");
-      o.value = String(frames);
-      o.textContent = `${frames} ${frames === 1 ? "Frame" : "Frames"}`;
-      rangeSelect.appendChild(o);
-    }
-    rangeSelect.value = String(current.range);
-    rangeSelect.addEventListener("change", () => {
-      const v = Number.parseInt(rangeSelect.value, 10);
-      const nextRange: OnionSkinRange = v === 3 ? 3 : v === 2 ? 2 : 1;
-      updatePrefs({ range: nextRange });
+    const rangeDropdown = createSelectDropdown<`${OnionSkinRange}`>({
+      items: ([1, 2, 3] as const).map((frames) => ({
+        value: String(frames) as `${OnionSkinRange}`,
+        label: `${frames} ${frames === 1 ? "Frame" : "Frames"}`,
+      })),
+      value: String(current.range) as `${OnionSkinRange}`,
+      className: "pryma-modal-input",
+      title: "Frames Before & After",
+      onChange: (val) => {
+        const v = Number.parseInt(val, 10);
+        const nextRange: OnionSkinRange = v === 3 ? 3 : v === 2 ? 2 : 1;
+        updatePrefs({ range: nextRange });
+      },
     });
-    rangeRow.append(rangeLbl, rangeSelect);
+    rangeRow.append(rangeLbl, rangeDropdown.element);
 
-    const colorRow = document.createElement("label");
+    const colorRow = document.createElement("div");
     colorRow.className = "pryma-modal-field";
     const colorLbl = document.createElement("span");
     colorLbl.textContent = "Onion Skin Colors";
-    const colorSelect = document.createElement("select");
-    colorSelect.className = "pryma-modal-input";
-    for (const preset of [
-      "red-blue",
-      "green-orange",
-      "yellow-purple",
-    ] as const) {
-      const o = document.createElement("option");
-      o.value = preset;
-      o.textContent = ONION_SKIN_COLOR_PAIRS[preset].label;
-      colorSelect.appendChild(o);
-    }
-    colorSelect.value = current.colors;
 
     const colorPreview = document.createElement("div");
     colorPreview.style.display = "grid";
@@ -625,15 +601,23 @@ export class SettingsModal {
     };
     renderColorPreview(current.colors);
 
-    colorSelect.addEventListener("change", () => {
-      const v = colorSelect.value;
-      const nextPreset: OnionSkinColorPreset =
-        v === "green-orange" || v === "yellow-purple" ? v : "red-blue";
-      updatePrefs({ colors: nextPreset });
-      renderColorPreview(nextPreset);
+    const colorDropdown = createSelectDropdown<OnionSkinColorPreset>({
+      items: (["red-blue", "green-orange", "yellow-purple"] as const).map(
+        (preset) => ({
+          value: preset,
+          label: ONION_SKIN_COLOR_PAIRS[preset].label,
+        })
+      ),
+      value: current.colors,
+      className: "pryma-modal-input",
+      title: "Onion Skin Colors",
+      onChange: (nextPreset) => {
+        updatePrefs({ colors: nextPreset });
+        renderColorPreview(nextPreset);
+      },
     });
 
-    colorRow.append(colorLbl, colorSelect);
+    colorRow.append(colorLbl, colorDropdown.element);
     block.append(header, rangeRow, colorRow, colorPreview);
     this.contentEl!.append(block);
   }

@@ -615,7 +615,12 @@ export interface ShapeLayerData {
 }
 
 export type SmartObjectFormat = "pryma" | "png" | "webp" | "jpg" | "gif";
-export type SmartObjectSampler = "nearest" | "rotsprite" | "bilinear" | "bicubic";
+export type SmartObjectSampler =
+  | "crisp"
+  | "nearest"
+  | "rotsprite"
+  | "bilinear"
+  | "bicubic";
 export type SmartObjectPlaybackMode = "animated" | "freeze";
 export type SmartObjectFpsMode = "match-frames" | "sync-fps";
 export type SmartObjectStatus = "ok" | "missing" | "cycle" | "error";

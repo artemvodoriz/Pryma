@@ -9,6 +9,7 @@ import {
   cloneShapeLayerData,
   compositeNodeTree,
   createDefaultEaseSide,
+  createSelectDropdown,
   evaluateOpacityAtFrame,
   evaluateTimelineOverrides,
   extractWindowFromUnified,
@@ -33,6 +34,8 @@ import {
   type LayerNode,
   type MaskMode,
   type PrymaHub,
+  type SelectDropdownHandle,
+  type SelectDropdownOption,
   type PrymaModule,
   type TimelineCel,
   type TimelineData,
@@ -98,8 +101,8 @@ export class LayersModule implements PrymaModule {
   private alphaLockBtn!: HTMLButtonElement;
   private lockBtn!: HTMLButtonElement;
   private opacityInput!: HTMLInputElement;
-  private blendModeSelect!: HTMLSelectElement;
-  private maskModeSelect!: HTMLSelectElement;
+  private blendModeSelect!: SelectDropdownHandle<BlendMode | "__mixed__">;
+  private maskModeSelect!: SelectDropdownHandle<MaskMode | "__mixed__">;
   private deleteBtn!: HTMLButtonElement;
 
   private pointerDrag: PointerDragState | null = null;
@@ -230,25 +233,29 @@ export class LayersModule implements PrymaModule {
     const fxToolbar = document.createElement("div");
     fxToolbar.className = "pryma-layers-toolbar pryma-layers-fx-toolbar";
 
-    this.blendModeSelect = document.createElement("select");
-    this.blendModeSelect.className = "pryma-layers-select pryma-layers-blend-select";
-    this.blendModeSelect.title = "Blend Mode";
-    this.blendModeSelect.addEventListener("change", () => {
-      const val = this.blendModeSelect.value;
-      if (!val || val === "__mixed__") return;
-      this.applySelectedBlendMode(val as BlendMode);
+    this.blendModeSelect = createSelectDropdown<BlendMode | "__mixed__">({
+      items: [],
+      value: "normal",
+      className: "pryma-layers-select pryma-layers-blend-select",
+      title: "Blend Mode",
+      onChange: (val) => {
+        if (!val || val === "__mixed__") return;
+        this.applySelectedBlendMode(val as BlendMode);
+      },
     });
 
-    this.maskModeSelect = document.createElement("select");
-    this.maskModeSelect.className = "pryma-layers-select pryma-layers-mask-select";
-    this.maskModeSelect.title = "Mask Mode";
-    this.maskModeSelect.addEventListener("change", () => {
-      const val = this.maskModeSelect.value;
-      if (!val || val === "__mixed__") return;
-      this.applySelectedMaskMode(val as MaskMode);
+    this.maskModeSelect = createSelectDropdown<MaskMode | "__mixed__">({
+      items: [],
+      value: "normal",
+      className: "pryma-layers-select pryma-layers-mask-select",
+      title: "Mask Mode",
+      onChange: (val) => {
+        if (!val || val === "__mixed__") return;
+        this.applySelectedMaskMode(val as MaskMode);
+      },
     });
 
-    fxToolbar.append(this.blendModeSelect, this.maskModeSelect);
+    fxToolbar.append(this.blendModeSelect.element, this.maskModeSelect.element);
 
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
@@ -755,8 +762,8 @@ export class LayersModule implements PrymaModule {
     if (!this.blendModeSelect || !this.maskModeSelect) return;
     const targets = this.getTargetSelectedNodes();
     const hasTargets = targets.length > 0;
-    this.blendModeSelect.disabled = !hasTargets;
-    this.maskModeSelect.disabled = !hasTargets;
+    this.blendModeSelect.setDisabled(!hasTargets);
+    this.maskModeSelect.setDisabled(!hasTargets);
 
     const allFolders = hasTargets && targets.every((n) => n.kind === "folder");
     const blendModes: BlendMode[] = allFolders
@@ -794,51 +801,39 @@ export class LayersModule implements PrymaModule {
 
     const distinctBlends = new Set(targets.map((n) => n.blendMode));
     const isMixedBlend = distinctBlends.size > 1;
-    this.blendModeSelect.innerHTML = "";
+    const blendItems: SelectDropdownOption<BlendMode | "__mixed__">[] = [];
     if (isMixedBlend) {
-      const mixedOpt = document.createElement("option");
-      mixedOpt.value = "__mixed__";
-      mixedOpt.textContent = "Mixed";
-      mixedOpt.disabled = true;
-      this.blendModeSelect.appendChild(mixedOpt);
+      blendItems.push({ value: "__mixed__", label: "Mixed", disabled: true });
     }
     for (const mode of blendModes) {
-      const opt = document.createElement("option");
-      opt.value = mode;
-      opt.textContent = BLEND_MODE_LABELS[mode];
-      this.blendModeSelect.appendChild(opt);
+      blendItems.push({ value: mode, label: BLEND_MODE_LABELS[mode] });
     }
+    this.blendModeSelect.setItems(blendItems);
     if (!hasTargets) {
-      this.blendModeSelect.value = "normal";
+      this.blendModeSelect.setValue("normal");
     } else if (isMixedBlend) {
-      this.blendModeSelect.value = "__mixed__";
+      this.blendModeSelect.setValue("__mixed__");
     } else {
-      this.blendModeSelect.value = targets[0].blendMode;
+      this.blendModeSelect.setValue(targets[0].blendMode);
     }
 
     const maskModes: MaskMode[] = ["normal", "clip", "erase", "alpha-mask"];
     const distinctMasks = new Set(targets.map((n) => n.maskMode));
     const isMixedMask = distinctMasks.size > 1;
-    this.maskModeSelect.innerHTML = "";
+    const maskItems: SelectDropdownOption<MaskMode | "__mixed__">[] = [];
     if (isMixedMask) {
-      const mixedOpt = document.createElement("option");
-      mixedOpt.value = "__mixed__";
-      mixedOpt.textContent = "Mixed";
-      mixedOpt.disabled = true;
-      this.maskModeSelect.appendChild(mixedOpt);
+      maskItems.push({ value: "__mixed__", label: "Mixed", disabled: true });
     }
     for (const mode of maskModes) {
-      const opt = document.createElement("option");
-      opt.value = mode;
-      opt.textContent = MASK_MODE_LABELS[mode];
-      this.maskModeSelect.appendChild(opt);
+      maskItems.push({ value: mode, label: MASK_MODE_LABELS[mode] });
     }
+    this.maskModeSelect.setItems(maskItems);
     if (!hasTargets) {
-      this.maskModeSelect.value = "normal";
+      this.maskModeSelect.setValue("normal");
     } else if (isMixedMask) {
-      this.maskModeSelect.value = "__mixed__";
+      this.maskModeSelect.setValue("__mixed__");
     } else {
-      this.maskModeSelect.value = targets[0].maskMode;
+      this.maskModeSelect.setValue(targets[0].maskMode);
     }
   }
 

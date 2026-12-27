@@ -1,3 +1,5 @@
+import { setIcon } from "./icons";
+
 export interface AnchorPickerHandle {
   element: HTMLButtonElement;
   setAnchor(ax: number, ay: number): void;
@@ -634,5 +636,206 @@ export function getViewportBottomRightPos(
   return {
     left,
     top: Math.max(48, Math.round(vp.bottom - mr.height - margin)),
+  };
+}
+
+export interface SelectDropdownOption<T extends string = string> {
+  value: T;
+  label: string;
+  title?: string;
+  disabled?: boolean;
+}
+
+export interface SelectDropdownHandle<T extends string = string> {
+  element: HTMLButtonElement;
+  getValue(): T;
+  setValue(value: T): void;
+  setItems(items: ReadonlyArray<SelectDropdownOption<T>>): void;
+  setDisabled(disabled: boolean): void;
+  close(): void;
+}
+
+let activeSelectMenuClose: (() => void) | null = null;
+
+/**
+ * Shared in-DOM select trigger + popup menu matching Pryma's native select
+ * styling (`.pryma-layers-select` / `.pryma-smart-select` / `.pryma-modal-input`)
+ * with a Tabler chevron icon. Keeps appearance identical across macOS, Windows,
+ * and Linux and avoids native OS popup menus swallowing the first canvas
+ * pointer event on macOS WKWebView.
+ */
+export function createSelectDropdown<T extends string>(options: {
+  items: ReadonlyArray<SelectDropdownOption<T>>;
+  value: T;
+  className?: string;
+  title?: string;
+  preferAbove?: boolean;
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}): SelectDropdownHandle<T> {
+  let currentValue = options.value;
+  let currentItems = options.items;
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = options.className
+    ? `${options.className} pryma-select-trigger`
+    : "pryma-layers-select pryma-select-trigger";
+  if (options.title) trigger.title = options.title;
+  trigger.disabled = Boolean(options.disabled);
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "pryma-select-label";
+
+  const caretEl = document.createElement("span");
+  caretEl.className = "pryma-select-caret";
+  setIcon(caretEl, "chevronDown", { size: 12, strokeWidth: 2 });
+
+  trigger.append(labelEl, caretEl);
+
+  const syncLabel = () => {
+    const active = currentItems.find((item) => item.value === currentValue);
+    labelEl.textContent = active ? active.label : currentValue;
+    if (active?.title) {
+      trigger.title = active.title;
+    } else if (options.title) {
+      trigger.title = options.title;
+    }
+  };
+  syncLabel();
+
+  let menuEl: HTMLElement | null = null;
+  let cleanupListeners: (() => void) | null = null;
+
+  const close = () => {
+    if (cleanupListeners) {
+      cleanupListeners();
+      cleanupListeners = null;
+    }
+    if (menuEl) {
+      menuEl.remove();
+      menuEl = null;
+    }
+    trigger.classList.remove("is-open");
+    if (activeSelectMenuClose === close) {
+      activeSelectMenuClose = null;
+    }
+  };
+
+  const open = () => {
+    if (trigger.disabled || currentItems.length === 0) return;
+    const wasOpen = menuEl !== null;
+    if (activeSelectMenuClose) activeSelectMenuClose();
+    if (wasOpen) return;
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-context-menu pryma-select-menu";
+    menu.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    menu.addEventListener("wheel", (ev) => ev.stopPropagation());
+    menu.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+    for (const item of currentItems) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-context-item pryma-select-option";
+      if (item.title) btn.title = item.title;
+      btn.disabled = Boolean(item.disabled);
+      const lbl = document.createElement("span");
+      lbl.textContent = item.label;
+      btn.appendChild(lbl);
+      if (item.value === currentValue) {
+        const chk = document.createElement("span");
+        chk.className = "pryma-context-check";
+        chk.textContent = "✓";
+        btn.appendChild(chk);
+      }
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (item.disabled) return;
+        close();
+        trigger.blur();
+        if (item.value === currentValue) return;
+        currentValue = item.value;
+        syncLabel();
+        options.onChange(item.value);
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    const tRect = trigger.getBoundingClientRect();
+    menu.style.minWidth = `${Math.max(108, Math.ceil(tRect.width))}px`;
+    const mRect = menu.getBoundingClientRect();
+    const left = Math.max(
+      8,
+      Math.min(window.innerWidth - mRect.width - 8, tRect.left)
+    );
+    const topAbove = tRect.top - mRect.height - 4;
+    const topBelow = tRect.bottom + 4;
+    const preferAbove = options.preferAbove ?? false;
+    const rawTop = preferAbove
+      ? topAbove >= 8
+        ? topAbove
+        : topBelow
+      : topBelow + mRect.height <= window.innerHeight - 8
+        ? topBelow
+        : topAbove;
+    const top = Math.max(
+      8,
+      Math.min(window.innerHeight - mRect.height - 8, rawTop)
+    );
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    trigger.classList.add("is-open");
+
+    const onOutsideDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && !menu.contains(target) && !trigger.contains(target)) {
+        close();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        close();
+      }
+    };
+    const onResize = () => close();
+    window.addEventListener("pointerdown", onOutsideDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onResize);
+
+    menuEl = menu;
+    activeSelectMenuClose = close;
+    cleanupListeners = () => {
+      window.removeEventListener("pointerdown", onOutsideDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onResize);
+    };
+  };
+
+  trigger.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    open();
+  });
+
+  return {
+    element: trigger,
+    getValue: () => currentValue,
+    setValue: (value: T) => {
+      currentValue = value;
+      syncLabel();
+    },
+    setItems: (items: ReadonlyArray<SelectDropdownOption<T>>) => {
+      currentItems = items;
+      syncLabel();
+    },
+    setDisabled: (disabled: boolean) => {
+      trigger.disabled = disabled;
+      if (disabled) close();
+    },
+    close,
   };
 }

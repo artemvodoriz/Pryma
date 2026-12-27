@@ -3,6 +3,7 @@ import {
   cloneSmartObjectInstance,
   countSmartSourceInstances,
   createSegmentedToggle,
+  createSelectDropdown,
   formatSmartByteSize,
   isSmartObjectLayer,
   resolveSmartObjectFrameBounds,
@@ -231,30 +232,28 @@ export class SmartObjectPanelController {
       rangeRow.className = "pryma-modal-field";
       const rLbl = document.createElement("span");
       rLbl.textContent = "Range";
-      const rSel = document.createElement("select");
-      rSel.className = "pryma-modal-input pryma-smart-select";
-
-      const allOpt = document.createElement("option");
-      allOpt.value = "";
-      allOpt.textContent = `All Frames (1–${source.frameCount})`;
-      rSel.append(allOpt);
-      for (const r of source.playRanges) {
-        const opt = document.createElement("option");
-        opt.value = r.id;
-        opt.textContent = `${r.name} (${r.startFrame + 1}–${r.endFrame + 1})`;
-        rSel.append(opt);
-      }
-      rSel.value = inst.sourceRangeId ?? "";
-      rSel.addEventListener("change", () => {
-        const nextRangeId = rSel.value || null;
-        this.actions.updateInstance(
-          layer.id,
-          { sourceRangeId: nextRangeId },
-          "Change Smart Object Source Range",
-          inst.mode === "animated"
-        );
+      const rangeDropdown = createSelectDropdown<string>({
+        items: [
+          { value: "", label: `All Frames (1–${source.frameCount})` },
+          ...source.playRanges.map((r) => ({
+            value: r.id,
+            label: `${r.name} (${r.startFrame + 1}–${r.endFrame + 1})`,
+          })),
+        ],
+        value: inst.sourceRangeId ?? "",
+        className: "pryma-modal-input pryma-smart-select",
+        title: "Range",
+        onChange: (nextVal) => {
+          const nextRangeId = nextVal || null;
+          this.actions.updateInstance(
+            layer.id,
+            { sourceRangeId: nextRangeId },
+            "Change Smart Object Source Range",
+            inst.mode === "animated"
+          );
+        },
       });
-      rangeRow.append(rLbl, rSel);
+      rangeRow.append(rLbl, rangeDropdown.element);
       playCard.append(rangeRow);
 
       const bounds = resolveSmartObjectFrameBounds(
@@ -338,23 +337,23 @@ export class SmartObjectPanelController {
     samplerRow.className = "pryma-modal-field";
     const sLbl = document.createElement("span");
     sLbl.textContent = "Sampler";
-    const sSel = document.createElement("select");
-    sSel.className = "pryma-modal-input pryma-smart-select";
-    for (const s of VALID_SMART_SAMPLERS) {
-      const opt = document.createElement("option");
-      opt.value = s;
-      opt.textContent = SMART_SAMPLER_LABELS[s];
-      sSel.append(opt);
-    }
-    sSel.value = inst.sampler;
-    sSel.addEventListener("change", () => {
-      this.actions.updateInstance(
-        layer.id,
-        { sampler: sSel.value as SmartObjectSampler },
-        "Change Smart Object Sampler"
-      );
+    const samplerDropdown = createSelectDropdown<SmartObjectSampler>({
+      items: VALID_SMART_SAMPLERS.map((s) => ({
+        value: s,
+        label: SMART_SAMPLER_LABELS[s],
+      })),
+      value: inst.sampler,
+      className: "pryma-modal-input pryma-smart-select",
+      title: "Sampler",
+      onChange: (next) => {
+        this.actions.updateInstance(
+          layer.id,
+          { sampler: next },
+          "Change Smart Object Sampler"
+        );
+      },
     });
-    samplerRow.append(sLbl, sSel);
+    samplerRow.append(sLbl, samplerDropdown.element);
     trCard.append(samplerRow);
 
     const makeTransformRow = (

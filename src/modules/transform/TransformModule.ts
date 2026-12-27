@@ -6,6 +6,7 @@ import {
   cloneShapeItem,
   cloneShapeLayerData,
   cloneSmartObjectInstance,
+  createSelectDropdown,
   CURSOR_CROSSHAIR,
   CURSOR_MOVE,
   CURSOR_ROTATE,
@@ -35,6 +36,7 @@ import {
   type Command,
   type GuideLine,
   type LayerNode,
+  type SelectDropdownHandle,
   type LayerOverscan,
   type PackedColor,
   type PrymaHub,
@@ -52,15 +54,23 @@ import {
   type ViewportTransform,
 } from "../../core";
 import {
+  buildCrispStructure,
   buildRotSpriteBuffer,
+  renderCrispRegion,
   resampleSmartBuffer,
   sampleBicubic,
   sampleBilinear,
   sampleRotSpriteMode,
+  type CrispStructure,
   type RotSpriteBuffer,
 } from "./rotSprite";
 
-type TransformSamplingMode = "rotsprite" | "nearest" | "bilinear" | "bicubic";
+type TransformSamplingMode =
+  | "crisp"
+  | "rotsprite"
+  | "nearest"
+  | "bilinear"
+  | "bicubic";
 
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type DragMode =
@@ -83,6 +93,7 @@ type DragMode =
 interface TransformBranch {
   srcPixels: Uint32Array;
   rotCache: RotSpriteBuffer | null;
+  crispCache: CrispStructure | null;
 }
 
 interface TransformLayerTarget {
@@ -97,6 +108,7 @@ interface TransformLayerTarget {
   smartSrcW?: number;
   smartSrcH?: number;
   smartRotCache?: RotSpriteBuffer | null;
+  smartCrispCache?: CrispStructure | null;
   /** When set, only these shape item IDs inside the shape layer are transformed */
   selectedItemIds?: string[];
   baseUnified: UnifiedLayerBuffer;
@@ -253,8 +265,8 @@ export class TransformModule implements PrymaModule {
   private skewYInput!: HTMLInputElement;
   private flipXBtn!: HTMLButtonElement;
   private flipYBtn!: HTMLButtonElement;
-  private samplingMode: TransformSamplingMode = "rotsprite";
-  private samplingSelect!: HTMLSelectElement;
+  private samplingMode: TransformSamplingMode = "crisp";
+  private samplingDropdown!: SelectDropdownHandle<TransformSamplingMode>;
   private restoreBtn!: HTMLButtonElement;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -266,6 +278,7 @@ export class TransformModule implements PrymaModule {
 
   dispose(): void {
     this.closeAnchorPopover();
+    this.samplingDropdown?.close();
     if (this.active) {
       this.cancelTransform();
     }
@@ -481,6 +494,11 @@ export class TransformModule implements PrymaModule {
     methodGroup.className = "pryma-option-group";
     const methods: Array<{ mode: TransformSamplingMode; label: string; title: string }> = [
       {
+        mode: "crisp",
+        label: "Crisp",
+        title: "Crisp pixel-art preserving sampling",
+      },
+      {
         mode: "rotsprite",
         label: "RotSprite",
         title: "RotSprite pixel-art preserving sampling",
@@ -501,24 +519,23 @@ export class TransformModule implements PrymaModule {
         title: "Bicubic Mitchell-Netravali smooth sampling for soft brushes",
       },
     ];
-    this.samplingSelect = document.createElement("select");
-    this.samplingSelect.className = "pryma-layers-select";
-    this.samplingSelect.title = "Resampling method";
-    for (const def of methods) {
-      const opt = document.createElement("option");
-      opt.value = def.mode;
-      opt.textContent = def.label;
-      opt.title = def.title;
-      this.samplingSelect.appendChild(opt);
-    }
-    this.samplingSelect.value = this.samplingMode;
-    this.samplingSelect.addEventListener("change", () => {
-      const next = this.samplingSelect.value as TransformSamplingMode;
-      if (this.samplingMode === next) return;
-      this.samplingMode = next;
-      this.applyPreview();
+    this.samplingDropdown = createSelectDropdown<TransformSamplingMode>({
+      items: methods.map((m) => ({
+        value: m.mode,
+        label: m.label,
+        title: m.title,
+      })),
+      value: this.samplingMode,
+      className: "pryma-layers-select",
+      title: "Resampling method",
+      preferAbove: true,
+      onChange: (next) => {
+        if (this.samplingMode === next) return;
+        this.samplingMode = next;
+        this.applyPreview();
+      },
     });
-    methodGroup.appendChild(this.samplingSelect);
+    methodGroup.appendChild(this.samplingDropdown.element);
 
     this.restoreBtn = document.createElement("button");
     this.restoreBtn.type = "button";
@@ -1285,7 +1302,7 @@ export class TransformModule implements PrymaModule {
             srcPixels[sy * srcW + sx] = u.pixels[uy * u.width + ux];
           }
         }
-        branches.push({ srcPixels, rotCache: null });
+        branches.push({ srcPixels, rotCache: null, crispCache: null });
       }
 
       targets.push({
@@ -1351,9 +1368,7 @@ export class TransformModule implements PrymaModule {
   }
 
   private syncSamplingButtons(): void {
-    if (this.samplingSelect) {
-      this.samplingSelect.value = this.samplingMode;
-    }
+    this.samplingDropdown?.setValue(this.samplingMode);
   }
 
   private restoreSmartTransform(): void {
@@ -1374,7 +1389,7 @@ export class TransformModule implements PrymaModule {
     cur.flipX = false;
     cur.flipY = false;
     cur.scalePercent = 100;
-    this.samplingMode = "rotsprite";
+    this.samplingMode = "crisp";
     this.syncSamplingButtons();
     this.applyPreview();
     this.pushLocalSnapshot();
@@ -1417,6 +1432,7 @@ export class TransformModule implements PrymaModule {
           smartSrcW: srcW,
           smartSrcH: srcH,
           smartRotCache: null,
+          smartCrispCache: null,
           baseUnified: buildUnifiedLayerBuffer(layer.pixels, layer.overscan, docW, docH),
           branches: [],
         },
@@ -1468,6 +1484,9 @@ export class TransformModule implements PrymaModule {
   private async commitTransform(): Promise<void> {
     if (!this.active || this.commitPromptOpen) return;
     const tr = this.active;
+    if (this.samplingMode === "crisp") {
+      this.applyPreview(false, true);
+    }
 
     const convertedCount = this.countConvertedPrimitives(tr);
     if (convertedCount > 0) {
@@ -1643,6 +1662,7 @@ export class TransformModule implements PrymaModule {
   private clearTransformState(): void {
     this.closeAnchorPopover();
     this.closeContextMenu();
+    this.samplingDropdown?.close();
     this.active = null;
     this.drag = null;
     this.localHistory = [];
@@ -1657,6 +1677,7 @@ export class TransformModule implements PrymaModule {
     if (this.activeTool === "hand" || this.activeTool === "zoom") return;
     this.closeAnchorPopover();
     this.closeContextMenu();
+    this.samplingDropdown?.close();
 
     const hit = this.hitTest(e.x, e.y);
     if (e.button === 2) {
@@ -2006,10 +2027,16 @@ export class TransformModule implements PrymaModule {
       this.openAnchorPopover(e.clientX, e.clientY);
       return;
     }
+    if (this.samplingMode === "crisp") {
+      this.applyPreview(false, true);
+    }
     this.pushLocalSnapshot();
   }
 
-  private applyPreview(preserveFocusedInput = false): void {
+  private applyPreview(
+    preserveFocusedInput = false,
+    refine = this.drag === null
+  ): void {
     if (!this.active) return;
     const tr = this.active;
 
@@ -2044,6 +2071,13 @@ export class TransformModule implements PrymaModule {
             srcH
           );
         }
+        if (this.samplingMode === "crisp" && !target.smartCrispCache) {
+          target.smartCrispCache = buildCrispStructure(
+            target.smartSrcPixels,
+            srcW,
+            srcH
+          );
+        }
 
         const rendered = resampleSmartBuffer(
           target.smartSrcPixels,
@@ -2065,7 +2099,9 @@ export class TransformModule implements PrymaModule {
             anchorY: tr.anchorRatioY,
             sampler: this.samplingMode,
           },
-          this.samplingMode === "rotsprite" ? target.smartRotCache ?? undefined : undefined
+          this.samplingMode === "rotsprite" ? target.smartRotCache ?? undefined : undefined,
+          this.samplingMode === "crisp" ? target.smartCrispCache ?? undefined : undefined,
+          refine
         );
         node.pixels = rendered.pixels;
         node.overscan = rendered.overscan;
@@ -2149,6 +2185,7 @@ export class TransformModule implements PrymaModule {
       tr.skewXDeg === 0 && tr.skewYDeg === 0 && isOrthoAngle;
     const isPureMoveOrOrtho1x =
       isOrthoNoSkew && tr.width === tr.srcW && tr.height === tr.srcH;
+    const tryCrisp = this.samplingMode === "crisp" && !isOrthoNoSkew;
     const tryRotSprite = this.samplingMode === "rotsprite" && !isOrthoNoSkew;
     const tryBilinear =
       this.samplingMode === "bilinear" && !isPureMoveOrOrtho1x;
@@ -2201,6 +2238,48 @@ export class TransformModule implements PrymaModule {
       for (let bi = 0; bi < target.branches.length; bi++) {
         const branch = target.branches[bi];
         const tf = symTransforms ? symTransforms[bi] : null;
+
+        if (tryCrisp) {
+          if (!branch.crispCache) {
+            branch.crispCache = buildCrispStructure(branch.srcPixels, tr.srcW, tr.srcH);
+          }
+          renderCrispRegion(branch.crispCache, {
+            minX: minPX,
+            maxX: maxPX,
+            minY: minPY,
+            maxY: maxPY,
+            acceptPixel: clipToSector
+              ? (px, py) => isPointInSymmetrySector(px, py, tr.primarySector, sym!)
+              : undefined,
+            inverseMap: (wx, wy, out) => {
+              const local = this.worldToLocal(
+                tr,
+                wx + sampleShiftX,
+                wy + sampleShiftY
+              );
+              if (!local) return false;
+              out.fx = tr.flipX
+                ? ((tr.width - local.x) / tr.width) * tr.srcW
+                : (local.x / tr.width) * tr.srcW;
+              out.fy = tr.flipY
+                ? ((tr.height - local.y) / tr.height) * tr.srcH
+                : (local.y / tr.height) * tr.srcH;
+              return true;
+            },
+            refine,
+            writePixel: (px, py, src) => {
+              const rawDp = tf ? tf(px, py, sym!.cx, sym!.cy) : { x: px, y: py };
+              const dp =
+                tiledMode !== "off"
+                  ? wrapTilePoint(rawDp.x, rawDp.y, tr.docW, tr.docH, tiledMode)
+                  : rawDp;
+              const idx = (dp.y - dst.minY) * dst.width + (dp.x - dst.minX);
+              dst.pixels[idx] = this.blendPixel(dst.pixels[idx], src);
+            },
+          });
+          continue;
+        }
+
         if (tryRotSprite && !branch.rotCache) {
           branch.rotCache = buildRotSpriteBuffer(branch.srcPixels, tr.srcW, tr.srcH);
         }

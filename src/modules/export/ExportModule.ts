@@ -7,6 +7,7 @@ import {
   cloneExportZoneSettings,
   createDefaultExportSettings,
   createSegmentedToggle,
+  createSelectDropdown,
   createToggleSwitch,
   getIconSvg,
   normalizeExportSubfolder,
@@ -28,6 +29,8 @@ import {
   type PrymaHub,
   type PrymaModule,
   type SegmentedToggleHandle,
+  type SelectDropdownHandle,
+  type SelectDropdownOption,
   type ToggleSwitchHandle,
 } from "../../core";
 import { encodeGif } from "./gifEncoder";
@@ -134,7 +137,7 @@ export class ExportModule implements PrymaModule {
   private subfolderSuggestBtn!: HTMLButtonElement;
   private subfolderHintEl!: HTMLElement;
   private frameSourceToggle!: SegmentedToggleHandle<ExportFrameSource>;
-  private playRangeSelect!: HTMLSelectElement;
+  private playRangeSelect!: SelectDropdownHandle<string>;
   private playRangeHintEl!: HTMLElement;
   private formatToggleEl!: HTMLElement;
   private formatButtons = new Map<ExportFormat, HTMLButtonElement>();
@@ -406,22 +409,29 @@ export class ExportModule implements PrymaModule {
     });
     frameSourceRow.append(frameSourceLbl, this.frameSourceToggle.element);
 
-    this.playRangeSelect = document.createElement("select");
-    this.playRangeSelect.className = "pryma-layers-select pryma-export-select";
-    this.playRangeSelect.title = "Select timeline Play Range to export";
-    this.playRangeSelect.addEventListener("change", () => {
-      if (this.isSyncingInputs) return;
-      const val = this.playRangeSelect.value;
-      this.patchInspectedSettings((s) => {
-        s.playRangeId = val || undefined;
-      });
+    this.playRangeSelect = createSelectDropdown<string>({
+      items: [],
+      value: "",
+      className: "pryma-layers-select pryma-export-select",
+      title: "Select timeline Play Range to export",
+      onChange: (val) => {
+        if (this.isSyncingInputs) return;
+        this.patchInspectedSettings((s) => {
+          s.playRangeId = val || undefined;
+        });
+      },
     });
 
     this.playRangeHintEl = document.createElement("div");
     this.playRangeHintEl.className = "pryma-export-hint";
 
     wrap.appendChild(
-      createBlock("Frames", frameSourceRow, this.playRangeSelect, this.playRangeHintEl)
+      createBlock(
+        "Frames",
+        frameSourceRow,
+        this.playRangeSelect.element,
+        this.playRangeHintEl
+      )
     );
 
     // Format card
@@ -1305,42 +1315,47 @@ export class ExportModule implements PrymaModule {
     this.frameSourceToggle.setValue(frameSource);
     const playRanges = doc.timeline?.playRanges ?? [];
     const showRangeSelect = frameSource === "range";
-    this.playRangeSelect.style.display = showRangeSelect ? "block" : "none";
+    this.playRangeSelect.element.style.display = showRangeSelect
+      ? "inline-flex"
+      : "none";
     if (showRangeSelect) {
-      this.playRangeSelect.innerHTML = "";
       if (playRanges.length === 0) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "No play ranges";
-        this.playRangeSelect.appendChild(opt);
-        this.playRangeSelect.disabled = true;
+        this.playRangeSelect.setItems([
+          { value: "", label: "No play ranges", disabled: true },
+        ]);
+        this.playRangeSelect.setValue("");
+        this.playRangeSelect.setDisabled(true);
         this.playRangeHintEl.textContent = `Fallback: ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
       } else {
-        this.playRangeSelect.disabled = false;
+        this.playRangeSelect.setDisabled(false);
+        const items: SelectDropdownOption<string>[] = [];
         let matched = false;
         for (const r of playRanges) {
-          const opt = document.createElement("option");
-          opt.value = r.id;
           const len = Math.max(1, r.endFrame - r.startFrame + 1);
-          opt.textContent = `${r.name} (${r.startFrame + 1}–${r.endFrame + 1} · ${len}f)`;
+          items.push({
+            value: r.id,
+            label: `${r.name} (${r.startFrame + 1}–${r.endFrame + 1} · ${len}f)`,
+          });
           if (r.id === settings.playRangeId) {
-            opt.selected = true;
             matched = true;
           }
-          this.playRangeSelect.appendChild(opt);
         }
         if (!matched) {
-          const opt = document.createElement("option");
-          opt.value = "";
-          opt.textContent = "Range missing — select one";
-          opt.selected = true;
-          this.playRangeSelect.prepend(opt);
+          items.unshift({
+            value: "",
+            label: "Range missing — select one",
+          });
+          this.playRangeSelect.setItems(items);
+          this.playRangeSelect.setValue("");
           this.playRangeHintEl.textContent = `Fallback: ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
         } else {
+          this.playRangeSelect.setItems(items);
+          this.playRangeSelect.setValue(settings.playRangeId ?? "");
           this.playRangeHintEl.textContent = `Frames ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`;
         }
       }
     } else {
+      this.playRangeSelect.close();
       this.playRangeHintEl.textContent =
         frameCount > 1
           ? `Frames ${range.startFrame + 1}–${range.endFrame + 1} (${frameCount}f)`

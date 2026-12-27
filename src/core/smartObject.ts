@@ -1,4 +1,8 @@
 import {
+  buildCrispStructure,
+  type CrispStructure,
+} from "./crispResample";
+import {
   buildRotSpriteBuffer,
   resampleSmartBuffer,
   type RotSpriteBuffer,
@@ -17,15 +21,17 @@ import type {
 export const MAX_SMART_OBJECT_DEPTH = 8;
 
 export const VALID_SMART_SAMPLERS: readonly SmartObjectSampler[] = [
-  "nearest",
+  "crisp",
   "rotsprite",
+  "nearest",
   "bilinear",
   "bicubic",
 ] as const;
 
 export const SMART_SAMPLER_LABELS: Record<SmartObjectSampler, string> = {
-  nearest: "Nearest",
+  crisp: "Crisp",
   rotsprite: "RotSprite",
+  nearest: "Nearest",
   bilinear: "Bilinear",
   bicubic: "Bicubic",
 };
@@ -84,6 +90,7 @@ export function normalizeSmartObjectSampler(
   sampler: unknown
 ): SmartObjectSampler {
   if (
+    sampler === "crisp" ||
     sampler === "nearest" ||
     sampler === "rotsprite" ||
     sampler === "bilinear" ||
@@ -91,7 +98,7 @@ export function normalizeSmartObjectSampler(
   ) {
     return sampler;
   }
-  return "rotsprite";
+  return "crisp";
 }
 
 export function createDefaultSmartObjectInstance(
@@ -101,7 +108,7 @@ export function createDefaultSmartObjectInstance(
   >,
   canvasW: number,
   canvasH: number,
-  sampler: SmartObjectSampler = "rotsprite"
+  sampler: SmartObjectSampler = "crisp"
 ): SmartObjectInstance {
   return {
     sourceId: source.id,
@@ -375,11 +382,12 @@ export interface CachedSourceFrame {
   width: number;
   height: number;
   rotSprite?: RotSpriteBuffer;
+  crisp?: CrispStructure;
 }
 
 /**
  * Bounded LRU cache for decoded Smart Object source frames and their optional
- * Scale2x RotSprite buffers.
+ * RotSprite / Crisp precomputed buffers.
  */
 export class SmartObjectFrameCache {
   private readonly map = new Map<string, CachedSourceFrame>();
@@ -424,6 +432,13 @@ export class SmartObjectFrameCache {
       frame.rotSprite = buildRotSpriteBuffer(frame.pixels, frame.width, frame.height);
     }
     return frame.rotSprite;
+  }
+
+  ensureCrisp(frame: CachedSourceFrame): CrispStructure {
+    if (!frame.crisp) {
+      frame.crisp = buildCrispStructure(frame.pixels, frame.width, frame.height);
+    }
+    return frame.crisp;
   }
 
   invalidateSource(sourceId: string): void {
@@ -497,6 +512,8 @@ export class SmartObjectRenderCache {
 
     const rotBuf =
       inst.sampler === "rotsprite" ? frameCache.ensureRotSprite(frame) : undefined;
+    const crispBuf =
+      inst.sampler === "crisp" ? frameCache.ensureCrisp(frame) : undefined;
 
     const rendered = resampleSmartBuffer(
       frame.pixels,
@@ -518,7 +535,8 @@ export class SmartObjectRenderCache {
         anchorY: inst.anchorY,
         sampler: inst.sampler,
       },
-      rotBuf
+      rotBuf,
+      crispBuf
     );
     this.set(key, rendered);
     return rendered;

@@ -1,3 +1,8 @@
+import {
+  buildCrispStructure,
+  renderCrispRegion,
+  type CrispStructure,
+} from "./crispResample";
 import type { LayerOverscan, SmartObjectSampler } from "./types";
 
 export interface RotSpriteBuffer {
@@ -346,7 +351,9 @@ export function resampleSmartBuffer(
   canvasW: number,
   canvasH: number,
   params: AffineResampleParams,
-  rotSpriteBuf?: RotSpriteBuffer
+  rotSpriteBuf?: RotSpriteBuffer,
+  crispBuf?: CrispStructure,
+  refineCrisp = true
 ): { pixels: Uint32Array; overscan?: LayerOverscan } {
   const out = new Uint32Array(canvasW * canvasH);
   if (srcW <= 0 || srcH <= 0 || canvasW <= 0 || canvasH <= 0) {
@@ -505,36 +512,8 @@ export function resampleSmartBuffer(
       Math.abs(normAngle - 90) < 1e-4 ||
       Math.abs(normAngle - 180) < 1e-4 ||
       Math.abs(normAngle - 270) < 1e-4);
+  const isCrisp = params.sampler === "crisp" && !isOrthoNoSkew;
   const isRotSprite = params.sampler === "rotsprite" && !isOrthoNoSkew;
-  const rs = isRotSprite ? (rotSpriteBuf ?? buildRotSpriteBuffer(src, srcW, srcH)) : null;
-  const rsFactor = rs ? rs.factor : 1;
-  const rsStepXx = inv00 * rsFactor;
-  const rsStepXy = inv10 * rsFactor;
-  const rsStepYx = inv01 * rsFactor;
-  const rsStepYy = inv11 * rsFactor;
-
-  const sampleAt = (fx: number, fy: number): number => {
-    if (params.sampler === "rotsprite" && rs) {
-      return sampleRotSpriteMode(
-        rs.pixels,
-        rs.width,
-        rs.height,
-        fx * rsFactor,
-        fy * rsFactor,
-        rsStepXx,
-        rsStepXy,
-        rsStepYx,
-        rsStepYy
-      );
-    }
-    if (params.sampler === "bilinear") {
-      return sampleBilinear(src, srcW, srcH, fx, fy);
-    }
-    if (params.sampler === "bicubic") {
-      return sampleBicubic(src, srcW, srcH, fx, fy);
-    }
-    return sampleNearest(src, srcW, srcH, fx, fy);
-  };
 
   // Track opaque pixels outside the canvas for compact overscan storage
   let hasOutsideOpaque = false;
@@ -544,26 +523,86 @@ export function resampleSmartBuffer(
   let ovMaxY = startY - 1;
   const outsideEntries: Array<[number, number, number]> = [];
 
-  for (let wy = startY; wy <= endY; wy++) {
-    const dy = wy + 0.5 - params.y;
-    const inCanvasY = wy >= 0 && wy < canvasH;
-    const rowOffset = wy * canvasW;
-    for (let wx = startX; wx <= endX; wx++) {
-      const dx = wx + 0.5 - params.x;
-      const fx = pivotSrcX + inv00 * dx + inv01 * dy;
-      const fy = pivotSrcY + inv10 * dx + inv11 * dy;
-      const col = sampleAt(fx, fy);
-      if (col === 0) continue;
+  if (isCrisp) {
+    const cs = crispBuf ?? buildCrispStructure(src, srcW, srcH);
+    renderCrispRegion(cs, {
+      minX: startX,
+      maxX: endX,
+      minY: startY,
+      maxY: endY,
+      inverseMap: (wx, wy, p) => {
+        const dx = wx - params.x;
+        const dy = wy - params.y;
+        p.fx = pivotSrcX + inv00 * dx + inv01 * dy;
+        p.fy = pivotSrcY + inv10 * dx + inv11 * dy;
+        return true;
+      },
+      refine: refineCrisp,
+      writePixel: (wx, wy, col) => {
+        if (wx >= 0 && wx < canvasW && wy >= 0 && wy < canvasH) {
+          out[wy * canvasW + wx] = col;
+        } else {
+          hasOutsideOpaque = true;
+          if (wx < ovMinX) ovMinX = wx;
+          if (wy < ovMinY) ovMinY = wy;
+          if (wx > ovMaxX) ovMaxX = wx;
+          if (wy > ovMaxY) ovMaxY = wy;
+          outsideEntries.push([wx, wy, col]);
+        }
+      },
+    });
+  } else {
+    const rs = isRotSprite ? (rotSpriteBuf ?? buildRotSpriteBuffer(src, srcW, srcH)) : null;
+    const rsFactor = rs ? rs.factor : 1;
+    const rsStepXx = inv00 * rsFactor;
+    const rsStepXy = inv10 * rsFactor;
+    const rsStepYx = inv01 * rsFactor;
+    const rsStepYy = inv11 * rsFactor;
 
-      if (inCanvasY && wx >= 0 && wx < canvasW) {
-        out[rowOffset + wx] = col;
-      } else {
-        hasOutsideOpaque = true;
-        if (wx < ovMinX) ovMinX = wx;
-        if (wy < ovMinY) ovMinY = wy;
-        if (wx > ovMaxX) ovMaxX = wx;
-        if (wy > ovMaxY) ovMaxY = wy;
-        outsideEntries.push([wx, wy, col]);
+    const sampleAt = (fx: number, fy: number): number => {
+      if (params.sampler === "rotsprite" && rs) {
+        return sampleRotSpriteMode(
+          rs.pixels,
+          rs.width,
+          rs.height,
+          fx * rsFactor,
+          fy * rsFactor,
+          rsStepXx,
+          rsStepXy,
+          rsStepYx,
+          rsStepYy
+        );
+      }
+      if (params.sampler === "bilinear") {
+        return sampleBilinear(src, srcW, srcH, fx, fy);
+      }
+      if (params.sampler === "bicubic") {
+        return sampleBicubic(src, srcW, srcH, fx, fy);
+      }
+      return sampleNearest(src, srcW, srcH, fx, fy);
+    };
+
+    for (let wy = startY; wy <= endY; wy++) {
+      const dy = wy + 0.5 - params.y;
+      const inCanvasY = wy >= 0 && wy < canvasH;
+      const rowOffset = wy * canvasW;
+      for (let wx = startX; wx <= endX; wx++) {
+        const dx = wx + 0.5 - params.x;
+        const fx = pivotSrcX + inv00 * dx + inv01 * dy;
+        const fy = pivotSrcY + inv10 * dx + inv11 * dy;
+        const col = sampleAt(fx, fy);
+        if (col === 0) continue;
+
+        if (inCanvasY && wx >= 0 && wx < canvasW) {
+          out[rowOffset + wx] = col;
+        } else {
+          hasOutsideOpaque = true;
+          if (wx < ovMinX) ovMinX = wx;
+          if (wy < ovMinY) ovMinY = wy;
+          if (wx > ovMaxX) ovMaxX = wx;
+          if (wy > ovMaxY) ovMaxY = wy;
+          outsideEntries.push([wx, wy, col]);
+        }
       }
     }
   }

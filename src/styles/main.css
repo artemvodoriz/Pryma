@@ -1292,6 +1292,63 @@ input[type="number"]::-webkit-outer-spin-button {
   cursor: default;
 }
 
+.pryma-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 5px 0 7px;
+  font-family: inherit;
+  font-weight: 400;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pryma-select-trigger.is-open {
+  border-color: var(--accent);
+}
+
+.pryma-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-select-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.pryma-context-menu.pryma-select-menu {
+  z-index: 1600;
+  padding: 3px;
+  gap: 1px;
+  border-radius: 4px;
+}
+
+.pryma-select-option {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.pryma-export-select.pryma-select-trigger {
+  width: 100%;
+}
+
+.pryma-modal-input.pryma-select-trigger {
+  font-size: 12px;
+}
+
+.pryma-modal-input.pryma-smart-select.pryma-select-trigger {
+  font-size: 11px;
+}
+
 .pryma-layers-blend-select {
   flex: 1.25 1 0%;
 }

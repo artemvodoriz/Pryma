@@ -159,6 +159,7 @@ export {
   attachLabelScrub,
   createAnchorPicker,
   createSegmentedToggle,
+  createSelectDropdown,
   createToggleSwitch,
   getViewportBottomRightPos,
   hasBlockingModalOpen,
@@ -168,6 +169,8 @@ export {
   type AnchorPickerHandle,
   type SegmentedToggleHandle,
   type SegmentedToggleOption,
+  type SelectDropdownHandle,
+  type SelectDropdownOption,
   type ToggleSwitchHandle,
 } from "./uiWidgets";
 export {
@@ -249,6 +252,14 @@ export {
   translateShapeLayerData,
   type FlattenedShape,
 } from "./shapeMath";
+export {
+  buildCrispStructure,
+  renderCrispRegion,
+  type CrispInverseMap,
+  type CrispPoint,
+  type CrispRegionOptions,
+  type CrispStructure,
+} from "./crispResample";
 export {
   buildRotSpriteBuffer,
   resampleSmartBuffer,
