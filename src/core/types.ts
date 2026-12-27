@@ -1442,7 +1442,18 @@ export interface CoreEventMap {
     name: string;
     filePath: string | null;
   };
-  "transform:start": { layerId?: string };
+  "transform:start": {
+    layerId?: string;
+    /** Optional pixel buffer pasted directly onto the target layer for live transform before commit. */
+    pasteOverlay?: {
+      pixels: Uint32Array;
+      width: number;
+      height: number;
+      label?: string;
+    };
+    /** Optional callback invoked when the active transform session is cancelled (Esc / X). */
+    onCancel?: () => void;
+  };
   "levels:open": { nodeId?: string; frame?: number };
   "hsb:open": { nodeId?: string; frame?: number };
   "transform:state": {

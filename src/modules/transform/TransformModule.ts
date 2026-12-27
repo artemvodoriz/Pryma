@@ -31,6 +31,7 @@ import {
   showConfirmDialog,
   syncUnifiedToLayer,
   transformShapeItem,
+  trimOpaquePixelBuffer,
   wrapTileCoord,
   wrapTilePoint,
   type Command,
@@ -111,6 +112,8 @@ interface TransformLayerTarget {
   smartCrispCache?: CrispStructure | null;
   /** When set, only these shape item IDs inside the shape layer are transformed */
   selectedItemIds?: string[];
+  /** When true, compositing respects the target layer's alpha lock (used by paste overlays). */
+  respectAlphaLock?: boolean;
   baseUnified: UnifiedLayerBuffer;
   /** Branch 0 is always the primary sector; additional branches hold each mirrored sector's own pixels */
   branches: TransformBranch[];
@@ -148,6 +151,10 @@ interface ActiveTransform {
   prevSamplingMode?: TransformSamplingMode;
   /** World center of the Smart Object when Free Transform opened (preserves prior Move placement). */
   smartOrigCenterW?: { x: number; y: number };
+  /** Optional custom History command label on commit (e.g. "Paste into Layer"). */
+  commitLabel?: string;
+  /** Optional callback fired when the user cancels the active transform (Esc / X). */
+  onCancel?: () => void;
 }
 
 function computeCyclicSpan(
@@ -678,11 +685,15 @@ export class TransformModule implements PrymaModule {
         window.removeEventListener("keydown", onKeyDown, true);
         window.removeEventListener("keyup", onKeyUp);
       },
-      this.hub.events.on("transform:start", ({ layerId }) => {
+      this.hub.events.on("transform:start", ({ layerId, pasteOverlay, onCancel }) => {
         if (this.active) {
           this.commitTransform();
         }
-        this.startTransform(layerId);
+        if (pasteOverlay && layerId) {
+          this.startPasteOverlayTransform(layerId, pasteOverlay, onCancel);
+          return;
+        }
+        this.startTransform(layerId, onCancel);
       }),
       this.hub.events.on("tool:changed", ({ toolId }) => {
         this.activeTool = toolId;
@@ -829,7 +840,7 @@ export class TransformModule implements PrymaModule {
     }
   }
 
-  private startTransform(layerId?: string): void {
+  private startTransform(layerId?: string, onCancel?: () => void): void {
     const state = this.hub.doc.getState();
     const layers = (layerId
       ? (() => {
@@ -846,7 +857,7 @@ export class TransformModule implements PrymaModule {
       layers.length === 1 &&
       isSmartObjectLayer(layers[0])
     ) {
-      this.startSmartObjectTransform(layers[0]);
+      this.startSmartObjectTransform(layers[0], onCancel);
       return;
     }
 
@@ -1352,10 +1363,120 @@ export class TransformModule implements PrymaModule {
       scalePercent: 100,
       skewDisabled: Boolean(singlePrimitive),
       singlePrimitiveItemId: singlePrimitive ? singlePrimitive.id : null,
+      onCancel,
     };
 
     this.sxGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
     this.syGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
+    this.restoreBtn.style.display = "none";
+    this.syncSamplingButtons();
+    this.localHistory = [];
+    this.localHistoryIndex = -1;
+    this.lastInsideClickAt = 0;
+    this.hudEl.style.display = "flex";
+    this.syncInputs();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  /**
+   * Starts a live Free Transform session that composites pasted pixels directly over
+   * an existing raster layer without creating a new layer. Cancelling restores the layer.
+   */
+  private startPasteOverlayTransform(
+    layerId: string,
+    pasteOverlay: {
+      pixels: Uint32Array;
+      width: number;
+      height: number;
+      label?: string;
+    },
+    onCancel?: () => void
+  ): void {
+    const state = this.hub.doc.getState();
+    const target = this.hub.doc.findNode(layerId);
+    if (
+      !target ||
+      target.kind !== "layer" ||
+      this.hub.doc.isNodeLocked(target) ||
+      isShapeLayer(target) ||
+      isSmartObjectLayer(target)
+    ) {
+      return;
+    }
+
+    const trim = trimOpaquePixelBuffer(
+      pasteOverlay.width,
+      pasteOverlay.height,
+      pasteOverlay.pixels
+    );
+    if (!trim) return;
+
+    const srcW = trim.w;
+    const srcH = trim.h;
+    const srcPixels = new Uint32Array(srcW * srcH);
+    for (let y = 0; y < srcH; y++) {
+      const srcOff = (trim.y + y) * pasteOverlay.width + trim.x;
+      srcPixels.set(pasteOverlay.pixels.subarray(srcOff, srcOff + srcW), y * srcW);
+    }
+
+    const docW = state.width;
+    const docH = state.height;
+    const x = Math.floor((docW - srcW) / 2);
+    const y = Math.floor((docH - srcH) / 2);
+
+    this.active = {
+      targets: [
+        {
+          layerId: target.id,
+          beforePixels: new Uint32Array(target.pixels),
+          beforeOverscan: cloneLayerOverscan(target.overscan),
+          respectAlphaLock: Boolean(target.alphaLocked),
+          baseUnified: buildUnifiedLayerBuffer(
+            target.pixels,
+            target.overscan,
+            docW,
+            docH
+          ),
+          branches: [
+            {
+              srcPixels,
+              rotCache: null,
+              crispCache: null,
+            },
+          ],
+        },
+      ],
+      symmetry: null,
+      primarySector: 0,
+      docW,
+      docH,
+      origMinX: x,
+      origMinY: y,
+      srcW,
+      srcH,
+      x,
+      y,
+      width: srcW,
+      height: srcH,
+      angleDeg: 0,
+      skewXDeg: 0,
+      skewYDeg: 0,
+      flipX: false,
+      flipY: false,
+      anchorRatioX: 0.5,
+      anchorRatioY: 0.5,
+      aspectLocked: false,
+      aspectRatio: srcW / Math.max(1, srcH),
+      scalePercent: 100,
+      skewDisabled: false,
+      singlePrimitiveItemId: null,
+      commitLabel: pasteOverlay.label ?? "Paste into Layer",
+      onCancel,
+    };
+
+    this.sxGroupEl.style.display = "flex";
+    this.syGroupEl.style.display = "flex";
     this.restoreBtn.style.display = "none";
     this.syncSamplingButtons();
     this.localHistory = [];
@@ -1396,7 +1517,8 @@ export class TransformModule implements PrymaModule {
   }
 
   private startSmartObjectTransform(
-    layer: LayerNode & { smart: SmartObjectInstance }
+    layer: LayerNode & { smart: SmartObjectInstance },
+    onCancel?: () => void
   ): void {
     const state = this.hub.doc.getState();
     const docW = state.width;
@@ -1462,6 +1584,7 @@ export class TransformModule implements PrymaModule {
       skewDisabled: false,
       singlePrimitiveItemId: null,
       prevSamplingMode,
+      onCancel,
     };
     this.active.smartOrigCenterW = this.localToWorld(
       this.active,
@@ -1590,7 +1713,9 @@ export class TransformModule implements PrymaModule {
       const events = this.hub.events;
       const cmd: Command = {
         id: crypto.randomUUID(),
-        label: snaps.length > 1 ? "Free Transform Group" : "Free Transform",
+        label:
+          tr.commitLabel ??
+          (snaps.length > 1 ? "Free Transform Group" : "Free Transform"),
         execute(): void {
           for (const s of snaps) {
             const node = doc.findNode(s.layerId);
@@ -1656,7 +1781,9 @@ export class TransformModule implements PrymaModule {
       this.syncSamplingButtons();
     }
     this.hub.events.emit("document:dirty", {});
+    const onCancel = tr.onCancel;
     this.clearTransformState();
+    onCancel?.();
   }
 
   private clearTransformState(): void {
@@ -2274,7 +2401,11 @@ export class TransformModule implements PrymaModule {
                   ? wrapTilePoint(rawDp.x, rawDp.y, tr.docW, tr.docH, tiledMode)
                   : rawDp;
               const idx = (dp.y - dst.minY) * dst.width + (dp.x - dst.minX);
-              dst.pixels[idx] = this.blendPixel(dst.pixels[idx], src);
+              dst.pixels[idx] = this.blendPixel(
+                dst.pixels[idx],
+                src,
+                Boolean(target.respectAlphaLock)
+              );
             },
           });
           continue;
@@ -2356,7 +2487,11 @@ export class TransformModule implements PrymaModule {
                 ? wrapTilePoint(rawDp.x, rawDp.y, tr.docW, tr.docH, tiledMode)
                 : rawDp;
             const idx = (dp.y - dst.minY) * dst.width + (dp.x - dst.minX);
-            dst.pixels[idx] = this.blendPixel(dst.pixels[idx], src);
+            dst.pixels[idx] = this.blendPixel(
+              dst.pixels[idx],
+              src,
+              Boolean(target.respectAlphaLock)
+            );
           }
         }
       }
@@ -2369,12 +2504,22 @@ export class TransformModule implements PrymaModule {
     this.emitOverlayState();
   }
 
-  private blendPixel(dst: PackedColor, src: PackedColor): PackedColor {
+  private blendPixel(
+    dst: PackedColor,
+    src: PackedColor,
+    alphaLocked = false
+  ): PackedColor {
+    const dstA = (dst >>> 24) & 0xff;
+    if (alphaLocked && dstA === 0) return dst;
     if (dst === 0) return src;
     const sa = ((src >>> 24) & 0xff) / 255;
-    if (sa >= 1) return src;
+    if (sa >= 1) {
+      return alphaLocked
+        ? (((src & 0x00ffffff) | (dstA << 24)) >>> 0)
+        : src;
+    }
     if (sa <= 0) return dst;
-    const da = ((dst >>> 24) & 0xff) / 255;
+    const da = dstA / 255;
     const invSa = 1 - sa;
     const outA = sa + da * invSa;
     if (outA <= 0) return 0;
@@ -2382,7 +2527,8 @@ export class TransformModule implements PrymaModule {
     const r = Math.round(((src & 0xff) * sa + (dst & 0xff) * da * invSa) / outA);
     const g = Math.round((((src >>> 8) & 0xff) * sa + ((dst >>> 8) & 0xff) * da * invSa) / outA);
     const b = Math.round((((src >>> 16) & 0xff) * sa + ((dst >>> 16) & 0xff) * da * invSa) / outA);
-    return packRgba(r, g, b, Math.round(outA * 255));
+    const finalA = alphaLocked ? dstA : Math.round(outA * 255);
+    return packRgba(r, g, b, finalA);
   }
 
   private snapBoxPosition(

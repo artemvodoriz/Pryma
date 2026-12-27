@@ -21,6 +21,7 @@ import {
   isDefaultLevels,
   isInputFocused,
   isShapeLayer,
+  isSmartObjectLayer,
   cloneSmartObjectInstance,
   MASK_MODE_LABELS,
   nextShapeItemId,
@@ -3122,11 +3123,14 @@ export class LayersModule implements PrymaModule {
       label: string,
       onClick: () => void,
       disabled = false,
-      checked = false
-    ) => {
+      checked = false,
+      isDanger = false
+    ): HTMLButtonElement => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "pryma-context-item";
+      btn.className = isDanger
+        ? "pryma-context-item is-danger"
+        : "pryma-context-item";
       const labelEl = document.createElement("span");
       labelEl.textContent = label;
       btn.appendChild(labelEl);
@@ -3142,6 +3146,7 @@ export class LayersModule implements PrymaModule {
         onClick();
       });
       menu.appendChild(btn);
+      return btn;
     };
 
     const addDivider = () => {
@@ -3150,12 +3155,33 @@ export class LayersModule implements PrymaModule {
       menu.appendChild(div);
     };
 
+    const addPasteItem = (label: string, onClick: () => void) => {
+      const hasInternal = this.hub.clipboard.hasInternal();
+      const btn = addItem(label, onClick, !hasInternal);
+      if (!hasInternal) {
+        void this.hub.clipboard
+          .probeSystemImageAvailable()
+          .then((hasSystemImg) => {
+            if (hasSystemImg && this.contextMenuEl === menu) {
+              btn.disabled = false;
+            }
+          });
+      }
+      return btn;
+    };
+
     if (!node || !nameSpan) {
       addItem("New Layer", () => this.handleAddNode("layer"));
       addItem("New Folder", () => this.handleAddNode("folder"));
+      addDivider();
+      addPasteItem("Paste", () => void this.handlePaste());
     }
 
     if (node && nameSpan) {
+      const submenus = this.hub.getLayerContextSubmenus(node);
+      const shapeSubmenus = submenus.filter((s) => s.id === "shape-actions");
+      const otherSubmenus = submenus.filter((s) => s.id !== "shape-actions");
+
       const secLayers = document.createElement("div");
       secLayers.className = "pryma-context-section-title";
       secLayers.textContent = "Layers";
@@ -3165,30 +3191,42 @@ export class LayersModule implements PrymaModule {
       if (node.kind === "layer") {
         addItem("Clone Layer", () => this.handleCloneLayer(node));
       }
-      addItem("New Layer Above", () =>
-        this.handleInsertAdjacent(node, "layer", "above")
-      );
-      addItem("New Layer Below", () =>
-        this.handleInsertAdjacent(node, "layer", "below")
-      );
-      addItem("New Folder Above", () =>
-        this.handleInsertAdjacent(node, "folder", "above")
-      );
-      addItem("New Folder Below", () =>
-        this.handleInsertAdjacent(node, "folder", "below")
-      );
-
-      addDivider();
       addItem("Copy", () => this.handleCopy());
-      addItem("Paste", () => void this.handlePaste(), false);
-      addItem("Duplicate", () => this.handleDuplicate());
-      addDivider();
+      const internalClip = this.hub.clipboard.getInternal();
+      const pasteAsSeparateAbove =
+        node.kind === "layer" &&
+        (this.hub.doc.isNodeLocked(node) ||
+          isShapeLayer(node) ||
+          isSmartObjectLayer(node) ||
+          (this.hub.clipboard.preferInternal &&
+            internalClip !== null &&
+            this.shouldPasteClipboardAsSeparateNode(internalClip)));
+      const pasteLabel =
+        node.kind === "folder"
+          ? "Paste into Folder"
+          : pasteAsSeparateAbove
+            ? "Paste Above"
+            : "Paste into Layer";
+      addPasteItem(pasteLabel, () => {
+        if (node.kind === "folder") {
+          void this.handlePaste(undefined, node.id);
+        } else {
+          void this.handlePasteIntoLayer(node.id);
+        }
+      });
       addItem(
         this.selectedIds.size > 1
-          ? `Group Selected (${this.selectedIds.size})`
-          : "Group Layer",
+          ? node.kind === "folder"
+            ? `Group Selected (${this.selectedIds.size})`
+            : `Group Layers (${this.selectedIds.size})`
+          : node.kind === "folder"
+            ? "Group Folder"
+            : "Group Layer",
         () => this.handleGroupSelected()
       );
+      if (node.kind === "folder" && node.children.length > 0) {
+        addItem("Ungroup", () => this.handleUngroupFolder(node));
+      }
       if (this.selectedIds.size > 1) {
         addItem(
           "Merge",
@@ -3196,8 +3234,15 @@ export class LayersModule implements PrymaModule {
           !this.canMergeSelected()
         );
       }
-      if (node.kind === "folder") {
-        addItem("Ungroup", () => this.handleUngroupFolder(node));
+      for (const sub of shapeSubmenus) {
+        for (const item of sub.items) {
+          addItem(
+            item.label,
+            item.onClick,
+            Boolean(item.disabled),
+            Boolean(item.checked)
+          );
+        }
       }
 
       addDivider();
@@ -3244,9 +3289,8 @@ export class LayersModule implements PrymaModule {
         Boolean(node.locked)
       );
 
-      const submenus = this.hub.getLayerContextSubmenus(node);
-      if (submenus.length > 0) {
-        for (const sub of submenus) {
+      if (otherSubmenus.length > 0) {
+        for (const sub of otherSubmenus) {
           addDivider();
           const secLabel = document.createElement("div");
           secLabel.className = "pryma-context-section-title";
@@ -3263,8 +3307,6 @@ export class LayersModule implements PrymaModule {
           }
         }
       }
-      addDivider();
-      addItem("Rename", () => this.startInlineRename(nameSpan, node));
 
       addDivider();
       const colorSection = document.createElement("div");
@@ -3302,9 +3344,12 @@ export class LayersModule implements PrymaModule {
       menu.appendChild(colorSection);
 
       addDivider();
+      addItem("Rename", () => this.startInlineRename(nameSpan, node));
       if (node.kind === "layer") {
         addItem("Clear Layer", () => this.handleClearLayer(node));
       }
+
+      addDivider();
       const state = this.hub.doc.getState();
       const canDelete = !(state.nodes.length <= 1 && node.parentId === null);
       addItem(
@@ -3313,7 +3358,9 @@ export class LayersModule implements PrymaModule {
           this.hub.doc.setActiveNode(node.id);
           this.handleDeleteActive();
         },
-        !canDelete
+        !canDelete,
+        false,
+        true
       );
     }
 
@@ -3378,30 +3425,6 @@ export class LayersModule implements PrymaModule {
       return;
     }
     this.handleDuplicateNode(node);
-  }
-
-  private handleInsertAdjacent(
-    refNode: DocumentNode,
-    kind: "layer" | "folder",
-    pos: "above" | "below"
-  ): void {
-    const state = this.hub.doc.getState();
-    const loc = this.findLocation(state.nodes, refNode.id, null);
-    if (!loc) return;
-    const destIndex = pos === "above" ? loc.index + 1 : loc.index;
-    const created =
-      kind === "folder"
-        ? this.hub.doc.createFolderNode(undefined, loc.parentId)
-        : this.hub.doc.createLayerNode(undefined, loc.parentId);
-    this.hub.history.execute(
-      createAddNodeCommand(
-        this.hub.doc,
-        created,
-        loc.parentId,
-        destIndex,
-        state.activeNodeId
-      )
-    );
   }
 
   private handleClearLayer(node: DocumentNode): void {
@@ -3508,21 +3531,111 @@ export class LayersModule implements PrymaModule {
     );
   }
 
-  private async handlePaste(externalBlob?: Blob): Promise<void> {
+  private shouldPasteClipboardAsSeparateNode(
+    clip: NonNullable<ReturnType<typeof this.hub.clipboard.getInternal>>
+  ): boolean {
+    if (clip.kind !== "node") return false;
+    if (clip.node.kind === "folder") return true;
+    return isShapeLayer(clip.node) || isSmartObjectLayer(clip.node);
+  }
+
+  private async handlePasteIntoLayer(targetLayerId: string): Promise<void> {
+    if (!this.hub.doc.hasActiveDocument()) return;
+
+    const target = this.hub.doc.findNode(targetLayerId);
+    if (!target || target.kind !== "layer") return;
+
+    // Shape, Smart Object, and locked targets cannot receive merged raster pixels,
+    // so fall back to inserting the clipboard content as a separate layer above them.
+    if (
+      this.hub.doc.isNodeLocked(target) ||
+      isShapeLayer(target) ||
+      isSmartObjectLayer(target)
+    ) {
+      await this.handlePaste(undefined, undefined, target.id);
+      return;
+    }
+
+    const startOverlay = (pixels: Uint32Array, width: number, height: number) => {
+      this.selectedIds.clear();
+      this.selectedIds.add(target.id);
+      this.lastClickedId = target.id;
+      this.hub.doc.setSelectedNodeIds([target.id]);
+      this.hub.doc.setActiveNode(target.id);
+      this.hub.events.emit("transform:start", {
+        layerId: target.id,
+        pasteOverlay: {
+          pixels,
+          width,
+          height,
+          label: "Paste into Layer",
+        },
+      });
+    };
+
+    const internal = this.hub.clipboard.getInternal();
+
+    // Never rasterize copied Shape layers, Smart Objects, or folders when pasting onto a layer.
+    if (this.hub.clipboard.preferInternal && internal) {
+      if (this.shouldPasteClipboardAsSeparateNode(internal)) {
+        await this.handlePaste(undefined, undefined, target.id);
+        return;
+      }
+      const resolved = this.hub.clipboard.resolveInternalPixels(internal);
+      if (resolved) {
+        startOverlay(resolved.pixels, resolved.width, resolved.height);
+      }
+      return;
+    }
+
+    const osImage = await this.hub.clipboard.readSystemImagePixels();
+    if (!this.hub.doc.hasActiveDocument()) return;
+    if (osImage) {
+      startOverlay(osImage.pixels, osImage.width, osImage.height);
+      return;
+    }
+
+    if (internal) {
+      if (this.shouldPasteClipboardAsSeparateNode(internal)) {
+        await this.handlePaste(undefined, undefined, target.id);
+        return;
+      }
+      const resolved = this.hub.clipboard.resolveInternalPixels(internal);
+      if (resolved) {
+        startOverlay(resolved.pixels, resolved.width, resolved.height);
+      }
+    }
+  }
+
+  private async handlePaste(
+    externalBlob?: Blob,
+    targetFolderId?: string,
+    targetNodeId?: string
+  ): Promise<void> {
     if (!this.hub.doc.hasActiveDocument()) return;
 
     const getInsertionTarget = () => {
       const state = this.hub.doc.getState();
-      const active = this.hub.doc.getActiveNode();
+      const explicitTarget = targetFolderId
+        ? this.hub.doc.findNode(targetFolderId)
+        : targetNodeId
+          ? this.hub.doc.findNode(targetNodeId)
+          : null;
+      const active = explicitTarget ?? this.hub.doc.getActiveNode();
       const prevActiveId = state.activeNodeId;
 
       let parentId: string | null = null;
       let insertIndex: number;
+      let wasCollapsedFolderId: string | null = null;
+      const prevSelectedIds = Array.from(this.selectedIds);
 
       if (active && active.kind === "folder") {
         parentId = active.id;
-        insertIndex = active.children.length;
+        // Normal folders place new items at the top (index = children.length);
+        // animated folders place new cels at the end of the sequence (index = 0).
+        insertIndex = active.isAnimated ? 0 : active.children.length;
         if (!active.expanded) {
+          wasCollapsedFolderId = active.id;
           this.hub.doc.updateNodeProps(active.id, { expanded: true });
         }
       } else if (active) {
@@ -3533,13 +3646,53 @@ export class LayersModule implements PrymaModule {
         insertIndex = 0;
       }
 
-      return { state, prevActiveId, parentId, insertIndex };
+      return {
+        state,
+        prevActiveId,
+        prevSelectedIds,
+        parentId,
+        insertIndex,
+        wasCollapsedFolderId,
+      };
+    };
+
+    const emitTransformForPastedLayer = (
+      layerId: string,
+      cmd: Command,
+      prevSelectedIds: string[],
+      wasCollapsedFolderId: string | null
+    ) => {
+      this.hub.events.emit("transform:start", {
+        layerId,
+        onCancel: () => {
+          if (this.hub.history.undoAndDiscard(cmd.id)) {
+            this.selectedIds.clear();
+            for (const id of prevSelectedIds) {
+              if (this.hub.doc.findNode(id)) this.selectedIds.add(id);
+            }
+            this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
+            if (wasCollapsedFolderId) {
+              this.hub.doc.updateNodeProps(wasCollapsedFolderId, {
+                expanded: false,
+              });
+            }
+            this.hub.events.emit("document:dirty", {});
+          }
+        },
+      });
     };
 
     const pasteInternal = (): boolean => {
       const clip = this.hub.clipboard.getInternal();
       if (!clip) return false;
-      const { state, prevActiveId, parentId, insertIndex } = getInsertionTarget();
+      const {
+        state,
+        prevActiveId,
+        prevSelectedIds,
+        parentId,
+        insertIndex,
+        wasCollapsedFolderId,
+      } = getInsertionTarget();
 
       if (clip.kind === "pixels") {
         const layer = this.hub.doc.createLayerNode(clip.name, parentId);
@@ -3557,10 +3710,20 @@ export class LayersModule implements PrymaModule {
         );
         layer.pixels.set(pixels);
         layer.overscan = overscan;
-        this.hub.history.execute(
-          createAddNodeCommand(this.hub.doc, layer, parentId, insertIndex, prevActiveId)
+        const cmd = createAddNodeCommand(
+          this.hub.doc,
+          layer,
+          parentId,
+          insertIndex,
+          prevActiveId
         );
-        this.hub.events.emit("transform:start", { layerId: layer.id });
+        this.hub.history.execute(cmd);
+        emitTransformForPastedLayer(
+          layer.id,
+          cmd,
+          prevSelectedIds,
+          wasCollapsedFolderId
+        );
         return true;
       }
 
@@ -3576,20 +3739,27 @@ export class LayersModule implements PrymaModule {
         state.height,
         idMap
       );
-      const tracks = this.remapTimelineTracks(clip.tracks, idMap);
-      this.hub.history.execute(
-        createAddNodeCommand(
-          this.hub.doc,
-          pastedNode,
-          parentId,
-          insertIndex,
-          prevActiveId,
-          tracks,
-          pastedNode.kind === "folder" ? "Paste Folder" : "Paste Layer"
-        )
+      const pastedSubtreeIds = this.collectSubtreeIds(pastedNode);
+      const tracks = this.remapTimelineTracks(clip.tracks, idMap).filter((t) =>
+        pastedSubtreeIds.has(t.nodeId)
       );
+      const cmd = createAddNodeCommand(
+        this.hub.doc,
+        pastedNode,
+        parentId,
+        insertIndex,
+        prevActiveId,
+        tracks,
+        pastedNode.kind === "folder" ? "Paste Folder" : "Paste Layer"
+      );
+      this.hub.history.execute(cmd);
       if (pastedNode.kind === "layer") {
-        this.hub.events.emit("transform:start", { layerId: pastedNode.id });
+        emitTransformForPastedLayer(
+          pastedNode.id,
+          cmd,
+          prevSelectedIds,
+          wasCollapsedFolderId
+        );
       }
       return true;
     };
@@ -3600,7 +3770,14 @@ export class LayersModule implements PrymaModule {
 
     const decoded = await this.hub.clipboard.readSystemImagePixels(externalBlob);
     if (decoded && this.hub.doc.hasActiveDocument()) {
-      const { state, prevActiveId, parentId, insertIndex } = getInsertionTarget();
+      const {
+        state,
+        prevActiveId,
+        prevSelectedIds,
+        parentId,
+        insertIndex,
+        wasCollapsedFolderId,
+      } = getInsertionTarget();
       const layer = this.hub.doc.createLayerNode("Pasted Image", parentId);
       const dstX = Math.floor((state.width - decoded.width) / 2);
       const dstY = Math.floor((state.height - decoded.height) / 2);
@@ -3616,18 +3793,22 @@ export class LayersModule implements PrymaModule {
       );
       layer.pixels.set(pixels);
       layer.overscan = overscan;
-      this.hub.history.execute(
-        createAddNodeCommand(
-          this.hub.doc,
-          layer,
-          parentId,
-          insertIndex,
-          prevActiveId,
-          undefined,
-          "Paste Image"
-        )
+      const cmd = createAddNodeCommand(
+        this.hub.doc,
+        layer,
+        parentId,
+        insertIndex,
+        prevActiveId,
+        undefined,
+        "Paste Image"
       );
-      this.hub.events.emit("transform:start", { layerId: layer.id });
+      this.hub.history.execute(cmd);
+      emitTransformForPastedLayer(
+        layer.id,
+        cmd,
+        prevSelectedIds,
+        wasCollapsedFolderId
+      );
       return;
     }
 

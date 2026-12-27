@@ -125,6 +125,22 @@ export class CommandManager {
     return true;
   }
 
+  /**
+   * Undoes and drops the latest command if it matches the given id,
+   * leaving no redo entry behind (e.g. when cancelling a live paste transform).
+   */
+  undoAndDiscard(commandId: string): boolean {
+    if (!this.canUndo()) return false;
+    const command = this.stack[this.currentIndex];
+    if (command.id !== commandId) return false;
+    command.undo();
+    this.stack.pop();
+    this.currentIndex--;
+    this.syncCacheFn?.();
+    this.emitHistoryChanged();
+    return true;
+  }
+
   redo(): boolean {
     if (!this.canRedo()) return false;
     this.currentIndex++;
