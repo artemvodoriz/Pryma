@@ -160,11 +160,12 @@ export class SmartObjectPanelController {
         })
       );
     }
-    srcActions.append(
-      this.makeBtn("Replace...", () => {
-        this.actions.replaceSource(layer.id);
-      })
-    );
+    const importReplaceBtn = this.makeBtn("Replace Embedded...", () => {
+      this.actions.replaceSource(layer.id);
+    });
+    importReplaceBtn.title =
+      "Extract artwork from a file into this embedded Smart Object";
+    srcActions.append(importReplaceBtn);
     if (source.kind === "linked") {
       srcActions.append(
         this.makeBtn("Relink...", () => {
@@ -176,6 +177,9 @@ export class SmartObjectPanelController {
       );
     } else {
       srcActions.append(
+        this.makeBtn("Link to File...", () => {
+          this.actions.relinkSource(source.id);
+        }),
         this.makeBtn("Export & Link...", () => {
           this.actions.exportAndLink(source.id);
         }),

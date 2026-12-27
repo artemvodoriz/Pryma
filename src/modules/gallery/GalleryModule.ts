@@ -1,15 +1,19 @@
 import {
   attachBlockingModalGuards,
   attachFloatingWindowDrag,
+  collectUsedSmartSourceIds,
   deleteRecovery,
   hasBlockingModalOpen,
   listRecoveries,
   resolveUiColor,
   saveRecovery,
   setIcon,
+  type DocumentState,
   type PrymaHub,
   type PrymaModule,
   type RecoveryEntry,
+  type SmartObjectFormat,
+  type SmartObjectStatus,
 } from "../../core";
 import { deleteDraft, loadDraft, saveDraft } from "./draftStore";
 import { GalleryTipsWidget } from "./GalleryTipsWidget";
@@ -17,6 +21,20 @@ import { countLayers, renderDocumentPreview } from "./preview";
 
 const STORAGE_KEY = "pryma:gallery:v1";
 const KOFI_URL = "https://ko-fi.com/artemvodoriz";
+
+export interface GallerySmartObjectEntry {
+  id: string;
+  name: string;
+  kind: "embedded" | "linked";
+  format: SmartObjectFormat;
+  naturalWidth: number;
+  naturalHeight: number;
+  frameCount: number;
+  relativePath?: string;
+  absolutePath?: string;
+  status?: SmartObjectStatus;
+  previewDataUrl?: string;
+}
 
 export interface GalleryItem {
   id: string;
@@ -28,6 +46,7 @@ export interface GalleryItem {
   width: number;
   height: number;
   updatedAt: number;
+  smartObjects?: GallerySmartObjectEntry[];
 }
 
 /**
@@ -50,6 +69,9 @@ export class GalleryModule implements PrymaModule {
   private lastConfirmPos: { left: number; top: number } | null = null;
   private items: GalleryItem[] = [];
   private recoveries = new Map<string, RecoveryEntry>();
+  private expandedSmartItemId: string | null = null;
+  private lastGridCols = 0;
+  private gridResizeObserver: ResizeObserver | null = null;
   private previewTimerId: number | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -58,11 +80,21 @@ export class GalleryModule implements PrymaModule {
     this.items = this.loadFromStorage();
     this.mountUI();
     this.bindEvents();
+    this.gridResizeObserver = new ResizeObserver(() => {
+      if (!this.expandedSmartItemId) return;
+      const cols = this.computeGridCols();
+      if (cols !== this.lastGridCols) {
+        this.render();
+      }
+    });
+    this.gridResizeObserver.observe(this.gridEl);
     void this.refreshRecoveries();
     this.render();
   }
 
   dispose(): void {
+    this.gridResizeObserver?.disconnect();
+    this.gridResizeObserver = null;
     this.closeConfirmModal();
     this.tipsWidget?.dispose();
     this.tipsWidget = null;
@@ -307,6 +339,9 @@ export class GalleryModule implements PrymaModule {
           this.tipsWidget?.setActive(false);
           this.closeConfirmModal();
           const activeTab = tabs.find((t) => t.id === activeTabId);
+          if (activeTab?.smartParentTabId || activeTab?.smartParentFilePath) {
+            return;
+          }
           // For saved .pryma files, only update the gallery card/preview when
           // the tab is clean (or does not have a card yet) so unsaved edits
           // never leak into the Gallery thumbnail.
@@ -324,8 +359,16 @@ export class GalleryModule implements PrymaModule {
     );
   }
 
+  private isNestedSmartObjectTab(tabId?: string | null): boolean {
+    const id = tabId ?? this.hub.doc.getActiveTabId();
+    if (!id) return false;
+    const tab = this.hub.doc.getTabById(id);
+    return Boolean(tab?.smartParentTabId || tab?.smartParentFilePath);
+  }
+
   private handleActiveDocumentDirty(): void {
     if (!this.hub.doc.hasActiveDocument()) return;
+    if (this.isNestedSmartObjectTab()) return;
     const activeTabId = this.hub.doc.getActiveTabId();
     const activeTab = activeTabId ? this.hub.doc.getTabById(activeTabId) : null;
     if (activeTab && activeTab.filePath && !activeTab.dirty) {
@@ -427,21 +470,62 @@ export class GalleryModule implements PrymaModule {
     this.recoveryBarEl.style.display = "flex";
   }
 
+  private collectSmartObjectEntries(
+    state: DocumentState,
+    prevEntries?: GallerySmartObjectEntry[]
+  ): GallerySmartObjectEntry[] | undefined {
+    if (!state.smartSources) return undefined;
+    const usedIds = collectUsedSmartSourceIds(state.nodes);
+    const prevById = new Map((prevEntries ?? []).map((e) => [e.id, e]));
+    const out: GallerySmartObjectEntry[] = [];
+    for (const [id, src] of Object.entries(state.smartSources)) {
+      if (!usedIds.has(id)) continue;
+      const previewDataUrl =
+        this.hub.getSmartSourcePreviewDataUrlFn?.(src.id) ??
+        prevById.get(src.id)?.previewDataUrl;
+      out.push({
+        id: src.id,
+        name: src.name,
+        kind: src.kind,
+        format: src.format,
+        naturalWidth: src.naturalWidth,
+        naturalHeight: src.naturalHeight,
+        frameCount: src.frameCount,
+        ...(src.relativePath ? { relativePath: src.relativePath } : {}),
+        ...(src.absolutePath ? { absolutePath: src.absolutePath } : {}),
+        ...(previewDataUrl ? { previewDataUrl } : {}),
+        status: src.status,
+      });
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  private computeGridCols(): number {
+    const raw = getComputedStyle(this.gridEl).gridTemplateColumns;
+    if (!raw || raw === "none") return 1;
+    const count = raw.trim().split(/\s+/).length;
+    return Math.max(1, count);
+  }
+
   private upsertActiveDocument(): void {
     if (!this.hub.doc.hasActiveDocument()) return;
+    if (this.isNestedSmartObjectTab()) return;
     const state = this.hub.doc.getState();
     const filePath = this.hub.doc.getActiveFilePath();
     const layersCount = countLayers(state.nodes);
+    const existing =
+      (filePath ? this.items.find((i) => i.filePath === filePath) : null) ??
+      this.items.find((i) => i.id === state.id);
+    const smartObjects = this.collectSmartObjectEntries(
+      state,
+      existing?.smartObjects
+    );
     const previewDataUrl = renderDocumentPreview(
       state.nodes,
       state.width,
       state.height,
       state.timeline
     );
-
-    const existing =
-      (filePath ? this.items.find((i) => i.filePath === filePath) : null) ??
-      this.items.find((i) => i.id === state.id);
 
     const defaultDesc = `${state.width}×${state.height} px · ${layersCount} ${
       layersCount === 1 ? "layer" : "layers"
@@ -456,6 +540,7 @@ export class GalleryModule implements PrymaModule {
       existing.width = state.width;
       existing.height = state.height;
       existing.updatedAt = Date.now();
+      existing.smartObjects = smartObjects;
       if (!existing.description || existing.description.includes("×")) {
         existing.description = defaultDesc;
       }
@@ -470,6 +555,7 @@ export class GalleryModule implements PrymaModule {
         width: state.width,
         height: state.height,
         updatedAt: Date.now(),
+        ...(smartObjects ? { smartObjects } : {}),
       });
     }
 
@@ -583,12 +669,47 @@ export class GalleryModule implements PrymaModule {
         this.editDescription(descEl, item);
       });
 
+      const pathRow = document.createElement("div");
+      pathRow.className = "pryma-gallery-path-row";
+
       const pathEl = document.createElement("div");
       pathEl.className = "pryma-gallery-path";
       pathEl.textContent = item.filePath ?? "Unsaved (in-memory tab)";
       pathEl.title = item.filePath ?? "Save file to disk to reopen after closing";
+      pathRow.appendChild(pathEl);
 
-      meta.append(nameEl, descEl, pathEl);
+      const smartEntries = item.smartObjects ?? [];
+      if (smartEntries.length > 0) {
+        const isExpanded = this.expandedSmartItemId === item.id;
+        const smartBtn = document.createElement("button");
+        smartBtn.type = "button";
+        smartBtn.className = "pryma-gallery-smart-toggle";
+        if (isExpanded) smartBtn.classList.add("is-expanded");
+        smartBtn.title = isExpanded
+          ? "Hide Smart Objects"
+          : `Show ${smartEntries.length} Smart ${smartEntries.length === 1 ? "Object" : "Objects"}`;
+
+        const smartIcon = document.createElement("span");
+        smartIcon.className = "pryma-gallery-smart-toggle-icon";
+        setIcon(smartIcon, "smartObject", { size: 13, strokeWidth: 1.9 });
+
+        const arrowIcon = document.createElement("span");
+        arrowIcon.className = "pryma-gallery-smart-toggle-arrow";
+        setIcon(arrowIcon, isExpanded ? "chevronUp" : "chevronDown", {
+          size: 12,
+          strokeWidth: 2,
+        });
+
+        smartBtn.append(smartIcon, arrowIcon);
+        smartBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.expandedSmartItemId = isExpanded ? null : item.id;
+          this.render();
+        });
+        pathRow.appendChild(smartBtn);
+      }
+
+      meta.append(nameEl, descEl, pathRow);
       card.append(thumb, meta);
 
       card.addEventListener("click", () => {
@@ -657,6 +778,149 @@ export class GalleryModule implements PrymaModule {
 
       this.gridEl.appendChild(card);
     }
+
+    // Insert the expanded Smart Objects drawer cleanly after the end of its grid row
+    if (this.expandedSmartItemId) {
+      const expandedIdx = this.items.findIndex(
+        (i) => i.id === this.expandedSmartItemId
+      );
+      const expandedItem = expandedIdx >= 0 ? this.items[expandedIdx] : null;
+      if (!expandedItem || !expandedItem.smartObjects?.length) {
+        this.expandedSmartItemId = null;
+      } else {
+        const cols = this.computeGridCols();
+        this.lastGridCols = cols;
+        // Grid child 0 is the pinned "+ New Canvas" card
+        const cardGridPos = expandedIdx + 1;
+        const rowEndGridPos = (Math.floor(cardGridPos / cols) + 1) * cols - 1;
+        const children = this.gridEl.children;
+        const insertAfter =
+          children[Math.min(rowEndGridPos, children.length - 1)] ?? null;
+        const drawer = this.buildSmartObjectsDrawer(expandedItem);
+        if (insertAfter && insertAfter.nextSibling) {
+          this.gridEl.insertBefore(drawer, insertAfter.nextSibling);
+        } else {
+          this.gridEl.appendChild(drawer);
+        }
+      }
+    }
+  }
+
+  private buildSmartObjectsDrawer(item: GalleryItem): HTMLElement {
+    const drawer = document.createElement("div");
+    drawer.className = "pryma-gallery-smart-drawer";
+
+    const entries = item.smartObjects ?? [];
+    for (const entry of entries) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `pryma-gallery-smart-item ${
+        entry.kind === "linked" ? "is-linked" : "is-embedded"
+      }`;
+      chip.title =
+        entry.kind === "linked"
+          ? `Linked ${entry.format.toUpperCase()}: ${entry.relativePath || entry.absolutePath || entry.name} — click to open`
+          : `Embedded Smart Object: ${entry.name} — click to edit`;
+
+      const thumb = document.createElement("div");
+      thumb.className = "pryma-gallery-smart-item-thumb";
+      if (entry.previewDataUrl) {
+        const img = document.createElement("img");
+        img.src = entry.previewDataUrl;
+        img.alt = entry.name;
+        thumb.appendChild(img);
+      } else {
+        const placeholder = document.createElement("span");
+        placeholder.className = "pryma-gallery-smart-item-placeholder";
+        setIcon(placeholder, "smartObject", {
+          size: 20,
+          strokeWidth: 1.7,
+        });
+        thumb.appendChild(placeholder);
+      }
+
+      const kindBadge = document.createElement("span");
+      kindBadge.className = "pryma-gallery-smart-item-badge";
+      setIcon(kindBadge, "smartObject", {
+        size: 12,
+        strokeWidth: 2,
+      });
+      thumb.appendChild(kindBadge);
+
+      if (entry.status && entry.status !== "ok") {
+        const warn = document.createElement("span");
+        warn.className = "pryma-gallery-smart-item-warn";
+        setIcon(warn, "warning", { size: 13, strokeWidth: 2 });
+        warn.title =
+          entry.status === "missing"
+            ? "Linked file missing"
+            : entry.status === "cycle"
+              ? "Circular link"
+              : "Source error";
+        thumb.appendChild(warn);
+      }
+
+      const info = document.createElement("div");
+      info.className = "pryma-gallery-smart-item-info";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "pryma-gallery-smart-item-name";
+      nameEl.textContent = entry.name;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "pryma-gallery-smart-item-meta";
+      const kindLabel = entry.kind === "linked" ? "Linked" : "Embedded";
+      const frameSuffix = entry.frameCount > 1 ? ` · ${entry.frameCount}f` : "";
+      metaEl.textContent = `${kindLabel} · ${entry.naturalWidth}×${entry.naturalHeight}${frameSuffix}`;
+
+      info.append(nameEl, metaEl);
+      chip.append(thumb, info);
+
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void this.openSmartObjectFromGallery(item, entry);
+      });
+
+      drawer.appendChild(chip);
+    }
+
+    return drawer;
+  }
+
+  private async openSmartObjectFromGallery(
+    item: GalleryItem,
+    entry: GallerySmartObjectEntry
+  ): Promise<void> {
+    if (!this.hub.openGallerySmartObjectFn) return;
+
+    // For unsaved in-memory parent drafts, load the draft into a tab first
+    if (entry.kind === "embedded" && !item.filePath) {
+      const alreadyOpen = this.hub.doc
+        .getTabs()
+        .some((t) => t.id === item.id);
+      if (!alreadyOpen) {
+        const res = await loadDraft(item.id);
+        if (!res.ok || !res.value) {
+          this.showError(
+            `Could not load draft "${item.name}" to open Smart Object.`,
+            "load"
+          );
+          return;
+        }
+        this.hub.doc.loadDocument(res.value, null);
+      }
+    }
+
+    await this.hub.openGallerySmartObjectFn({
+      parentId: item.id,
+      parentFilePath: item.filePath,
+      sourceId: entry.id,
+      kind: entry.kind,
+      format: entry.format,
+      name: entry.name,
+      relativePath: entry.relativePath,
+      absolutePath: entry.absolutePath,
+    });
   }
 
   private openRemoveConfirmModal(item: GalleryItem, isOpen: boolean): void {

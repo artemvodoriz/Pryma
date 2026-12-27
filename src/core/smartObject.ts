@@ -338,7 +338,9 @@ export function buildSmartTransformCacheKey(
   canvasH: number,
   dx = 0,
   dy = 0,
-  override?: SmartObjectTransformOverride
+  override?: SmartObjectTransformOverride,
+  srcW = 0,
+  srcH = 0
 ): string {
   const sx = override?.scaleX ?? inst.scaleX;
   const sy = override?.scaleY ?? inst.scaleY;
@@ -349,6 +351,8 @@ export function buildSmartTransformCacheKey(
     inst.sourceId,
     sourceUpdatedAt,
     frameIndex,
+    srcW,
+    srcH,
     canvasW,
     canvasH,
     (inst.x + dx).toFixed(2),
@@ -484,7 +488,9 @@ export class SmartObjectRenderCache {
       canvasH,
       0,
       0,
-      override
+      override,
+      frame.width,
+      frame.height
     );
     const hit = this.get(key);
     if (hit) return hit;

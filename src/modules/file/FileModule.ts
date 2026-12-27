@@ -528,8 +528,8 @@ export class FileModule implements PrymaModule {
       const activeTabInfo = activeTabId ? this.hub.doc.getTabById(activeTabId) : null;
       if (
         !forceSaveAs &&
-        activeTabInfo?.smartParentTabId &&
-        activeTabInfo.smartSourceId &&
+        activeTabInfo?.smartSourceId &&
+        (activeTabInfo.smartParentTabId || activeTabInfo.smartParentFilePath) &&
         this.hub.saveSmartObjectTabFn
       ) {
         this.hub.events.emit("viewport:sync-camera", {});

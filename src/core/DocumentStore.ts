@@ -68,6 +68,7 @@ interface OpenTab {
   history: HistorySnapshot;
   dirty: boolean;
   smartParentTabId?: string | null;
+  smartParentFilePath?: string | null;
   smartSourceId?: string | null;
 }
 
@@ -150,6 +151,7 @@ export class DocumentStore {
       tabColor: t.state.tabColor ?? null,
       dirty: t.dirty,
       smartParentTabId: t.smartParentTabId ?? null,
+      smartParentFilePath: t.smartParentFilePath ?? null,
       smartSourceId: t.smartSourceId ?? null,
     }));
   }
@@ -164,6 +166,7 @@ export class DocumentStore {
       tabColor: t.state.tabColor ?? null,
       dirty: t.dirty,
       smartParentTabId: t.smartParentTabId ?? null,
+      smartParentFilePath: t.smartParentFilePath ?? null,
       smartSourceId: t.smartSourceId ?? null,
     };
   }
@@ -244,21 +247,33 @@ export class DocumentStore {
 
   openSmartObjectTab(
     nextState: DocumentState,
-    parentTabId: string,
+    parentTabId: string | null,
     sourceId: string,
-    title: string
+    title: string,
+    parentFilePath: string | null = null
   ): string {
-    const existingId = this.findSmartObjectTab(parentTabId, sourceId);
-    if (existingId) {
-      this.switchTab(existingId);
-      return existingId;
+    if (parentTabId) {
+      const existingId = this.findSmartObjectTab(parentTabId, sourceId);
+      if (existingId) {
+        this.switchTab(existingId);
+        return existingId;
+      }
+    } else if (parentFilePath) {
+      const existingStandalone = this.tabs.find(
+        (t) =>
+          t.smartParentFilePath === parentFilePath && t.smartSourceId === sourceId
+      );
+      if (existingStandalone) {
+        this.switchTab(existingStandalone.id);
+        return existingStandalone.id;
+      }
     }
 
     this.saveCurrentTabSnapshot();
     this.history.clear();
 
     // Give the virtual tab its own unique ID while preserving the inner state ID on save
-    const tabId = `smart:${parentTabId}:${sourceId}`;
+    const tabId = `smart:${parentTabId ?? parentFilePath ?? "standalone"}:${sourceId}`;
     nextState.name = title;
 
     const tab: OpenTab = {
@@ -268,6 +283,7 @@ export class DocumentStore {
       history: this.history.snapshot(),
       dirty: false,
       smartParentTabId: parentTabId,
+      smartParentFilePath: parentFilePath,
       smartSourceId: sourceId,
     };
     this.tabs.push(tab);

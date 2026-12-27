@@ -22,6 +22,7 @@ import {
   type LayerContextSubmenu,
   type LayoutSlots,
   type SerializedHistoryData,
+  type SmartObjectFormat,
   type UiColorScheme,
   type UpdateProvider,
 } from "./types";
@@ -93,6 +94,21 @@ export class PrymaHub {
   getSmartObjectFrameSyncFn?: (
     nodeId: string
   ) => { pixels: Uint32Array; width: number; height: number } | null;
+
+  /** Callback registered by SmartObjectModule to open an embedded or linked Smart Object straight from Gallery. */
+  openGallerySmartObjectFn?: (params: {
+    parentId: string;
+    parentFilePath: string | null;
+    sourceId: string;
+    kind: "embedded" | "linked";
+    format: SmartObjectFormat;
+    name: string;
+    relativePath?: string;
+    absolutePath?: string;
+  }) => Promise<void>;
+
+  /** Synchronous getter returning a compact pixelated PNG data URL preview for a Smart Object source. */
+  getSmartSourcePreviewDataUrlFn?: (sourceId: string) => string | null;
 
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();

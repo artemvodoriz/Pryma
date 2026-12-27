@@ -388,14 +388,13 @@ export function resampleSmartBuffer(
   const pivotSrcX = params.anchorX * srcW;
   const pivotSrcY = params.anchorY * srcH;
 
-  // Fast path: pure integer translation with 1:1 scale, no rotation/skew/flip
+  // Fast path: 1:1 unrotated/unskewed copy (rounded to integer pixels so odd
+  // source dimensions never trigger Scale2x / sub-pixel voting distortion).
   const isPureTranslate =
     Math.abs(m00 - 1) < 1e-5 &&
     Math.abs(m11 - 1) < 1e-5 &&
     Math.abs(m01) < 1e-5 &&
-    Math.abs(m10) < 1e-5 &&
-    Math.abs(params.x - pivotSrcX - Math.round(params.x - pivotSrcX)) < 1e-4 &&
-    Math.abs(params.y - pivotSrcY - Math.round(params.y - pivotSrcY)) < 1e-4;
+    Math.abs(m10) < 1e-5;
 
   if (isPureTranslate) {
     const ox = Math.round(params.x - pivotSrcX);
@@ -498,7 +497,15 @@ export function resampleSmartBuffer(
   const endX = Math.ceil(bx1) + pad;
   const endY = Math.ceil(by1) + pad;
 
-  const isRotSprite = params.sampler === "rotsprite";
+  const normAngle = ((params.angleDeg % 360) + 360) % 360;
+  const isOrthoNoSkew =
+    Math.abs(params.skewXDeg) < 1e-4 &&
+    Math.abs(params.skewYDeg) < 1e-4 &&
+    (Math.abs(normAngle) < 1e-4 ||
+      Math.abs(normAngle - 90) < 1e-4 ||
+      Math.abs(normAngle - 180) < 1e-4 ||
+      Math.abs(normAngle - 270) < 1e-4);
+  const isRotSprite = params.sampler === "rotsprite" && !isOrthoNoSkew;
   const rs = isRotSprite ? (rotSpriteBuf ?? buildRotSpriteBuffer(src, srcW, srcH)) : null;
   const rsFactor = rs ? rs.factor : 1;
   const rsStepXx = inv00 * rsFactor;

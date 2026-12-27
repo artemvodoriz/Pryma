@@ -257,6 +257,9 @@ export class SmartObjectModule implements PrymaModule {
       hub.ui.openRightPanel("mod-smart-object");
     };
     hub.getSmartObjectFrameSyncFn = (nodeId) => this.getSmartObjectFrameSync(nodeId);
+    hub.openGallerySmartObjectFn = (params) => this.openFromGallery(params);
+    hub.getSmartSourcePreviewDataUrlFn = (sourceId) =>
+      this.getSmartSourcePreviewDataUrl(sourceId);
 
     this.panel = new SmartObjectPanelController(hub, {
       editSource: (nodeId) => void this.openSourceForLayer(nodeId),
@@ -317,6 +320,8 @@ export class SmartObjectModule implements PrymaModule {
       this.hub.refreshSmartObjectLayerFn = undefined;
       this.hub.openSmartObjectInspectorFn = undefined;
       this.hub.getSmartObjectFrameSyncFn = undefined;
+      this.hub.openGallerySmartObjectFn = undefined;
+      this.hub.getSmartSourcePreviewDataUrlFn = undefined;
     }
   }
 
@@ -422,14 +427,14 @@ export class SmartObjectModule implements PrymaModule {
       source?.kind === "linked"
         ? "pryma-layer-smart-badge is-linked"
         : "pryma-layer-smart-badge is-embedded";
-    setIcon(kindBadge, source?.kind === "linked" ? "smartLinked" : "smartObject", {
+    setIcon(kindBadge, "smartObject", {
       size: 16,
       strokeWidth: 1.8,
     });
     kindBadge.title =
       source?.kind === "linked"
-        ? `Linked Smart Object (${source.relativePath || source.absolutePath || source.name}) — double-click to edit`
-        : `Embedded Smart Object (${source?.name ?? "Source"}) — double-click to edit`;
+        ? `Linked Layer (${source.relativePath || source.absolutePath || source.name}) — double-click to edit`
+        : `Smart Object (${source?.name ?? "Source"}) — double-click to edit`;
     kindBadge.addEventListener("dblclick", (e) => {
       e.stopPropagation();
       void this.openSourceForLayer(node.id);
@@ -522,7 +527,7 @@ export class SmartObjectModule implements PrymaModule {
       }
 
       items.push({
-        label: "Replace Source...",
+        label: "Replace Embedded...",
         onClick: () => void this.replaceSourceForLayer(node.id),
       });
 
@@ -539,6 +544,10 @@ export class SmartObjectModule implements PrymaModule {
         );
       } else if (source?.kind === "embedded") {
         items.push(
+          {
+            label: "Link to File...",
+            onClick: () => void this.relinkSource(source.id),
+          },
           {
             label: "Export & Link...",
             onClick: () => void this.exportAndLinkEmbeddedSource(source.id),
@@ -1176,6 +1185,108 @@ export class SmartObjectModule implements PrymaModule {
     this.hub.history.execute(cmd);
   }
 
+  private async openFromGallery(params: {
+    parentId: string;
+    parentFilePath: string | null;
+    sourceId: string;
+    kind: "embedded" | "linked";
+    format: SmartObjectFormat;
+    name: string;
+    relativePath?: string;
+    absolutePath?: string;
+  }): Promise<void> {
+    if (params.kind === "linked") {
+      const resolvedPath =
+        params.relativePath && params.parentFilePath
+          ? resolveRelativePath(params.parentFilePath, params.relativePath)
+          : params.absolutePath ?? null;
+      if (!resolvedPath) {
+        await showConfirmDialog({
+          title: "Missing Linked File",
+          message: `Could not locate "${params.name}.${params.format}". Open the parent project to relink it.`,
+          cancelId: "ok",
+          buttons: [{ id: "ok", label: "OK", variant: "primary" }],
+        });
+        return;
+      }
+
+      if (params.format === "pryma") {
+        const existingTab = this.hub.doc.findTabByFilePath(resolvedPath);
+        if (existingTab) {
+          this.hub.doc.switchTab(existingTab);
+          return;
+        }
+        this.hub.events.emit("file:open-path-request", { path: resolvedPath });
+        return;
+      }
+
+      const choice = await showConfirmDialog({
+        title: "Edit Linked File",
+        message: `"${params.name}.${params.format}" is an external image. Where do you want to open it?`,
+        cancelId: "cancel",
+        buttons: [
+          { id: "cancel", label: "Cancel" },
+          { id: "pryma", label: "Open in Pryma" },
+          { id: "external", label: "External Editor", variant: "primary" },
+        ],
+      });
+      if (choice === "external" && isTauriRuntime()) {
+        await invoke("open_file_externally", { path: resolvedPath });
+      } else if (choice === "pryma") {
+        const media = await loadExternalRasterMedia(resolvedPath, params.format);
+        const doc = this.buildDocumentFromMedia(params.name, media);
+        this.hub.doc.loadDocument(doc, null, true);
+      }
+      return;
+    }
+
+    // Embedded source: if the parent tab is already open, attach directly to it;
+    // otherwise open ONLY the Smart Object tab and write back straight to the parent .pryma on save.
+    const parentTab = this.hub.doc
+      .getAllOpenTabs()
+      .find(
+        (t) =>
+          t.id === params.parentId ||
+          (params.parentFilePath !== null && t.filePath === params.parentFilePath)
+      );
+
+    if (!this.hub.deserializeDocumentFn) return;
+
+    if (parentTab) {
+      const source = parentTab.state.smartSources?.[params.sourceId];
+      if (!source || !source.prymaBytes) return;
+      const existing = this.hub.doc.findSmartObjectTab(parentTab.id, source.id);
+      if (existing) {
+        this.hub.doc.switchTab(existing);
+        return;
+      }
+      const innerState = await this.hub.deserializeDocumentFn(source.prymaBytes);
+      this.hub.doc.openSmartObjectTab(
+        innerState,
+        parentTab.id,
+        source.id,
+        `${source.name} (Smart)`,
+        parentTab.filePath
+      );
+      return;
+    }
+
+    if (!params.parentFilePath) return;
+    const raw = await readBinaryFile(params.parentFilePath);
+    const parentDoc = await this.hub.deserializeDocumentFn(raw);
+    const source = parentDoc.smartSources?.[params.sourceId];
+    if (!source || !source.prymaBytes) return;
+
+    const innerState = await this.hub.deserializeDocumentFn(source.prymaBytes);
+    this.hub.doc.openSmartObjectTab(
+      innerState,
+      null,
+      source.id,
+      `${source.name} (Smart)`,
+      params.parentFilePath
+    );
+  }
+
   private async openSourceForLayer(nodeId: string): Promise<void> {
     const node = this.hub.doc.findNode(nodeId);
     if (!isSmartObjectLayer(node)) return;
@@ -1243,22 +1354,85 @@ export class SmartObjectModule implements PrymaModule {
 
   private async saveNestedSmartObjectTab(tabId: string): Promise<boolean> {
     const info = this.hub.doc.getTabById(tabId);
-    if (!info?.smartParentTabId || !info.smartSourceId) return false;
+    if (!info?.smartSourceId) return false;
+    if (!info.smartParentTabId && !info.smartParentFilePath) return false;
     if (!this.hub.serializeDocumentFn) return false;
 
     const innerState = this.hub.doc.getTabState(tabId);
-    const parentState = this.hub.doc.getTabState(info.smartParentTabId);
-    if (!innerState || !parentState) return false;
+    if (!innerState) return false;
 
     const savedHistory = this.hub.saveHistoryInFile
       ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
       : undefined;
     const newBytes = await this.hub.serializeDocumentFn(innerState, savedHistory);
     const meta = extractDocumentMeta(innerState);
+    const now = Date.now();
+
+    // Resolve live parent tab (either originally linked or opened meanwhile)
+    const liveParentTabId =
+      (info.smartParentTabId && this.hub.doc.getTabState(info.smartParentTabId)
+        ? info.smartParentTabId
+        : null) ??
+      (info.smartParentFilePath
+        ? this.hub.doc.findTabByFilePath(info.smartParentFilePath)
+        : null);
+
+    // Standalone save back directly into the parent .pryma on disk (no parent tab needed)
+    if (!liveParentTabId && info.smartParentFilePath && this.hub.deserializeDocumentFn) {
+      const parentBytes = await readBinaryFile(info.smartParentFilePath);
+      const parentDoc = await this.hub.deserializeDocumentFn(parentBytes);
+      const oldSource = parentDoc.smartSources?.[info.smartSourceId];
+      if (!oldSource) return false;
+
+      const updatedSource: SmartObjectSource = {
+        ...cloneSmartObjectSource(oldSource),
+        naturalWidth: meta.width,
+        naturalHeight: meta.height,
+        frameCount: meta.frameCount,
+        fps: meta.fps,
+        playRanges: meta.playRanges,
+        updatedAt: now,
+        prymaBytes: newBytes,
+        byteLength: newBytes.byteLength,
+        status: "ok",
+        errorMessage: undefined,
+      };
+      if (!parentDoc.smartSources) parentDoc.smartSources = {};
+      parentDoc.smartSources[updatedSource.id] = updatedSource;
+      this.frameCache.invalidateSource(updatedSource.id);
+      this.renderCache.invalidateSource(updatedSource.id);
+      this.decodedDocs.delete(updatedSource.id);
+      await this.refreshSmartObjectsInState(
+        parentDoc,
+        updatedSource.id,
+        undefined,
+        info.smartParentFilePath
+      );
+
+      const outParentBytes = await this.hub.serializeDocumentFn(
+        parentDoc,
+        parentDoc.savedHistory
+      );
+      await invoke("write_pryma_file", outParentBytes, {
+        headers: { "x-pryma-path": encodeURIComponent(info.smartParentFilePath) },
+      });
+
+      this.hub.doc.markTabSaved(tabId);
+      this.hub.events.emit("smart-object:changed", { sourceId: info.smartSourceId });
+      this.hub.events.emit("file:saved", {
+        documentId: innerState.id,
+        name: innerState.name,
+        filePath: null,
+      });
+      return true;
+    }
+
+    if (!liveParentTabId) return false;
+    const parentState = this.hub.doc.getTabState(liveParentTabId);
+    if (!parentState) return false;
     const oldSource = parentState.smartSources?.[info.smartSourceId];
     if (!oldSource) return false;
 
-    const now = Date.now();
     const updatedSource: SmartObjectSource = {
       ...cloneSmartObjectSource(oldSource),
       naturalWidth: meta.width,
@@ -1286,10 +1460,10 @@ export class SmartObjectModule implements PrymaModule {
 
     applyUpdate(updatedSource);
     this.hub.doc.markTabSaved(tabId);
-    this.hub.doc.markTabDirty(info.smartParentTabId);
+    this.hub.doc.markTabDirty(liveParentTabId);
 
     // Record a single lightweight source-swap undo step in the parent tab
-    this.hub.doc.pushTabHistoryCommand(info.smartParentTabId, {
+    this.hub.doc.pushTabHistoryCommand(liveParentTabId, {
       id: crypto.randomUUID(),
       label: `Edit Smart Object (${updatedSource.name})`,
       execute: () => {
@@ -1427,7 +1601,7 @@ export class SmartObjectModule implements PrymaModule {
     if (!existingSource) return;
 
     const selected = await openDialog({
-      title: "Replace Smart Object Source",
+      title: "Replace Embedded Smart Object",
       multiple: false,
       filters: [{ name: "Supported Files", extensions: PLACE_EXTENSIONS }],
     });
@@ -1438,15 +1612,25 @@ export class SmartObjectModule implements PrymaModule {
     const loaded = await this.loadSourceFromDisk(
       selected,
       format,
-      existingSource.kind,
+      "embedded",
       this.hub.doc.getActiveFilePath(),
       existingSource.id
     );
     const prevSource = cloneSmartObjectSource(existingSource);
     const nextSource = cloneSmartObjectSource(loaded.source);
     const parentTabId = this.hub.doc.getActiveTabId();
+    const state = this.hub.doc.getState();
+    const instanceIds = collectSmartSourceInstanceIds(state.nodes, existingSource.id);
+    const prevNames = instanceIds.map((id) => ({
+      id,
+      name: this.hub.doc.findNode(id)?.name ?? "",
+    }));
+    const shouldRename = false;
 
-    const applySource = (src: SmartObjectSource) => {
+    const applySource = (
+      src: SmartObjectSource,
+      restoreNames?: Array<{ id: string; name: string }>
+    ) => {
       if (parentTabId) {
         const staleTab = this.hub.doc.findSmartObjectTab(parentTabId, src.id);
         if (staleTab) {
@@ -1457,6 +1641,17 @@ export class SmartObjectModule implements PrymaModule {
         }
       }
       this.hub.doc.setSmartSource(cloneSmartObjectSource(src));
+      if (restoreNames) {
+        for (const item of restoreNames) {
+          const target = this.hub.doc.findNode(item.id);
+          if (target) target.name = item.name;
+        }
+      } else if (shouldRename) {
+        for (const id of instanceIds) {
+          const target = this.hub.doc.findNode(id);
+          if (target) target.name = src.name;
+        }
+      }
       this.frameCache.invalidateSource(src.id);
       this.renderCache.invalidateSource(src.id);
       this.decodedDocs.delete(src.id);
@@ -1465,13 +1660,13 @@ export class SmartObjectModule implements PrymaModule {
 
     const cmd: Command = {
       id: crypto.randomUUID(),
-      label: "Replace Smart Object Source",
+      label: "Replace Embedded Smart Object",
       execute: () => {
         applySource(nextSource);
         void this.refreshActiveDocumentSmartObjects();
       },
       undo: () => {
-        applySource(prevSource);
+        applySource(prevSource, prevNames);
         void this.refreshActiveDocumentSmartObjects();
       },
     };
@@ -1484,7 +1679,10 @@ export class SmartObjectModule implements PrymaModule {
     const existing = this.hub.doc.getSmartSource(sourceId);
     if (!existing) return;
     const selected = await openDialog({
-      title: `Relink "${existing.name}"`,
+      title:
+        existing.kind === "linked"
+          ? `Relink "${existing.name}"`
+          : `Link "${existing.name}" to File`,
       multiple: false,
       filters: [{ name: "Supported Files", extensions: PLACE_EXTENSIONS }],
     });
@@ -1493,15 +1691,13 @@ export class SmartObjectModule implements PrymaModule {
     if (!format) return;
 
     const parentTabId = this.hub.doc.getActiveTabId();
-    if (parentTabId) {
-      const staleTab = this.hub.doc.findSmartObjectTab(parentTabId, sourceId);
-      if (staleTab) {
-        this.hub.doc.closeTab(staleTab);
-        if (this.hub.doc.getActiveTabId() !== parentTabId) {
-          this.hub.doc.switchTab(parentTabId);
-        }
-      }
-    }
+    const state = this.hub.doc.getState();
+    const prevSource = cloneSmartObjectSource(existing);
+    const instanceIds = collectSmartSourceInstanceIds(state.nodes, sourceId);
+    const prevNames = instanceIds.map((id) => ({
+      id,
+      name: this.hub.doc.findNode(id)?.name ?? "",
+    }));
 
     const loaded = await this.loadSourceFromDisk(
       selected,
@@ -1510,12 +1706,51 @@ export class SmartObjectModule implements PrymaModule {
       this.hub.doc.getActiveFilePath(),
       sourceId
     );
-    this.hub.doc.setSmartSource(loaded.source);
-    this.frameCache.invalidateSource(sourceId);
-    this.renderCache.invalidateSource(sourceId);
-    this.decodedDocs.delete(sourceId);
-    this.hub.doc.markActiveDirty();
-    this.hub.events.emit("smart-object:changed", { sourceId });
+    const nextSource = cloneSmartObjectSource(loaded.source);
+
+    const applyRelink = (
+      src: SmartObjectSource,
+      restoreNames?: Array<{ id: string; name: string }>
+    ) => {
+      if (parentTabId) {
+        const staleTab = this.hub.doc.findSmartObjectTab(parentTabId, sourceId);
+        if (staleTab) {
+          this.hub.doc.closeTab(staleTab);
+          if (this.hub.doc.getActiveTabId() !== parentTabId) {
+            this.hub.doc.switchTab(parentTabId);
+          }
+        }
+      }
+      this.hub.doc.setSmartSource(cloneSmartObjectSource(src));
+      if (restoreNames) {
+        for (const item of restoreNames) {
+          const target = this.hub.doc.findNode(item.id);
+          if (target) target.name = item.name;
+        }
+      } else {
+        for (const id of instanceIds) {
+          const target = this.hub.doc.findNode(id);
+          if (target) target.name = src.name;
+        }
+      }
+      this.frameCache.invalidateSource(sourceId);
+      this.renderCache.invalidateSource(sourceId);
+      this.decodedDocs.delete(sourceId);
+      this.hub.events.emit("smart-object:changed", { sourceId });
+    };
+
+    this.hub.history.execute({
+      id: crypto.randomUUID(),
+      label: existing.kind === "linked" ? "Relink File" : "Link Smart Object to File",
+      execute: () => {
+        applyRelink(nextSource);
+        void this.refreshActiveDocumentSmartObjects();
+      },
+      undo: () => {
+        applyRelink(prevSource, prevNames);
+        void this.refreshActiveDocumentSmartObjects();
+      },
+    });
     await this.refreshActiveDocumentSmartObjects();
   }
 
@@ -1566,9 +1801,11 @@ export class SmartObjectModule implements PrymaModule {
     });
     const stat = await statFile(targetPath);
     const parentPath = this.hub.doc.getActiveFilePath();
+    const linkedName = extractFileNameBase(targetPath);
     const prev = cloneSmartObjectSource(src);
     const next: SmartObjectSource = {
       ...cloneSmartObjectSource(src),
+      name: linkedName,
       kind: "linked",
       prymaBytes: undefined,
       byteLength: undefined,
@@ -1578,16 +1815,32 @@ export class SmartObjectModule implements PrymaModule {
       fileSize: stat?.size,
       status: "ok",
     };
+    const instanceIds = collectSmartSourceInstanceIds(
+      this.hub.doc.getState().nodes,
+      sourceId
+    );
+    const prevNames = instanceIds.map((id) => ({
+      id,
+      name: this.hub.doc.findNode(id)?.name ?? "",
+    }));
 
     this.hub.history.execute({
       id: crypto.randomUUID(),
       label: "Export & Link Smart Object",
       execute: () => {
         this.hub.doc.setSmartSource(cloneSmartObjectSource(next));
+        for (const id of instanceIds) {
+          const target = this.hub.doc.findNode(id);
+          if (target) target.name = linkedName;
+        }
         this.hub.events.emit("smart-object:changed", { sourceId });
       },
       undo: () => {
         this.hub.doc.setSmartSource(cloneSmartObjectSource(prev));
+        for (const item of prevNames) {
+          const target = this.hub.doc.findNode(item.id);
+          if (target) target.name = item.name;
+        }
         this.hub.events.emit("smart-object:changed", { sourceId });
       },
     });
@@ -1938,6 +2191,82 @@ export class SmartObjectModule implements PrymaModule {
     if (depth >= MAX_SMART_OBJECT_DEPTH) return true;
     if (parentFilePath && parentFilePath === targetPath) return true;
     return false;
+  }
+
+  private getSmartSourcePreviewDataUrl(sourceId: string): string | null {
+    const state = this.hub.doc.getState();
+    const source = state.smartSources?.[sourceId];
+    if (!source) return null;
+
+    let frame = this.frameCache.get(source.id, source.updatedAt, 0);
+    if (!frame) {
+      const decoded = this.decodedDocs.get(source.id);
+      if (decoded && decoded.updatedAt === source.updatedAt) {
+        const pixels = renderDocumentFramePixels(decoded.doc, 0);
+        frame = { pixels, width: decoded.doc.width, height: decoded.doc.height };
+        this.frameCache.set(source.id, source.updatedAt, 0, frame);
+      }
+    }
+    if (!frame || frame.width <= 0 || frame.height <= 0) {
+      // Fallback: extract preview from the first layer referencing this source
+      const instIds = collectSmartSourceInstanceIds(state.nodes, source.id);
+      if (instIds.length > 0) {
+        const layer = this.hub.doc.findNode(instIds[0]);
+        if (layer && layer.kind === "layer") {
+          return this.renderPixelBufferToDataUrl(
+            layer.pixels,
+            state.width,
+            state.height,
+            128
+          );
+        }
+      }
+      return null;
+    }
+
+    return this.renderPixelBufferToDataUrl(
+      frame.pixels,
+      frame.width,
+      frame.height,
+      128
+    );
+  }
+
+  private renderPixelBufferToDataUrl(
+    pixels: Uint32Array,
+    width: number,
+    height: number,
+    maxSide: number
+  ): string | null {
+    if (width <= 0 || height <= 0 || pixels.length < width * height) return null;
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = width;
+    srcCanvas.height = height;
+    const srcCtx = srcCanvas.getContext("2d");
+    if (!srcCtx) return null;
+    const imgData = new ImageData(
+      new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, width * height * 4).slice(),
+      width,
+      height
+    );
+    srcCtx.putImageData(imgData, 0, 0);
+
+    const longest = Math.max(width, height);
+    if (longest <= maxSide) {
+      return srcCanvas.toDataURL("image/png");
+    }
+
+    const scale = maxSide / longest;
+    const dstW = Math.max(1, Math.round(width * scale));
+    const dstH = Math.max(1, Math.round(height * scale));
+    const dstCanvas = document.createElement("canvas");
+    dstCanvas.width = dstW;
+    dstCanvas.height = dstH;
+    const dstCtx = dstCanvas.getContext("2d");
+    if (!dstCtx) return srcCanvas.toDataURL("image/png");
+    dstCtx.imageSmoothingEnabled = false;
+    dstCtx.drawImage(srcCanvas, 0, 0, dstW, dstH);
+    return dstCanvas.toDataURL("image/png");
   }
 
   private getSmartObjectFrameSync(

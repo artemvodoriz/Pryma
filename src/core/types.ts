@@ -1034,6 +1034,8 @@ export interface DocumentTabInfo {
   dirty: boolean;
   /** Present when this tab edits an embedded Smart Object inside another tab. */
   smartParentTabId?: string | null;
+  /** Disk path of the parent .pryma when opened standalone from Gallery without a parent tab. */
+  smartParentFilePath?: string | null;
   smartSourceId?: string | null;
 }
 
