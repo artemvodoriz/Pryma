@@ -15,11 +15,13 @@ import { hasBlockingModalOpen, initBlockingModalKeyGuard } from "./uiWidgets";
 import {
   setUiColorScheme,
   type DocumentNode,
+  type DocumentState,
   type Handedness,
   type LayerBadgeContributor,
   type LayerContextMenuContributor,
   type LayerContextSubmenu,
   type LayoutSlots,
+  type SerializedHistoryData,
   type UiColorScheme,
   type UpdateProvider,
 } from "./types";
@@ -70,6 +72,27 @@ export class PrymaHub {
 
   /** When true, a modal/floating editor (e.g. Levels) owns Cmd+Z / Cmd+Shift+Z locally. */
   isGlobalHistoryLocked = false;
+
+  /** Document codec registered by FileModule for decoupled Smart Object serialization. */
+  serializeDocumentFn?: (
+    state: DocumentState,
+    savedHistory?: SerializedHistoryData
+  ) => Promise<Uint8Array>;
+  deserializeDocumentFn?: (bytes: Uint8Array) => Promise<DocumentState>;
+
+  /** Callback registered by SmartObjectModule to commit a nested embedded tab back to its parent. */
+  saveSmartObjectTabFn?: (tabId: string) => Promise<boolean>;
+
+  /** Callback registered by SmartObjectModule to refresh a linked/embedded source cache on demand. */
+  refreshSmartObjectLayerFn?: (nodeId: string) => void;
+
+  /** Callback registered by SmartObjectModule to open the inspector for a Smart Object layer. */
+  openSmartObjectInspectorFn?: (nodeId: string) => void;
+
+  /** Synchronous getter for a Smart Object layer's current un-transformed source frame pixels. */
+  getSmartObjectFrameSyncFn?: (
+    nodeId: string
+  ) => { pixels: Uint32Array; width: number; height: number } | null;
 
   private readonly layerBadgeContributors = new Set<LayerBadgeContributor>();
   private readonly layerMenuContributors = new Set<LayerContextMenuContributor>();

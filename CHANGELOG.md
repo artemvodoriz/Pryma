@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Smart Objects (`mod-smart-object` — Embedded & Linked):** Non-destructive Smart Object layers backed by a shared `smartSources` pool serialized into an optional `SMRT` binary trailer in `.pryma` v2 (keeping files without Smart Objects byte-for-byte compatible).
+  - Supports **Embedded** `.pryma` sources (edited in a virtual nested tab with isolated internal Undo/Redo history; saving updates the parent source in one lightweight undoable step) and **Linked** external files (`.pryma`, `.png`, `.webp`, `.jpg`, `.gif`) using portable relative paths, cycle detection, cross-platform animated GIF (`gifDecoder.ts`) and WebP (`decode_webp_frames` in Rust via `image-webp`) decoding, and automatic reload on both in-app saves and external disk changes.
+  - **Shared / Synergy Source Groups:** Duplicating or re-linking the same file shares a single `sourceId` with a synced badge in `Layers`, plus `Make Unique`, `Sync Selected to Source`, and `Select All Synced`.
+  - **Per-Instance Sampling & Non-Destructive Free Transform (`Cmd/Ctrl+T`):** Each Smart Object instance stores its own `RotSprite`, `Nearest`, `Bilinear`, or `Bicubic` sampler and affine transform; `Move (V)` updates `smart.x / y` directly, and `Unpack to Folder` reframes layers accurately (preserving and shifting `Export Crop Zones` when only moved/adjusted, and dropping them when transformed via `Free Transform`, while carrying layer effects onto the unpacked folder).
+  - **Timeline Integration:** Animated Smart Objects insert as dedicated timeline tracks with `Source Range` binding to internal `Play Ranges`, `Animated | Freeze` playback mode, `1:1 | Sync FPS` timing, and non-destructive left/right clip trimming (`sourceStartFrame`) clamped to the source/range length in `Animated` mode (unlimited in `Freeze` mode).
+  - **Inspector, Placement & Menus:** Added the right-dock `Smart Object` flyout inspector, `File → Place Embedded… / Place Linked…`, drag-and-drop placement, `Layers` context menu actions (`Convert to Smart Object`, `Edit Source`, `Replace Source…`, `Relink…`, `Embed`, `Export & Link…`, `Unpack to Folder`, `Rasterize Smart Object`), and a prompt to choose between opening linked non-`.pryma` images in the external editor or in Pryma.
+- **Free Transform Context Menu & `Restore`:** Added a right-click context menu during `Free Transform` with `Flip Horizontal` and `Flip Vertical` for all layers, plus a transform-only `Restore` action (also available in the bottom HUD) for Smart Objects that resets deformations (`scale`, `angle`, `skew`, `flip`, `anchor`, `sampler`) while preserving prior `Move (V)` placement.
+
+### Changed
+- **Free Transform HUD & Default Sampler:** Replaced the four resampling buttons with a compact dropdown (`RotSprite | Nearest | Bilinear | Bicubic`) and standardized **`RotSprite`** as the default resampling mode across both regular Free Transform and Smart Objects.
+- **Shared Core Resampling (`src/core/resample.ts`):** Moved `RotSprite` / `Bicubic` resampling from `mod-transform` into `src/core/`, added premultiplied-alpha `Bilinear` sampling, and added `resampleSmartBuffer` with off-canvas `overscan` support.
+
+### Fixed
+- **Viewport Live Refresh on Layer Updates:** Marked the main canvas compositor dirty on `layer:updated` so Smart Object reloads, replacements, and inspector changes appear immediately inside the canvas without needing to nudge the layer.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

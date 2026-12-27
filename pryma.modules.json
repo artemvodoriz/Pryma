@@ -4,6 +4,7 @@
     "mod-viewport": true,
     "mod-rulers": true,
     "mod-layers": true,
+    "mod-smart-object": true,
     "mod-refboard": true,
     "mod-symmetry": true,
     "mod-crop-zones": true,

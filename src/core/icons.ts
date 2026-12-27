@@ -96,6 +96,18 @@ const ICON_DEFS = {
     tabler:
       '<path d="M4 4h10v6h-4v4h-6z" /><path d="M10 10h10v10h-10z" /><path d="M10 10h4v4h-4z" fill="none" stroke="none" />',
   },
+  smartObject: {
+    tabler:
+      '<path d="M12 3l8 4.5l0 9l-8 4.5l-8 -4.5l0 -9l8 -4.5" /><path d="M12 12l8 -4.5" /><path d="M12 12l0 9" /><path d="M12 12l-8 -4.5" />',
+  },
+  smartLinked: {
+    tabler:
+      '<path d="M9 15l6 -6" /><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464" /><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463" />',
+  },
+  smartShared: {
+    tabler:
+      '<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />',
+  },
   shapePanel: {
     tabler:
       '<path d="M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M15 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 15c0 -4 2 -8 8 -8" /><path d="M12 7h3" />',

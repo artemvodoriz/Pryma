@@ -36,7 +36,9 @@ import {
   getUiColors,
   hexToPacked,
   isInputFocused,
+  isSmartObjectLayer,
   lockEwResizeCursor,
+  resolveSmartObjectFrameBounds,
   resolveUiColor,
   setIcon,
   STORAGE_TIMELINE_HEIGHT_KEY,
@@ -1288,9 +1290,20 @@ export class TimelineModule implements PrymaModule {
     } else if (kind === "cel-reorder") {
       track.cels = reorderCel(track.cels, celId, origStart + frameDelta);
     } else if (kind === "cel-right") {
-      track.cels = resizeCelRight(track.cels, celId, origDuration + frameDelta);
+      const node = this.hub.doc.findNode(track.nodeId);
+      let maxDur: number | undefined;
+      if (isSmartObjectLayer(node) && node.smart.mode === "animated") {
+        const src = this.hub.doc.getSmartSource(node.smart.sourceId);
+        if (src) {
+          maxDur = resolveSmartObjectFrameBounds(src, node.smart, next.fps).maxParentDuration;
+        }
+      }
+      track.cels = resizeCelRight(track.cels, celId, origDuration + frameDelta, maxDur);
     } else if (kind === "cel-left") {
-      track.cels = resizeCelLeft(track.cels, celId, origStart + frameDelta);
+      const node = this.hub.doc.findNode(track.nodeId);
+      const isAnimSmart =
+        isSmartObjectLayer(node) && node.smart.mode === "animated";
+      track.cels = resizeCelLeft(track.cels, celId, origStart + frameDelta, isAnimSmart);
     }
 
     next.totalFrames = computeTimelineMaxFrame(next);

@@ -7,6 +7,7 @@ import {
   cloneSelectionLayerMasks,
   cloneSelectionOverscan,
   cloneShapeLayerData,
+  cloneSmartObjectInstance,
   compositeNodeTree,
   createDefaultEaseSide,
   createToggleSwitch,
@@ -23,6 +24,7 @@ import {
   isPointInSymmetrySector,
   isSelectionPixelSet,
   isShapeLayer,
+  isSmartObjectLayer,
   isTiledX,
   isTiledY,
   mapSymmetryPoints,
@@ -336,6 +338,7 @@ export class ToolsModule implements PrymaModule {
     before: Uint32Array;
     beforeOverscan?: LayerOverscan;
     beforeShape?: ShapeLayerData;
+    beforeSmart?: import("../../core").SmartObjectInstance;
     selectedItemIds?: string[];
     staticBaseUnified?: UnifiedLayerBuffer;
     floatingUnified?: UnifiedLayerBuffer;
@@ -4121,7 +4124,8 @@ export class ToolsModule implements PrymaModule {
     const canCropToLayer =
       canCopyToLayer &&
       !this.hub.doc.isNodeLocked(activeLayer!) &&
-      !isShapeLayer(activeLayer!);
+      !isShapeLayer(activeLayer!) &&
+      !isSmartObjectLayer(activeLayer!);
     const drawableTargets = this.getDrawableTargetLayers();
     const canPasteTarget =
       activeLayer !== null && drawableTargets.some((l) => l.id === activeLayer.id);
@@ -4892,6 +4896,7 @@ export class ToolsModule implements PrymaModule {
         ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
         : undefined,
       beforeShape: layer.shape ? cloneShapeLayerData(layer.shape) : undefined,
+      beforeSmart: layer.smart ? cloneSmartObjectInstance(layer.smart) : undefined,
       selectedItemIds: selectedShapeIds,
     }));
     const bounds = this.computeLayersBounds(
@@ -5086,6 +5091,10 @@ export class ToolsModule implements PrymaModule {
             );
       item.layer.pixels = shifted.pixels;
       item.layer.overscan = shifted.overscan;
+      if (item.beforeSmart && item.layer.smart) {
+        item.layer.smart.x = item.beforeSmart.x + dx;
+        item.layer.smart.y = item.beforeSmart.y + dy;
+      }
     }
     this.applyMovedCropZones(dx, dy);
     this.hub.doc.markDirty();
@@ -5153,10 +5162,13 @@ export class ToolsModule implements PrymaModule {
           beforePixels: item.before,
           beforeOverscan: item.beforeOverscan,
           beforeShape: item.beforeShape ? cloneShapeLayerData(item.beforeShape) : undefined,
+          beforeSmart: item.beforeSmart ? cloneSmartObjectInstance(item.beforeSmart) : undefined,
           afterPixels: new Uint32Array(item.layer.pixels),
           afterOverscan: cloneLayerOverscan(item.layer.overscan),
           afterShape: item.layer.shape ? cloneShapeLayerData(item.layer.shape) : undefined,
+          afterSmart: item.layer.smart ? cloneSmartObjectInstance(item.layer.smart) : undefined,
         }));
+        const hasSmart = snaps.some((s) => s.afterSmart);
         const cmd: Command = {
           id: crypto.randomUUID(),
           label: "Move Layer",
@@ -5167,6 +5179,10 @@ export class ToolsModule implements PrymaModule {
               if (s.afterShape) {
                 s.layer.shape = cloneShapeLayerData(s.afterShape);
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
+              }
+              if (s.afterSmart) {
+                s.layer.smart = cloneSmartObjectInstance(s.afterSmart);
+                this.hub.events.emit("smart-object:changed", { nodeId: s.layer.id });
               }
             }
             for (const z of zoneSnaps) {
@@ -5184,6 +5200,10 @@ export class ToolsModule implements PrymaModule {
                 s.layer.shape = cloneShapeLayerData(s.beforeShape);
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
               }
+              if (s.beforeSmart) {
+                s.layer.smart = cloneSmartObjectInstance(s.beforeSmart);
+                this.hub.events.emit("smart-object:changed", { nodeId: s.layer.id });
+              }
             }
             for (const z of zoneSnaps) {
               this.hub.doc.updateNodeProps(z.nodeId, {
@@ -5193,7 +5213,11 @@ export class ToolsModule implements PrymaModule {
             this.hub.doc.markDirty();
           },
         };
+        if (hasSmart) {
+          this.hub.events.emit("smart-object:changed", {});
+        }
         this.hub.history.pushExecuted(cmd);
+        this.moveLayers = [];
       } else {
         const snaps = this.moveLayers.map((item) => ({
           layer: item.layer,
@@ -5260,6 +5284,11 @@ export class ToolsModule implements PrymaModule {
         this.hub.doc.updateNodeProps(item.nodeId, {
           cropZone: cloneExportCropZone(item.before),
         });
+      }
+    }
+    for (const item of this.moveLayers) {
+      if (item.beforeSmart && item.layer.smart) {
+        item.layer.smart = cloneSmartObjectInstance(item.beforeSmart);
       }
     }
     this.isMoving = false;
@@ -5444,7 +5473,10 @@ export class ToolsModule implements PrymaModule {
     const hasLayerContent =
       layer !== null && this.hasSelectionContentInNode(layer);
     const lockedOrShape =
-      !layer || this.hub.doc.isNodeLocked(layer) || isShapeLayer(layer);
+      !layer ||
+      this.hub.doc.isNodeLocked(layer) ||
+      isShapeLayer(layer) ||
+      isSmartObjectLayer(layer);
     this.copyToLayerBtn.disabled = !hasLayerContent;
     this.cropToLayerBtn.disabled = lockedOrShape || !hasLayerContent;
     this.invertSelectionBtn.disabled = false;
@@ -5461,7 +5493,12 @@ export class ToolsModule implements PrymaModule {
     if (!state.hasSelection) return;
     const layer = this.hub.doc.getActiveLayer();
     if (!layer) return;
-    if (mode === "cut" && (this.hub.doc.isNodeLocked(layer) || isShapeLayer(layer))) {
+    if (
+      mode === "cut" &&
+      (this.hub.doc.isNodeLocked(layer) ||
+        isShapeLayer(layer) ||
+        isSmartObjectLayer(layer))
+    ) {
       return;
     }
 

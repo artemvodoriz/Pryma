@@ -17,9 +17,11 @@ import {
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
   normalizeShapeLayerData,
+  normalizeSmartObjectInstance,
   normalizeTiledMode,
   normalizeTiledOpacity,
   rasterizeShapeLayerData,
+  collectUsedSmartSourceIds,
   uint32ArraysEqual,
   type CompressedPixelBlob,
 } from "../../core";
@@ -38,6 +40,11 @@ import type {
   RulerSettings,
   SerializedHistoryData,
   ShapeLayerData,
+  SmartObjectFormat,
+  SmartObjectInstance,
+  SmartObjectPlayRangeMeta,
+  SmartObjectSource,
+  SmartObjectStatus,
   SymmetryPreset,
   SymmetrySource,
   SymmetryState,
@@ -46,6 +53,27 @@ import type {
   TimelinePlayRange,
   ViewportCamera,
 } from "../../core";
+
+interface SerializedSmartSource {
+  id: string;
+  name: string;
+  kind: "embedded" | "linked";
+  format: SmartObjectFormat;
+  naturalWidth: number;
+  naturalHeight: number;
+  frameCount: number;
+  fps: number;
+  playRanges: SmartObjectPlayRangeMeta[];
+  updatedAt: number;
+  prymaAssetId?: number;
+  byteLength?: number;
+  relativePath?: string;
+  absolutePath?: string;
+  lastModifiedMs?: number;
+  fileSize?: number;
+  status?: SmartObjectStatus;
+  errorMessage?: string;
+}
 
 interface SerializedLayer {
   kind: "layer";
@@ -61,6 +89,7 @@ interface SerializedLayer {
   hsb?: HsbEffect;
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
+  smart?: SmartObjectInstance;
   color?: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -119,6 +148,7 @@ interface PrymaManifestV1 {
   references?: ReferenceItem[];
   symmetry?: SymmetryState;
   fullCanvasExport?: ExportZoneSettings;
+  smartSources?: Record<string, SerializedSmartSource>;
   history?: SerializedHistoryData;
 }
 
@@ -127,6 +157,11 @@ const PRYM_MAGIC_1 = 0x52; // 'R'
 const PRYM_MAGIC_2 = 0x59; // 'Y'
 const PRYM_MAGIC_3 = 0x4d; // 'M'
 const PRYM_VERSION_2 = 2;
+const PRYM_FLAG_SMART_SOURCES = 0x01;
+const SMRT_MAGIC_0 = 0x53; // 'S'
+const SMRT_MAGIC_1 = 0x4d; // 'M'
+const SMRT_MAGIC_2 = 0x52; // 'R'
+const SMRT_MAGIC_3 = 0x54; // 'T'
 
 interface BlobEntry {
   pixels?: Uint32Array;
@@ -483,6 +518,45 @@ export async function serializePrymaDocument(
   savedHistory?: SerializedHistoryData
 ): Promise<Uint8Array> {
   const pool = new BlobPool();
+  const smartAssets: Uint8Array[] = [];
+  let serializedSmartSources: Record<string, SerializedSmartSource> | undefined;
+
+  if (state.smartSources) {
+    const usedIds = collectUsedSmartSourceIds(state.nodes);
+    const outMap: Record<string, SerializedSmartSource> = {};
+    for (const [id, src] of Object.entries(state.smartSources)) {
+      if (!usedIds.has(id)) continue;
+      let prymaAssetId: number | undefined;
+      if (src.kind === "embedded" && src.prymaBytes && src.prymaBytes.byteLength > 0) {
+        prymaAssetId = smartAssets.length;
+        smartAssets.push(src.prymaBytes);
+      }
+      outMap[id] = {
+        id: src.id,
+        name: src.name,
+        kind: src.kind,
+        format: src.format,
+        naturalWidth: src.naturalWidth,
+        naturalHeight: src.naturalHeight,
+        frameCount: src.frameCount,
+        fps: src.fps,
+        playRanges: src.playRanges.map((r) => ({ ...r })),
+        updatedAt: src.updatedAt,
+        ...(prymaAssetId !== undefined ? { prymaAssetId } : {}),
+        ...(src.byteLength !== undefined ? { byteLength: src.byteLength } : {}),
+        ...(src.relativePath ? { relativePath: src.relativePath } : {}),
+        ...(src.absolutePath ? { absolutePath: src.absolutePath } : {}),
+        ...(src.lastModifiedMs !== undefined ? { lastModifiedMs: src.lastModifiedMs } : {}),
+        ...(src.fileSize !== undefined ? { fileSize: src.fileSize } : {}),
+        status: src.status,
+        ...(src.errorMessage ? { errorMessage: src.errorMessage } : {}),
+      };
+    }
+    if (Object.keys(outMap).length > 0) {
+      serializedSmartSources = outMap;
+    }
+  }
+
   const manifest: PrymaManifestV1 = {
     prymaVersion: PRYM_VERSION_2,
     id: state.id,
@@ -526,6 +600,7 @@ export async function serializePrymaDocument(
     ...(state.fullCanvasExport
       ? { fullCanvasExport: cloneExportZoneSettings(state.fullCanvasExport) }
       : {}),
+    ...(serializedSmartSources ? { smartSources: serializedSmartSources } : {}),
     history: externalizeHistory(savedHistory, pool),
   };
 
@@ -553,6 +628,12 @@ export async function serializePrymaDocument(
   for (const b of encodedBlobs) {
     totalSize += 32 + b.compressed.byteLength;
   }
+  if (smartAssets.length > 0) {
+    totalSize += 8; // 'SMRT' + uint32 count
+    for (const asset of smartAssets) {
+      totalSize += 4 + asset.byteLength;
+    }
+  }
 
   const out = new Uint8Array(totalSize);
   const view = new DataView(out.buffer);
@@ -562,7 +643,7 @@ export async function serializePrymaDocument(
   out[3] = PRYM_MAGIC_3;
   out[4] = PRYM_VERSION_2;
   out[5] = compMethod;
-  out[6] = 0;
+  out[6] = smartAssets.length > 0 ? PRYM_FLAG_SMART_SOURCES : 0;
   out[7] = 0;
   view.setUint32(8, compressedManifest.byteLength, true);
   out.set(compressedManifest, 12);
@@ -587,6 +668,23 @@ export async function serializePrymaDocument(
     if (b.compressed.byteLength > 0) {
       out.set(b.compressed, offset);
       offset += b.compressed.byteLength;
+    }
+  }
+
+  if (smartAssets.length > 0) {
+    out[offset] = SMRT_MAGIC_0;
+    out[offset + 1] = SMRT_MAGIC_1;
+    out[offset + 2] = SMRT_MAGIC_2;
+    out[offset + 3] = SMRT_MAGIC_3;
+    view.setUint32(offset + 4, smartAssets.length, true);
+    offset += 8;
+    for (const asset of smartAssets) {
+      view.setUint32(offset, asset.byteLength, true);
+      offset += 4;
+      if (asset.byteLength > 0) {
+        out.set(asset, offset);
+        offset += asset.byteLength;
+      }
     }
   }
 
@@ -694,6 +792,28 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     });
   }
 
+  const smartAssets: Uint8Array[] = [];
+  if (
+    (bytes[6] & PRYM_FLAG_SMART_SOURCES) !== 0 &&
+    offset + 8 <= bytes.byteLength &&
+    bytes[offset] === SMRT_MAGIC_0 &&
+    bytes[offset + 1] === SMRT_MAGIC_1 &&
+    bytes[offset + 2] === SMRT_MAGIC_2 &&
+    bytes[offset + 3] === SMRT_MAGIC_3
+  ) {
+    const assetCount = view.getUint32(offset + 4, true);
+    offset += 8;
+    for (let i = 0; i < assetCount; i++) {
+      if (offset + 4 > bytes.byteLength) break;
+      const len = view.getUint32(offset, true);
+      offset += 4;
+      if (offset + len > bytes.byteLength) break;
+      // Copy slice so decoded source owns its own detached ArrayBuffer
+      smartAssets.push(new Uint8Array(bytes.subarray(offset, offset + len)));
+      offset += len;
+    }
+  }
+
   const [manifestBytes, decodedBlobs] = await Promise.all([
     decompressBytes(manifestSlice, compMethod),
     Promise.all(rawBlobs.map((b) => decodePixelBlob(b, compMethod))),
@@ -701,6 +821,49 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
 
   const parsed = JSON.parse(new TextDecoder().decode(manifestBytes)) as PrymaManifestV1;
   const expectedLen = parsed.width * parsed.height;
+
+  let smartSources: Record<string, SmartObjectSource> | undefined;
+  if (parsed.smartSources && typeof parsed.smartSources === "object") {
+    smartSources = {};
+    for (const [id, raw] of Object.entries(parsed.smartSources)) {
+      if (!raw || typeof raw !== "object") continue;
+      const asset =
+        typeof raw.prymaAssetId === "number" && smartAssets[raw.prymaAssetId]
+          ? smartAssets[raw.prymaAssetId]
+          : undefined;
+      smartSources[id] = {
+        id: raw.id || id,
+        name: raw.name || "Smart Object",
+        kind: raw.kind === "linked" ? "linked" : "embedded",
+        format: raw.format || "pryma",
+        naturalWidth: Math.max(1, Math.round(raw.naturalWidth || 1)),
+        naturalHeight: Math.max(1, Math.round(raw.naturalHeight || 1)),
+        frameCount: Math.max(1, Math.round(raw.frameCount || 1)),
+        fps: Math.max(1, Math.round(raw.fps || 12)),
+        playRanges: Array.isArray(raw.playRanges)
+          ? raw.playRanges.map((r) => ({
+              id: r.id,
+              name: r.name,
+              startFrame: r.startFrame,
+              endFrame: r.endFrame,
+              color: r.color,
+            }))
+          : [],
+        updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+        ...(asset ? { prymaBytes: asset, byteLength: asset.byteLength } : {}),
+        ...(raw.byteLength !== undefined && !asset ? { byteLength: raw.byteLength } : {}),
+        ...(raw.relativePath ? { relativePath: raw.relativePath } : {}),
+        ...(raw.absolutePath ? { absolutePath: raw.absolutePath } : {}),
+        ...(raw.lastModifiedMs !== undefined ? { lastModifiedMs: raw.lastModifiedMs } : {}),
+        ...(raw.fileSize !== undefined ? { fileSize: raw.fileSize } : {}),
+        status: raw.status ?? (raw.kind === "embedded" && !asset ? "missing" : "ok"),
+        ...(raw.errorMessage ? { errorMessage: raw.errorMessage } : {}),
+      };
+    }
+    if (Object.keys(smartSources).length === 0) {
+      smartSources = undefined;
+    }
+  }
 
   return {
     id: parsed.id || crypto.randomUUID(),
@@ -726,6 +889,7 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     ...(parsed.fullCanvasExport
       ? { fullCanvasExport: normalizeExportZoneSettings(parsed.fullCanvasExport) }
       : {}),
+    ...(smartSources ? { smartSources } : {}),
     savedHistory:
       parsed.history &&
       typeof parsed.history.index === "number" &&
@@ -957,6 +1121,7 @@ function serializeNodeV2(
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
       ...(node.shape ? { shape: node.shape } : {}),
+      ...(node.smart ? { smart: { ...node.smart } } : {}),
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
       timelineRole: node.timelineRole,
@@ -1022,6 +1187,10 @@ function deserializeNode(
     const normalizedShape = node.shape
       ? normalizeShapeLayerData(node.shape)
       : undefined;
+    const normalizedSmart =
+      node.smart && typeof node.smart.sourceId === "string"
+        ? normalizeSmartObjectInstance(node.smart)
+        : undefined;
 
     let pixels: Uint32Array;
     if (normalizedShape && docWidth > 0 && docHeight > 0) {
@@ -1088,6 +1257,7 @@ function deserializeNode(
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       ...(cropZone ? { cropZone } : {}),
       ...(normalizedShape ? { shape: normalizedShape } : {}),
+      ...(normalizedSmart ? { smart: normalizedSmart } : {}),
       color,
       isAnimated,
       timelineRole,

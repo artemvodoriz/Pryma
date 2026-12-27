@@ -7,6 +7,7 @@ import { cloneHsb, cloneLevels } from "./blendOps";
 import { cloneExportCropZone } from "./exportCropZone";
 import { cloneLayerOverscan } from "./layerOverscan";
 import { cloneShapeLayerData } from "./shapeMath";
+import { cloneSmartObjectInstance } from "./smartObject";
 import type {
   Command,
   DocumentNode,
@@ -136,6 +137,7 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
       hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
       cropZone: n.cropZone ? cloneExportCropZone(n.cropZone) : undefined,
       shape: n.shape ? cloneShapeLayerData(n.shape) : undefined,
+      smart: n.smart ? cloneSmartObjectInstance(n.smart) : undefined,
       color: n.color ?? null,
       isAnimated: n.isAnimated,
       timelineRole: n.timelineRole,
@@ -286,6 +288,7 @@ function rebuildNodesFromMeta(
       hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
       cropZone: meta.cropZone ? cloneExportCropZone(meta.cropZone) : undefined,
       shape: meta.shape ? cloneShapeLayerData(meta.shape) : undefined,
+      smart: meta.smart ? cloneSmartObjectInstance(meta.smart) : undefined,
       color: meta.color,
       isAnimated: meta.isAnimated,
       timelineRole: meta.timelineRole,

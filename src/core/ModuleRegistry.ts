@@ -114,6 +114,13 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     builtin: true,
     locked: false,
   },
+  "mod-smart-object": {
+    name: "Smart Objects",
+    description:
+      "Embedded and linked Smart Objects with shared synergy groups, Play Ranges, and per-instance samplers.",
+    builtin: true,
+    locked: false,
+  },
   "mod-symmetry": {
     name: "Symmetry",
     description: "Mirror and rotational symmetry sources for drawing and transforms.",

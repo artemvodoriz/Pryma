@@ -933,6 +933,8 @@ export class ViewportModule implements PrymaModule {
         this.scheduleRender();
       }),
       this.hub.events.on("layer:updated", () => {
+        this.needsComposite = true;
+        this.needsEraseBgComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
         this.scheduleRender();

@@ -5,6 +5,7 @@ import {
   cloneLayerOverscan,
   cloneShapeItem,
   cloneShapeLayerData,
+  cloneSmartObjectInstance,
   CURSOR_CROSSHAIR,
   CURSOR_MOVE,
   CURSOR_ROTATE,
@@ -19,6 +20,7 @@ import {
   isPointInSymmetrySector,
   isSelectionPixelSet,
   isShapeLayer,
+  isSmartObjectLayer,
   isTiledX,
   isTiledY,
   normalizeTiledMode,
@@ -40,6 +42,7 @@ import {
   type ShapeItem,
   type ShapeLayerData,
   type ShapeVec2,
+  type SmartObjectInstance,
   type SymmetrySource,
   type TiledMode,
   type ToolId,
@@ -50,12 +53,14 @@ import {
 } from "../../core";
 import {
   buildRotSpriteBuffer,
+  resampleSmartBuffer,
   sampleBicubic,
+  sampleBilinear,
   sampleRotSpriteMode,
   type RotSpriteBuffer,
 } from "./rotSprite";
 
-type TransformSamplingMode = "rotsprite" | "nearest" | "bicubic";
+type TransformSamplingMode = "rotsprite" | "nearest" | "bilinear" | "bicubic";
 
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type DragMode =
@@ -86,6 +91,12 @@ interface TransformLayerTarget {
   beforeOverscan: LayerOverscan | undefined;
   /** Present when transforming a non-destructive vector shape layer directly */
   beforeShape?: ShapeLayerData;
+  /** Present when transforming a non-destructive Smart Object instance directly */
+  beforeSmart?: SmartObjectInstance;
+  smartSrcPixels?: Uint32Array;
+  smartSrcW?: number;
+  smartSrcH?: number;
+  smartRotCache?: RotSpriteBuffer | null;
   /** When set, only these shape item IDs inside the shape layer are transformed */
   selectedItemIds?: string[];
   baseUnified: UnifiedLayerBuffer;
@@ -121,6 +132,10 @@ interface ActiveTransform {
   skewDisabled: boolean;
   /** Set when transforming a single primitive so move/rotate/scale/flip stay lossless. */
   singlePrimitiveItemId: string | null;
+  /** Restored when cancelling a Smart Object transform so global raster mode isn't altered. */
+  prevSamplingMode?: TransformSamplingMode;
+  /** World center of the Smart Object when Free Transform opened (preserves prior Move placement). */
+  smartOrigCenterW?: { x: number; y: number };
 }
 
 function computeCyclicSpan(
@@ -224,6 +239,8 @@ export class TransformModule implements PrymaModule {
   private anchorTriggerBtn!: HTMLButtonElement;
   private readonly anchorTriggerDots: HTMLElement[] = [];
   private anchorPopoverEl: HTMLElement | null = null;
+  private contextMenuEl: HTMLElement | null = null;
+  private contextMenuCleanup: (() => void) | null = null;
   private snapCheckbox!: HTMLInputElement;
   private widthInput!: HTMLInputElement;
   private aspectLinkBtn!: HTMLButtonElement;
@@ -237,7 +254,8 @@ export class TransformModule implements PrymaModule {
   private flipXBtn!: HTMLButtonElement;
   private flipYBtn!: HTMLButtonElement;
   private samplingMode: TransformSamplingMode = "rotsprite";
-  private readonly samplingButtons = new Map<TransformSamplingMode, HTMLButtonElement>();
+  private samplingSelect!: HTMLSelectElement;
+  private restoreBtn!: HTMLButtonElement;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -473,29 +491,45 @@ export class TransformModule implements PrymaModule {
         title: "Nearest-neighbor sampling",
       },
       {
+        mode: "bilinear",
+        label: "Bilinear",
+        title: "Bilinear smooth sampling",
+      },
+      {
         mode: "bicubic",
         label: "Bicubic",
         title: "Bicubic Mitchell-Netravali smooth sampling for soft brushes",
       },
     ];
+    this.samplingSelect = document.createElement("select");
+    this.samplingSelect.className = "pryma-layers-select";
+    this.samplingSelect.title = "Resampling method";
     for (const def of methods) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-btn-compact";
-      btn.textContent = def.label;
-      btn.title = def.title;
-      btn.classList.toggle("is-active", def.mode === this.samplingMode);
-      btn.addEventListener("click", () => {
-        if (this.samplingMode === def.mode) return;
-        this.samplingMode = def.mode;
-        for (const [mode, b] of this.samplingButtons) {
-          b.classList.toggle("is-active", mode === this.samplingMode);
-        }
-        this.applyPreview();
-      });
-      this.samplingButtons.set(def.mode, btn);
-      methodGroup.appendChild(btn);
+      const opt = document.createElement("option");
+      opt.value = def.mode;
+      opt.textContent = def.label;
+      opt.title = def.title;
+      this.samplingSelect.appendChild(opt);
     }
+    this.samplingSelect.value = this.samplingMode;
+    this.samplingSelect.addEventListener("change", () => {
+      const next = this.samplingSelect.value as TransformSamplingMode;
+      if (this.samplingMode === next) return;
+      this.samplingMode = next;
+      this.applyPreview();
+    });
+    methodGroup.appendChild(this.samplingSelect);
+
+    this.restoreBtn = document.createElement("button");
+    this.restoreBtn.type = "button";
+    this.restoreBtn.className = "pryma-btn-compact";
+    this.restoreBtn.textContent = "Restore";
+    this.restoreBtn.title =
+      "Restore Smart Object transform while preserving its Move position";
+    this.restoreBtn.style.display = "none";
+    this.restoreBtn.addEventListener("click", () => {
+      this.restoreSmartTransform();
+    });
 
     const applyBtn = document.createElement("button");
     applyBtn.type = "button";
@@ -523,6 +557,7 @@ export class TransformModule implements PrymaModule {
       syGroup,
       flipGroup,
       methodGroup,
+      this.restoreBtn,
       applyBtn,
       cancelBtn
     );
@@ -787,6 +822,16 @@ export class TransformModule implements PrymaModule {
       : this.hub.doc.getSelectedLayers()
     ).filter((l) => !this.hub.doc.isNodeLocked(l));
     if (layers.length === 0) return;
+
+    // Non-destructive Free Transform for a single Smart Object layer
+    if (
+      !state.hasSelection &&
+      layers.length === 1 &&
+      isSmartObjectLayer(layers[0])
+    ) {
+      this.startSmartObjectTransform(layers[0]);
+      return;
+    }
 
     const shapeTargets = layers.filter(
       (l): l is LayerNode & { shape: ShapeLayerData } => isShapeLayer(l)
@@ -1294,6 +1339,123 @@ export class TransformModule implements PrymaModule {
 
     this.sxGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
     this.syGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
+    this.restoreBtn.style.display = "none";
+    this.syncSamplingButtons();
+    this.localHistory = [];
+    this.localHistoryIndex = -1;
+    this.lastInsideClickAt = 0;
+    this.hudEl.style.display = "flex";
+    this.syncInputs();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private syncSamplingButtons(): void {
+    if (this.samplingSelect) {
+      this.samplingSelect.value = this.samplingMode;
+    }
+  }
+
+  private restoreSmartTransform(): void {
+    const cur = this.active;
+    if (!cur || cur.targets.length !== 1 || !cur.targets[0].beforeSmart) return;
+    const center =
+      cur.smartOrigCenterW ??
+      this.localToWorld(cur, cur.width / 2, cur.height / 2);
+    cur.width = cur.srcW;
+    cur.height = cur.srcH;
+    cur.anchorRatioX = 0.5;
+    cur.anchorRatioY = 0.5;
+    cur.x = center.x - cur.width / 2;
+    cur.y = center.y - cur.height / 2;
+    cur.angleDeg = 0;
+    cur.skewXDeg = 0;
+    cur.skewYDeg = 0;
+    cur.flipX = false;
+    cur.flipY = false;
+    cur.scalePercent = 100;
+    this.samplingMode = "rotsprite";
+    this.syncSamplingButtons();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private startSmartObjectTransform(
+    layer: LayerNode & { smart: SmartObjectInstance }
+  ): void {
+    const state = this.hub.doc.getState();
+    const docW = state.width;
+    const docH = state.height;
+    const frame = this.hub.getSmartObjectFrameSyncFn?.(layer.id) ?? null;
+
+    // Fall back to current cached canvas pixels using matching docW x docH
+    // so mismatched source dimensions can never shear or wrap rows.
+    const srcW = frame ? frame.width : docW;
+    const srcH = frame ? frame.height : docH;
+    const srcPixels = frame ? new Uint32Array(frame.pixels) : new Uint32Array(layer.pixels);
+
+    const inst = layer.smart;
+    const width = Math.max(1, Math.round(srcW * inst.scaleX));
+    const height = Math.max(1, Math.round(srcH * inst.scaleY));
+    const anchorRatioX = inst.anchorX;
+    const anchorRatioY = inst.anchorY;
+    const x = inst.x - anchorRatioX * width;
+    const y = inst.y - anchorRatioY * height;
+
+    const prevSamplingMode = this.samplingMode;
+    this.samplingMode = inst.sampler;
+    this.syncSamplingButtons();
+
+    this.active = {
+      targets: [
+        {
+          layerId: layer.id,
+          beforePixels: new Uint32Array(layer.pixels),
+          beforeOverscan: cloneLayerOverscan(layer.overscan),
+          beforeSmart: cloneSmartObjectInstance(inst),
+          smartSrcPixels: srcPixels,
+          smartSrcW: srcW,
+          smartSrcH: srcH,
+          smartRotCache: null,
+          baseUnified: buildUnifiedLayerBuffer(layer.pixels, layer.overscan, docW, docH),
+          branches: [],
+        },
+      ],
+      symmetry: null,
+      primarySector: 0,
+      docW,
+      docH,
+      origMinX: x,
+      origMinY: y,
+      srcW,
+      srcH,
+      x,
+      y,
+      width,
+      height,
+      angleDeg: inst.angleDeg,
+      skewXDeg: inst.skewXDeg,
+      skewYDeg: inst.skewYDeg,
+      flipX: inst.flipX,
+      flipY: inst.flipY,
+      anchorRatioX,
+      anchorRatioY,
+      aspectLocked: false,
+      aspectRatio: width / Math.max(1, height),
+      scalePercent: Math.round(((inst.scaleX + inst.scaleY) * 0.5) * 100),
+      skewDisabled: false,
+      singlePrimitiveItemId: null,
+      prevSamplingMode,
+    };
+    this.active.smartOrigCenterW = this.localToWorld(
+      this.active,
+      width / 2,
+      height / 2
+    );
+
+    this.sxGroupEl.style.display = "flex";
+    this.syGroupEl.style.display = "flex";
+    this.restoreBtn.style.display = "inline-flex";
     this.localHistory = [];
     this.localHistoryIndex = -1;
     this.lastInsideClickAt = 0;
@@ -1341,14 +1503,32 @@ export class TransformModule implements PrymaModule {
       beforePixels: Uint32Array;
       beforeOverscan: LayerOverscan | undefined;
       beforeShape?: ShapeLayerData;
+      beforeSmart?: SmartObjectInstance;
       afterPixels: Uint32Array;
       afterOverscan: LayerOverscan | undefined;
       afterShape?: ShapeLayerData;
+      afterSmart?: SmartObjectInstance;
     }> = [];
 
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
+      if (target.beforeSmart && node.smart) {
+        const afterSmart = cloneSmartObjectInstance(node.smart);
+        const afterPixels = new Uint32Array(node.pixels);
+        const afterOverscan = cloneLayerOverscan(node.overscan);
+        snaps.push({
+          layerId: target.layerId,
+          beforePixels: target.beforePixels,
+          beforeOverscan: target.beforeOverscan,
+          beforeSmart: cloneSmartObjectInstance(target.beforeSmart),
+          afterPixels,
+          afterOverscan,
+          afterSmart,
+        });
+        this.hub.events.emit("smart-object:changed", { nodeId: target.layerId });
+        continue;
+      }
       if (target.beforeShape && node.shape) {
         const afterShape = cloneShapeLayerData(node.shape)!;
         const afterPixels = rasterizeShapeLayerData(afterShape, tr.docW, tr.docH);
@@ -1402,6 +1582,10 @@ export class TransformModule implements PrymaModule {
               node.shape = cloneShapeLayerData(s.afterShape);
               events.emit("shapes:changed", { layerId: s.layerId });
             }
+            if (s.afterSmart) {
+              node.smart = cloneSmartObjectInstance(s.afterSmart);
+              events.emit("smart-object:changed", { nodeId: s.layerId });
+            }
           }
           doc.markDirty();
         },
@@ -1414,6 +1598,10 @@ export class TransformModule implements PrymaModule {
             if (s.beforeShape) {
               node.shape = cloneShapeLayerData(s.beforeShape);
               events.emit("shapes:changed", { layerId: s.layerId });
+            }
+            if (s.beforeSmart) {
+              node.smart = cloneSmartObjectInstance(s.beforeSmart);
+              events.emit("smart-object:changed", { nodeId: s.layerId });
             }
           }
           doc.markDirty();
@@ -1438,7 +1626,15 @@ export class TransformModule implements PrymaModule {
           node.shape = cloneShapeLayerData(target.beforeShape);
           this.hub.events.emit("shapes:changed", { layerId: target.layerId });
         }
+        if (target.beforeSmart) {
+          node.smart = cloneSmartObjectInstance(target.beforeSmart);
+          this.hub.events.emit("smart-object:changed", { nodeId: target.layerId });
+        }
       }
+    }
+    if (tr.prevSamplingMode) {
+      this.samplingMode = tr.prevSamplingMode;
+      this.syncSamplingButtons();
     }
     this.hub.events.emit("document:dirty", {});
     this.clearTransformState();
@@ -1446,6 +1642,7 @@ export class TransformModule implements PrymaModule {
 
   private clearTransformState(): void {
     this.closeAnchorPopover();
+    this.closeContextMenu();
     this.active = null;
     this.drag = null;
     this.localHistory = [];
@@ -1459,10 +1656,16 @@ export class TransformModule implements PrymaModule {
     if (!this.active) return;
     if (this.activeTool === "hand" || this.activeTool === "zoom") return;
     this.closeAnchorPopover();
+    this.closeContextMenu();
 
     const hit = this.hitTest(e.x, e.y);
-    if (e.button === 2 && hit.isAnchor) {
-      this.openAnchorPopover(e.clientX, e.clientY);
+    if (e.button === 2) {
+      this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+      if (hit.isAnchor) {
+        this.openAnchorPopover(e.clientX, e.clientY);
+      } else {
+        this.openContextMenu(e.clientX, e.clientY);
+      }
       return;
     }
     if (e.button !== 0) return;
@@ -1810,6 +2013,70 @@ export class TransformModule implements PrymaModule {
     if (!this.active) return;
     const tr = this.active;
 
+    // Fast synchronous non-destructive path for Smart Objects
+    if (tr.targets.length === 1 && tr.targets[0].beforeSmart) {
+      const target = tr.targets[0];
+      const node = this.hub.doc.findNode(target.layerId);
+      if (node && node.kind === "layer" && node.smart && target.smartSrcPixels) {
+        const srcW = target.smartSrcW ?? tr.srcW;
+        const srcH = target.smartSrcH ?? tr.srcH;
+        const aw = this.getAnchorWorld(tr);
+        const scaleX = Math.max(0.001, tr.width / Math.max(1, srcW));
+        const scaleY = Math.max(0.001, tr.height / Math.max(1, srcH));
+
+        node.smart.x = aw.x;
+        node.smart.y = aw.y;
+        node.smart.scaleX = scaleX;
+        node.smart.scaleY = scaleY;
+        node.smart.angleDeg = tr.angleDeg;
+        node.smart.skewXDeg = tr.skewXDeg;
+        node.smart.skewYDeg = tr.skewYDeg;
+        node.smart.flipX = tr.flipX;
+        node.smart.flipY = tr.flipY;
+        node.smart.anchorX = tr.anchorRatioX;
+        node.smart.anchorY = tr.anchorRatioY;
+        node.smart.sampler = this.samplingMode;
+
+        if (this.samplingMode === "rotsprite" && !target.smartRotCache) {
+          target.smartRotCache = buildRotSpriteBuffer(
+            target.smartSrcPixels,
+            srcW,
+            srcH
+          );
+        }
+
+        const rendered = resampleSmartBuffer(
+          target.smartSrcPixels,
+          srcW,
+          srcH,
+          tr.docW,
+          tr.docH,
+          {
+            x: aw.x,
+            y: aw.y,
+            scaleX,
+            scaleY,
+            angleDeg: tr.angleDeg,
+            skewXDeg: tr.skewXDeg,
+            skewYDeg: tr.skewYDeg,
+            flipX: tr.flipX,
+            flipY: tr.flipY,
+            anchorX: tr.anchorRatioX,
+            anchorY: tr.anchorRatioY,
+            sampler: this.samplingMode,
+          },
+          this.samplingMode === "rotsprite" ? target.smartRotCache ?? undefined : undefined
+        );
+        node.pixels = rendered.pixels;
+        node.overscan = rendered.overscan;
+      }
+
+      this.syncInputs(preserveFocusedInput);
+      this.hub.events.emit("document:dirty", {});
+      this.emitOverlayState();
+      return;
+    }
+
     const corners = [
       this.localToWorld(tr, 0, 0),
       this.localToWorld(tr, tr.width, 0),
@@ -1883,6 +2150,8 @@ export class TransformModule implements PrymaModule {
     const isPureMoveOrOrtho1x =
       isOrthoNoSkew && tr.width === tr.srcW && tr.height === tr.srcH;
     const tryRotSprite = this.samplingMode === "rotsprite" && !isOrthoNoSkew;
+    const tryBilinear =
+      this.samplingMode === "bilinear" && !isPureMoveOrOrtho1x;
     const tryBicubic =
       this.samplingMode === "bicubic" && !isPureMoveOrOrtho1x;
 
@@ -1987,6 +2256,9 @@ export class TransformModule implements PrymaModule {
                 stepYx,
                 stepYy
               );
+            } else if (tryBilinear) {
+              if (fx < -1 || fy < -1 || fx > sampleW + 1 || fy > sampleH + 1) continue;
+              src = sampleBilinear(samplePixels, sampleW, sampleH, fx, fy);
             } else if (tryBicubic) {
               if (fx < -1.5 || fy < -1.5 || fx > sampleW + 1.5 || fy > sampleH + 1.5) continue;
               src = sampleBicubic(samplePixels, sampleW, sampleH, fx, fy);
@@ -2538,6 +2810,97 @@ export class TransformModule implements PrymaModule {
     this.applyPreview();
     this.syncInputs();
     this.pushLocalSnapshot();
+  }
+
+  private closeContextMenu(): void {
+    if (this.contextMenuCleanup) {
+      this.contextMenuCleanup();
+      this.contextMenuCleanup = null;
+    }
+    if (this.contextMenuEl) {
+      this.contextMenuEl.remove();
+      this.contextMenuEl = null;
+    }
+  }
+
+  private openContextMenu(clientX: number, clientY: number): void {
+    this.closeContextMenu();
+    const tr = this.active;
+    if (!tr) return;
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-context-menu";
+    menu.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    menu.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+    const addItem = (label: string, onClick: () => void, title?: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-context-item";
+      if (title) btn.title = title;
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      btn.appendChild(lbl);
+      btn.addEventListener("click", () => {
+        this.closeContextMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    addItem("Flip Horizontal", () => {
+      if (!this.active) return;
+      this.active.flipX = !this.active.flipX;
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+
+    addItem("Flip Vertical", () => {
+      if (!this.active) return;
+      this.active.flipY = !this.active.flipY;
+      this.applyPreview();
+      this.pushLocalSnapshot();
+    });
+
+    const isSmart =
+      tr.targets.length === 1 && Boolean(tr.targets[0].beforeSmart);
+    if (isSmart) {
+      const div = document.createElement("div");
+      div.className = "pryma-context-divider";
+      menu.appendChild(div);
+      addItem(
+        "Restore",
+        () => this.restoreSmartTransform(),
+        "Restore Smart Object transform while preserving its Move position"
+      );
+    }
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - rect.width - 8, clientX));
+    const top = Math.max(8, Math.min(window.innerHeight - rect.height - 8, clientY));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    const onOutsideDown = (ev: PointerEvent) => {
+      if (!menu.contains(ev.target as Node)) {
+        this.closeContextMenu();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        this.closeContextMenu();
+      }
+    };
+    window.addEventListener("pointerdown", onOutsideDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+
+    this.contextMenuEl = menu;
+    this.contextMenuCleanup = () => {
+      window.removeEventListener("pointerdown", onOutsideDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }
 
   private openAnchorPopover(clientX: number, clientY: number): void {

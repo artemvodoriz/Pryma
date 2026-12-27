@@ -1,0 +1,1 @@
+export { SmartObjectModule } from "./SmartObjectModule";

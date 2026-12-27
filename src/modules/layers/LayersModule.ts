@@ -20,6 +20,7 @@ import {
   isDefaultLevels,
   isInputFocused,
   isShapeLayer,
+  cloneSmartObjectInstance,
   MASK_MODE_LABELS,
   nextShapeItemId,
   resolveUiColor,
@@ -320,6 +321,7 @@ export class LayersModule implements PrymaModule {
       this.hub.events.on("layer:added", refresh),
       this.hub.events.on("layer:removed", refresh),
       this.hub.events.on("layer:updated", refresh),
+      this.hub.events.on("smart-object:changed", refresh),
       this.hub.events.on("layer:reordered", refresh),
       this.hub.events.on("timeline:changed", refresh),
       this.hub.events.on("timeline:frame-changed", () => {
@@ -3763,6 +3765,7 @@ export class LayersModule implements PrymaModule {
         levels: node.levels ? { ...node.levels } : undefined,
         hsb: node.hsb ? { ...node.hsb } : undefined,
         cropZone: node.cropZone ? cloneExportCropZone(node.cropZone) : undefined,
+        ...(node.smart ? { smart: cloneSmartObjectInstance(node.smart) } : {}),
         color: node.color ?? null,
         isAnimated: node.isAnimated ?? false,
         timelineRole: node.timelineRole,

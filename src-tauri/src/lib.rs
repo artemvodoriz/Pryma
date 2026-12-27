@@ -1,4 +1,5 @@
 mod tablet_pressure;
+mod webp_decoder;
 mod webp_encoder;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,6 +223,69 @@ fn open_external_url(url: String) -> Result<(), String> {
   }
 }
 
+#[derive(serde::Serialize)]
+struct FileStatInfo {
+  modified_ms: u64,
+  size: u64,
+}
+
+#[tauri::command]
+fn stat_file(path: String) -> Result<Option<FileStatInfo>, String> {
+  match std::fs::metadata(&path) {
+    Ok(meta) => {
+      if !meta.is_file() {
+        return Ok(None);
+      }
+      let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+      Ok(Some(FileStatInfo {
+        modified_ms,
+        size: meta.len(),
+      }))
+    }
+    Err(_) => Ok(None),
+  }
+}
+
+#[tauri::command]
+fn decode_webp_frames(path: String) -> Result<tauri::ipc::Response, String> {
+  let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read WebP file: {e}"))?;
+  let packet = webp_decoder::decode_webp_packet(&bytes)?;
+  Ok(tauri::ipc::Response::new(packet))
+}
+
+#[tauri::command]
+fn open_file_externally(path: String) -> Result<(), String> {
+  #[cfg(target_os = "macos")]
+  {
+    std::process::Command::new("open")
+      .arg(&path)
+      .spawn()
+      .map_err(|e| format!("Failed to open file: {e}"))?;
+    return Ok(());
+  }
+  #[cfg(target_os = "windows")]
+  {
+    std::process::Command::new("cmd")
+      .args(["/C", "start", "", &path])
+      .spawn()
+      .map_err(|e| format!("Failed to open file: {e}"))?;
+    return Ok(());
+  }
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  {
+    std::process::Command::new("xdg-open")
+      .arg(&path)
+      .spawn()
+      .map_err(|e| format!("Failed to open file: {e}"))?;
+    return Ok(());
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
@@ -231,7 +295,10 @@ pub fn run() {
       write_pryma_file,
       write_binary_file,
       encode_animated_webp,
+      decode_webp_frames,
       read_pryma_file,
+      stat_file,
+      open_file_externally,
       read_clipboard_image,
       path_exists,
       reveal_in_file_manager,

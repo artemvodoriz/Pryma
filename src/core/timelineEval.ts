@@ -7,6 +7,7 @@ import type {
   TimelineHsbKey,
   TimelineLevelsKey,
   TimelineOpacityKey,
+  TimelineSmartTransformKey,
   TimelineTrack,
   TimelineTransformKey,
 } from "./types";
@@ -18,6 +19,13 @@ export interface TimelineNodeOverride {
   opacityOverride?: number;
   levelsOverride?: LevelsEffect;
   hsbOverride?: HsbEffect;
+  transformOverride?: {
+    scaleX: number;
+    scaleY: number;
+    angleDeg: number;
+    skewXDeg: number;
+    skewYDeg: number;
+  };
   hiddenByTimeline?: boolean;
 }
 
@@ -266,6 +274,69 @@ export function evaluateHsbAtFrame(
   };
 }
 
+export function evaluateSmartTransformAtFrame(
+  keyframes: TimelineSmartTransformKey[] | undefined,
+  frame: number
+): TimelineNodeOverride["transformOverride"] | null {
+  if (!keyframes || keyframes.length === 0) return null;
+  const sorted =
+    keyframes.length > 1
+      ? [...keyframes].sort((a, b) => a.frame - b.frame)
+      : keyframes;
+
+  if (frame <= sorted[0].frame) {
+    const k = sorted[0];
+    return {
+      scaleX: k.scaleX,
+      scaleY: k.scaleY,
+      angleDeg: k.angleDeg,
+      skewXDeg: k.skewXDeg,
+      skewYDeg: k.skewYDeg,
+    };
+  }
+  const last = sorted[sorted.length - 1];
+  if (frame >= last.frame) {
+    return {
+      scaleX: last.scaleX,
+      scaleY: last.scaleY,
+      angleDeg: last.angleDeg,
+      skewXDeg: last.skewXDeg,
+      skewYDeg: last.skewYDeg,
+    };
+  }
+
+  let prev = sorted[0];
+  let next = last;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    if (frame >= sorted[i].frame && frame <= sorted[i + 1].frame) {
+      prev = sorted[i];
+      next = sorted[i + 1];
+      break;
+    }
+  }
+
+  const span = next.frame - prev.frame;
+  if (span <= 0) {
+    return {
+      scaleX: prev.scaleX,
+      scaleY: prev.scaleY,
+      angleDeg: prev.angleDeg,
+      skewXDeg: prev.skewXDeg,
+      skewYDeg: prev.skewYDeg,
+    };
+  }
+  const rawT = (frame - prev.frame) / span;
+  const t = sampleCubicBezierEase(rawT, prev.outEase, next.inEase);
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+  return {
+    scaleX: lerp(prev.scaleX, next.scaleX),
+    scaleY: lerp(prev.scaleY, next.scaleY),
+    angleDeg: lerp(prev.angleDeg, next.angleDeg),
+    skewXDeg: lerp(prev.skewXDeg, next.skewXDeg),
+    skewYDeg: lerp(prev.skewYDeg, next.skewYDeg),
+  };
+}
+
 /**
  * Computes per-node non-destructive transform and opacity overrides at `timeline.currentFrame`.
  */
@@ -306,7 +377,8 @@ export function evaluateTimelineOverrides(
     const hasO = track.opacityKeyframes.length > 0;
     const hasL = Boolean(track.levelsKeyframes && track.levelsKeyframes.length > 0);
     const hasH = Boolean(track.hsbKeyframes && track.hsbKeyframes.length > 0);
-    if (!hasT && !hasO && !hasL && !hasH) continue;
+    const hasST = Boolean(track.transformKeyframes && track.transformKeyframes.length > 0);
+    if (!hasT && !hasO && !hasL && !hasH && !hasST) continue;
 
     const { dx, dy } = hasT
       ? evaluateTransformAtFrame(track.keyframes, frame)
@@ -318,6 +390,9 @@ export function evaluateTimelineOverrides(
     const hsbOverride = hasH
       ? evaluateHsbAtFrame(track.hsbKeyframes, frame) ?? undefined
       : undefined;
+    const transformOverride = hasST
+      ? evaluateSmartTransformAtFrame(track.transformKeyframes, frame) ?? undefined
+      : undefined;
 
     const rdx = Math.round(dx);
     const rdy = Math.round(dy);
@@ -328,7 +403,8 @@ export function evaluateTimelineOverrides(
       rdy !== 0 ||
       opacityOverride !== undefined ||
       levelsOverride !== undefined ||
-      hsbOverride !== undefined
+      hsbOverride !== undefined ||
+      transformOverride !== undefined
     ) {
       const prev = map.get(track.nodeId);
       map.set(track.nodeId, {
@@ -337,6 +413,7 @@ export function evaluateTimelineOverrides(
         opacityOverride,
         levelsOverride,
         hsbOverride,
+        transformOverride,
         hiddenByTimeline: prev?.hiddenByTimeline,
       });
     }

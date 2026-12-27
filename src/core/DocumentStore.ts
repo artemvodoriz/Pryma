@@ -27,6 +27,7 @@ import {
   createDefaultShapeLayerData,
   isShapeLayer,
 } from "./shapeMath";
+import { isSmartObjectLayer } from "./smartObject";
 import { rasterizeShapeLayerData } from "./shapeRasterizer";
 import {
   DEFAULT_GUIDE_COLOR,
@@ -37,6 +38,7 @@ import {
   normalizeGridGuidelineSteps,
   packRgba,
   type BlendMode,
+  type Command,
   type DocumentNode,
   type DocumentState,
   type DocumentTabInfo,
@@ -50,6 +52,7 @@ import {
   type PackedColor,
   type Rect,
   type RulerSettings,
+  type SmartObjectSource,
   type TimelineData,
   type TimelineLayerRole,
   type ViewportCamera,
@@ -64,6 +67,8 @@ interface OpenTab {
   filePath: string | null;
   history: HistorySnapshot;
   dirty: boolean;
+  smartParentTabId?: string | null;
+  smartSourceId?: string | null;
 }
 
 /**
@@ -144,6 +149,8 @@ export class DocumentStore {
       filePath: t.filePath,
       tabColor: t.state.tabColor ?? null,
       dirty: t.dirty,
+      smartParentTabId: t.smartParentTabId ?? null,
+      smartSourceId: t.smartSourceId ?? null,
     }));
   }
 
@@ -156,7 +163,162 @@ export class DocumentStore {
       filePath: t.filePath,
       tabColor: t.state.tabColor ?? null,
       dirty: t.dirty,
+      smartParentTabId: t.smartParentTabId ?? null,
+      smartSourceId: t.smartSourceId ?? null,
     };
+  }
+
+  getTabState(tabId: string): DocumentState | null {
+    const t = this.tabs.find((tab) => tab.id === tabId);
+    return t ? t.state : null;
+  }
+
+  getTabFilePath(tabId: string): string | null {
+    const t = this.tabs.find((tab) => tab.id === tabId);
+    return t ? t.filePath : null;
+  }
+
+  getAllOpenTabs(): Array<{
+    id: string;
+    state: DocumentState;
+    filePath: string | null;
+    dirty: boolean;
+    smartParentTabId: string | null;
+    smartSourceId: string | null;
+  }> {
+    return this.tabs.map((t) => ({
+      id: t.id,
+      state: t.state,
+      filePath: t.filePath,
+      dirty: t.dirty,
+      smartParentTabId: t.smartParentTabId ?? null,
+      smartSourceId: t.smartSourceId ?? null,
+    }));
+  }
+
+  markTabDirty(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.dirty) return;
+    tab.dirty = true;
+    this.emitTabsChanged();
+  }
+
+  markTabSaved(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || !tab.dirty) return;
+    tab.dirty = false;
+    this.emitTabsChanged();
+  }
+
+  /**
+   * Appends an already-applied command onto another open tab's isolated history
+   * stack (used when saving an embedded Smart Object back to its parent tab).
+   */
+  pushTabHistoryCommand(tabId: string, cmd: Command): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    if (this.activeTabId === tabId) {
+      this.history.execute(cmd);
+      return;
+    }
+    const maxLen = this.maxHistoryStepsFallback();
+    const stack = tab.history.stack.slice(0, tab.history.currentIndex + 1);
+    stack.push(cmd);
+    while (stack.length > maxLen) stack.shift();
+    tab.history = {
+      stack,
+      currentIndex: stack.length - 1,
+    };
+  }
+
+  private maxHistoryStepsFallback(): number {
+    return 50;
+  }
+
+  findSmartObjectTab(parentTabId: string, sourceId: string): string | null {
+    const found = this.tabs.find(
+      (t) => t.smartParentTabId === parentTabId && t.smartSourceId === sourceId
+    );
+    return found ? found.id : null;
+  }
+
+  openSmartObjectTab(
+    nextState: DocumentState,
+    parentTabId: string,
+    sourceId: string,
+    title: string
+  ): string {
+    const existingId = this.findSmartObjectTab(parentTabId, sourceId);
+    if (existingId) {
+      this.switchTab(existingId);
+      return existingId;
+    }
+
+    this.saveCurrentTabSnapshot();
+    this.history.clear();
+
+    // Give the virtual tab its own unique ID while preserving the inner state ID on save
+    const tabId = `smart:${parentTabId}:${sourceId}`;
+    nextState.name = title;
+
+    const tab: OpenTab = {
+      id: tabId,
+      state: nextState,
+      filePath: null,
+      history: this.history.snapshot(),
+      dirty: false,
+      smartParentTabId: parentTabId,
+      smartSourceId: sourceId,
+    };
+    this.tabs.push(tab);
+    this.activeTabId = tab.id;
+    this.state = nextState;
+    this.historyCache =
+      this.history.getSerializedHistoryLimit() > 0
+        ? snapshotStateCache(this.state)
+        : null;
+
+    if (nextState.savedHistory && nextState.savedHistory.steps.length > 0) {
+      const stack = nextState.savedHistory.steps.map((s) =>
+        reconstructCommand(this, s)
+      );
+      this.history.restore({
+        stack,
+        currentIndex: nextState.savedHistory.index,
+      });
+      tab.history = this.history.snapshot();
+      delete nextState.savedHistory;
+    }
+
+    this.emitTabsChanged();
+    this.emitDocumentActivated();
+    return tab.id;
+  }
+
+  getSmartSources(): Record<string, SmartObjectSource> {
+    if (!this.state.smartSources) {
+      this.state.smartSources = {};
+    }
+    return this.state.smartSources;
+  }
+
+  getSmartSource(sourceId: string): SmartObjectSource | undefined {
+    return this.state.smartSources?.[sourceId];
+  }
+
+  setSmartSource(source: SmartObjectSource): void {
+    if (!this.state.smartSources) {
+      this.state.smartSources = {};
+    }
+    this.state.smartSources[source.id] = source;
+  }
+
+  deleteSmartSource(sourceId: string): void {
+    if (!this.state.smartSources) return;
+    delete this.state.smartSources[sourceId];
+    if (Object.keys(this.state.smartSources).length === 0) {
+      delete this.state.smartSources;
+    }
   }
 
   markActiveDirty(): void {
@@ -547,14 +709,14 @@ export class DocumentStore {
     for (const id of selectedIds) {
       const node = this.findNode(id);
       if (!node) continue;
-      if (node.kind === "folder" || isShapeLayer(node)) {
+      if (node.kind === "folder" || isShapeLayer(node) || isSmartObjectLayer(node)) {
         hasBlockedSelection = true;
       } else {
         selectedLayers.push(node);
       }
     }
 
-    // Never draw into a folder's children or a shape layer implicitly
+    // Never draw into a folder's children, a shape layer, or a smart object implicitly
     if (hasBlockedSelection && selectedLayers.length === 0) {
       return [];
     }
@@ -575,6 +737,7 @@ export class DocumentStore {
         active &&
         active.kind === "layer" &&
         !isShapeLayer(active) &&
+        !isSmartObjectLayer(active) &&
         this.isLayerDrawableAtFrame(active, overrides)
       ) {
         return [active];
@@ -587,6 +750,7 @@ export class DocumentStore {
       active &&
       active.kind === "layer" &&
       !isShapeLayer(active) &&
+      !isSmartObjectLayer(active) &&
       this.isLayerDrawableAtFrame(active, overrides)
     ) {
       return [active];

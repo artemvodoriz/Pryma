@@ -184,6 +184,19 @@ export interface TimelineCel {
   startFrame: number;
   duration: number;
   isClone: boolean;
+  /** Non-destructive left-trim offset inside a Smart Object source clip. */
+  sourceStartFrame?: number;
+}
+
+export interface TimelineSmartTransformKey {
+  frame: number;
+  scaleX: number;
+  scaleY: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  inEase: TimelineEaseSide;
+  outEase: TimelineEaseSide;
 }
 
 export interface TimelineTransformKey {
@@ -225,6 +238,7 @@ export interface TimelineTrack {
   opacityKeyframes: TimelineOpacityKey[];
   levelsKeyframes?: TimelineLevelsKey[];
   hsbKeyframes?: TimelineHsbKey[];
+  transformKeyframes?: TimelineSmartTransformKey[];
 }
 
 export interface TimelinePlayRange {
@@ -600,14 +614,75 @@ export interface ShapeLayerData {
   items: ShapeItem[];
 }
 
+export type SmartObjectFormat = "pryma" | "png" | "webp" | "jpg" | "gif";
+export type SmartObjectSampler = "nearest" | "rotsprite" | "bilinear" | "bicubic";
+export type SmartObjectPlaybackMode = "animated" | "freeze";
+export type SmartObjectFpsMode = "match-frames" | "sync-fps";
+export type SmartObjectStatus = "ok" | "missing" | "cycle" | "error";
+
+export interface SmartObjectPlayRangeMeta {
+  id: string;
+  name: string;
+  startFrame: number;
+  endFrame: number;
+  color: string;
+}
+
+export interface SmartObjectSource {
+  id: string;
+  name: string;
+  kind: "embedded" | "linked";
+  format: SmartObjectFormat;
+  naturalWidth: number;
+  naturalHeight: number;
+  frameCount: number;
+  fps: number;
+  playRanges: SmartObjectPlayRangeMeta[];
+  updatedAt: number;
+  /** Raw `.pryma` v2 bytes for embedded sources (carries its own isolated history). */
+  prymaBytes?: Uint8Array;
+  byteLength?: number;
+  /** Path relative to the parent `.pryma` file directory (preferred for portability). */
+  relativePath?: string;
+  /** Absolute fallback path on disk for linked sources. */
+  absolutePath?: string;
+  lastModifiedMs?: number;
+  fileSize?: number;
+  status: SmartObjectStatus;
+  errorMessage?: string;
+}
+
+export interface SmartObjectInstance {
+  sourceId: string;
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  angleDeg: number;
+  skewXDeg: number;
+  skewYDeg: number;
+  flipX: boolean;
+  flipY: boolean;
+  anchorX: number;
+  anchorY: number;
+  sampler: SmartObjectSampler;
+  mode: SmartObjectPlaybackMode;
+  freezeFrame: number;
+  /** Optional ID of a Play Range inside the source `.pryma` document. */
+  sourceRangeId: string | null;
+  fpsMode: SmartObjectFpsMode;
+}
+
 export interface LayerNode extends BaseNode {
   kind: "layer";
-  /** Pixel buffer of size width * height (packed ABGR uint32). Serves as raster cache for shape layers. */
+  /** Pixel buffer of size width * height (packed ABGR uint32). Serves as raster cache for shape and smart object layers. */
   pixels: Uint32Array;
   /** Non-destructive off-canvas pixel storage preserved across crops */
   overscan?: LayerOverscan;
   /** Optional non-destructive vector shape definition for this layer */
   shape?: ShapeLayerData;
+  /** Optional non-destructive Smart Object instance definition for this layer */
+  smart?: SmartObjectInstance;
 }
 
 export interface FolderNode extends BaseNode {
@@ -685,6 +760,8 @@ export interface DocumentState {
   symmetry: SymmetryState;
   /** Optional export settings for Full Canvas export mode. */
   fullCanvasExport?: ExportZoneSettings;
+  /** Shared pool of embedded and linked Smart Object sources in this document. */
+  smartSources?: Record<string, SmartObjectSource>;
   /** Populated when loading a .pryma file that contains saved history */
   savedHistory?: SerializedHistoryData;
 }
@@ -766,6 +843,7 @@ export interface SerializedNodeMeta {
   hsb?: HsbEffect;
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
+  smart?: SmartObjectInstance;
   color: string | null;
   isAnimated?: boolean;
   timelineRole?: TimelineLayerRole;
@@ -954,6 +1032,9 @@ export interface DocumentTabInfo {
   filePath: string | null;
   tabColor: string | null;
   dirty: boolean;
+  /** Present when this tab edits an embedded Smart Object inside another tab. */
+  smartParentTabId?: string | null;
+  smartSourceId?: string | null;
 }
 
 export interface RightPanelConfig {
@@ -1366,6 +1447,12 @@ export interface CoreEventMap {
   "crop-zones:selected": { nodeId: string | null };
   "crop-zones:edit-mode": { nodeId: string | null; cursor?: string | null };
   "export:changed": Record<string, never>;
+  "smart-object:changed": { sourceId?: string; nodeId?: string };
+  "smart-object:open-source": { nodeId: string };
+  "smart-object:place-request": { kind: "embedded" | "linked" };
+  "smart-object:place-paths": { paths: string[]; kind?: "embedded" | "linked" };
+  "smart-object:convert-request": { nodeIds: string[] };
+  "smart-object:inspect": { nodeId: string };
   "layers:delete-active": Record<string, never>;
   "settings:color-scheme-changed": { scheme: UiColorScheme };
   "settings:handedness-changed": { handedness: Handedness };

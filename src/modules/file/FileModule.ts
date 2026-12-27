@@ -42,6 +42,8 @@ export class FileModule implements PrymaModule {
   private fileBtn: HTMLButtonElement | null = null;
   private saveMenuItem: HTMLButtonElement | null = null;
   private saveAsMenuItem: HTMLButtonElement | null = null;
+  private placeEmbeddedMenuItem: HTMLButtonElement | null = null;
+  private placeLinkedMenuItem: HTMLButtonElement | null = null;
   private menuCtrl: MenuDropdownController | null = null;
   private lastNewCanvasPos: { left: number; top: number } | null = null;
   private modalOverlay: HTMLElement | null = null;
@@ -52,11 +54,18 @@ export class FileModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
+    hub.serializeDocumentFn = (state, savedHistory) =>
+      serializePrymaDocument(state, savedHistory);
+    hub.deserializeDocumentFn = (bytes) => deserializePrymaDocument(bytes);
     this.mountDesktopMenuBar();
     this.bindEvents();
   }
 
   dispose(): void {
+    if (this.hub) {
+      this.hub.serializeDocumentFn = undefined;
+      this.hub.deserializeDocumentFn = undefined;
+    }
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -91,6 +100,24 @@ export class FileModule implements PrymaModule {
       void this.handleOpen();
     });
 
+    const placeSep = document.createElement("div");
+    placeSep.className = "pryma-menubar-sep";
+
+    this.placeEmbeddedMenuItem = this.createSimpleDropdownItem(
+      "Place Embedded...",
+      () => {
+        this.setDropdownOpen(false);
+        this.hub.events.emit("smart-object:place-request", { kind: "embedded" });
+      }
+    );
+    this.placeLinkedMenuItem = this.createSimpleDropdownItem(
+      "Place Linked...",
+      () => {
+        this.setDropdownOpen(false);
+        this.hub.events.emit("smart-object:place-request", { kind: "linked" });
+      }
+    );
+
     const sep = document.createElement("div");
     sep.className = "pryma-menubar-sep";
 
@@ -110,6 +137,9 @@ export class FileModule implements PrymaModule {
     this.dropdownEl.append(
       newItem,
       openItem,
+      placeSep,
+      this.placeEmbeddedMenuItem,
+      this.placeLinkedMenuItem,
       sep,
       this.saveMenuItem,
       this.saveAsMenuItem
@@ -144,6 +174,20 @@ export class FileModule implements PrymaModule {
     return btn;
   }
 
+  private createSimpleDropdownItem(
+    label: string,
+    onClick: () => void
+  ): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pryma-menubar-option";
+    const lblSpan = document.createElement("span");
+    lblSpan.textContent = label;
+    btn.append(lblSpan);
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
   private setDropdownOpen(open: boolean): void {
     this.menuCtrl?.setOpen(open);
   }
@@ -152,6 +196,8 @@ export class FileModule implements PrymaModule {
     const hasDoc = this.hub.doc.hasActiveDocument();
     if (this.saveMenuItem) this.saveMenuItem.disabled = !hasDoc;
     if (this.saveAsMenuItem) this.saveAsMenuItem.disabled = !hasDoc;
+    if (this.placeEmbeddedMenuItem) this.placeEmbeddedMenuItem.disabled = !hasDoc;
+    if (this.placeLinkedMenuItem) this.placeLinkedMenuItem.disabled = !hasDoc;
   }
 
   private bindEvents(): void {
@@ -478,6 +524,17 @@ export class FileModule implements PrymaModule {
         this.hub.doc.switchTab(targetTabId);
       }
       if (!this.hub.doc.hasActiveDocument()) return false;
+      const activeTabId = this.hub.doc.getActiveTabId();
+      const activeTabInfo = activeTabId ? this.hub.doc.getTabById(activeTabId) : null;
+      if (
+        !forceSaveAs &&
+        activeTabInfo?.smartParentTabId &&
+        activeTabInfo.smartSourceId &&
+        this.hub.saveSmartObjectTabFn
+      ) {
+        this.hub.events.emit("viewport:sync-camera", {});
+        return await this.hub.saveSmartObjectTabFn(activeTabInfo.id);
+      }
       this.hub.events.emit("viewport:sync-camera", {});
       const state = this.hub.doc.getState();
 

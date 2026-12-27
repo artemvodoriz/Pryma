@@ -14,6 +14,7 @@ import { LayersModule } from "./modules/layers";
 import { PreviewModule } from "./modules/preview";
 import { RefBoardModule } from "./modules/refboard";
 import { RulersModule } from "./modules/rulers";
+import { SmartObjectModule } from "./modules/smart-object";
 import { SymmetryModule } from "./modules/symmetry";
 import { TimelineModule } from "./modules/timeline";
 import { ToolsModule } from "./modules/tools";
@@ -38,6 +39,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new ColorModule());
   hub.registry.register(new DynamicPaletteModule());
   hub.registry.register(new LayersModule());
+  hub.registry.register(new SmartObjectModule());
   hub.registry.register(new RefBoardModule());
   hub.registry.register(new SymmetryModule());
   hub.registry.register(new CropZonesModule());

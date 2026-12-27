@@ -68,6 +68,11 @@ export function cloneTimelineData(data: TimelineData): TimelineData {
         inEase: { ...k.inEase },
         outEase: { ...k.outEase },
       })),
+      transformKeyframes: (t.transformKeyframes ?? []).map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
     })),
     playRanges: Array.isArray(data.playRanges)
       ? data.playRanges.map((r) => ({ ...r }))
@@ -93,6 +98,9 @@ export function computeTimelineMaxFrame(data: TimelineData): number {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
     for (const key of track.hsbKeyframes ?? []) {
+      if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
+    }
+    for (const key of track.transformKeyframes ?? []) {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
   }
@@ -789,11 +797,14 @@ export function reorderSelectedCelsGroup(
 
 /**
  * Resizes a cel's right edge (`duration`), rippling neighbors to the right only on collision.
+ * When `maxSourceDuration` is specified (for animated Smart Object clips), the right edge
+ * cannot expand past the remaining length of the active source or Play Range.
  */
 export function resizeCelRight(
   origCels: TimelineCel[],
   celId: string,
-  newDuration: number
+  newDuration: number,
+  maxSourceDuration?: number
 ): TimelineCel[] {
   const cels = origCels
     .map((c) => ({ ...c }))
@@ -802,7 +813,13 @@ export function resizeCelRight(
   if (idx === -1) return cels;
 
   const target = cels[idx];
-  target.duration = Math.max(1, Math.round(newDuration));
+  let nextDur = Math.max(1, Math.round(newDuration));
+  if (maxSourceDuration !== undefined && maxSourceDuration > 0) {
+    const inOffset = Math.max(0, Math.floor(target.sourceStartFrame ?? 0));
+    const maxAllowed = Math.max(1, Math.floor(maxSourceDuration - inOffset));
+    nextDur = Math.min(nextDur, maxAllowed);
+  }
+  target.duration = nextDur;
   let cursorEnd = target.startFrame + target.duration;
 
   for (let i = idx + 1; i < cels.length; i++) {
@@ -817,11 +834,15 @@ export function resizeCelRight(
 
 /**
  * Resizes a cel's left edge (`startFrame` + `duration`) up to the previous cel's end.
+ * When `trackSourceStart` is true (for animated Smart Object clips), trimming inward
+ * shifts `sourceStartFrame` forward and expanding outward restores trimmed frames back
+ * down to `0` without stretching past the source start.
  */
 export function resizeCelLeft(
   origCels: TimelineCel[],
   celId: string,
-  newStart: number
+  newStart: number,
+  trackSourceStart = false
 ): TimelineCel[] {
   const cels = origCels
     .map((c) => ({ ...c }))
@@ -830,15 +851,28 @@ export function resizeCelLeft(
   if (idx === -1) return cels;
 
   const target = cels[idx];
-  const origEnd = target.startFrame + Math.max(1, target.duration);
+  const origStart = target.startFrame;
+  const origEnd = origStart + Math.max(1, target.duration);
   const prevEnd =
     idx > 0
       ? cels[idx - 1].startFrame + Math.max(1, cels[idx - 1].duration)
       : 0;
-  const clampedStart = Math.max(prevEnd, Math.min(origEnd - 1, Math.round(newStart)));
+  let minStart = prevEnd;
+  if (trackSourceStart) {
+    const curIn = Math.max(0, Math.floor(target.sourceStartFrame ?? 0));
+    minStart = Math.max(prevEnd, origStart - curIn);
+  }
+  const clampedStart = Math.max(minStart, Math.min(origEnd - 1, Math.round(newStart)));
+  const delta = clampedStart - origStart;
 
   target.startFrame = clampedStart;
   target.duration = Math.max(1, origEnd - clampedStart);
+  if (trackSourceStart) {
+    target.sourceStartFrame = Math.max(
+      0,
+      Math.floor(target.sourceStartFrame ?? 0) + delta
+    );
+  }
   return cels;
 }
 
