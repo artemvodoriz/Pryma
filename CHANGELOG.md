@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- **Magic Wand Tool (`W`):** Color-based selection tool with `Replace`, `Add` (`Shift`), and `Subtract` (`Alt`) modes, adjustable `Tolerance` (`0–255`), `Contiguous` toggle (with temporary `Cmd/Ctrl` inversion), transparency selection, full support for `Symmetry`, `Tiled Mode`, and `Draw Off-Canvas`, and multi-layer selection using independent per-layer masks across move, transform, delete, copy, crop, and drawing operations.
+- **Golden Ratio Composition Guides (`Viewport → Golden`):** Non-destructive composition overlay saved per document (`.pryma`) with five modes: **Golden Spiral**, **Subdivisions**, **Phi Grid**, **Golden Triangles**, and **Rule of Thirds**. Spiral and Subdivisions preserve exact `1 : φ` proportions with true circular quarter-arcs and focus points, while Phi Grid, Triangles (with `90°` perpendiculars), and Thirds adapt accurately to any rectangle. Includes `Fit to Canvas`, orientation/flip controls (`90°`, `Flip H`, `Flip V`), optional `Gold Shimmer` sweep, and **`Edit Frame on Canvas`** mode with arrow nudging (`1px`, or `10px` with `Shift`), `Shift` axis locking (`Cmd/Ctrl+Shift` for `45°`), and isolated local Undo/Redo.
+- **Tiled / Seamless Mode (`Viewport → Tiled`):** Real-time tiled canvas preview (`Off`, `X`, `Y`, `X + Y`) with adjustable surrounding tile opacity and optional center-tile border. Seamless wrapping works across drawing brushes, `Bucket Fill` / `Replace`, selections, eyedropper, `Symmetry`, cyclic `Move`, and `Free Transform`.
+- **Floating Preview Window (`Cmd/Ctrl + Shift + P`):** Resizable floating preview with `Static` and independent `Anim` playback (following the active timeline `Play Range` or a custom selection), smooth scroll zoom (`25%–3200%`), exact pixel-step `− / +` and `Fit` controls, canvas panning/recentering, and background/border options in its context menu.
+- **Selection Context Menu & Quick-Action Bar:** Right-click menu and bottom action bar for `Marquee`, `Lasso`, and `Magic Wand` with `Deselect`, `Invert Selection`, `Copy`, `Paste` into selection (from internal or system clipboard), `Free Transform`, `Copy to Layer`, `Crop to Layer`, and `Delete`.
+- **Automated itch.io Publishing:** Added GitHub Actions publishing to itch.io via `butler` alongside GitHub Releases.
+
+### Changed
+- **Airbrush Pen Pressure:** Changed Airbrush stylus dynamics to scale **opacity** instead of brush size, keeping the selected size fixed while modulating opacity with pressure.
+- **Export Crop Zones:** Added edge resizing in Fixed mode, exact anchor alignment, live numeric input preview, and raised the maximum export scale factor to `100×`.
+- **Branding & Gallery:** Updated platform app icons, added the Pryma logo to Gallery, pinned `+ New Canvas` as the first Gallery card, and updated the Airbrush tool icon (attributed in `THIRD_PARTY_NOTICES.md`).
+
+### Fixed
+- **Crop Anchors & Symmetry:** Preserved exact anchor symmetry during live width/height edits in `Crop` and shifted symmetry axes together with the canvas when committing a crop.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
