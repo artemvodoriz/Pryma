@@ -1,4 +1,10 @@
-import type { LayerNode, LayerOverscan, Rect } from "./types";
+import type {
+  LayerNode,
+  LayerOverscan,
+  LayerSelectionMask,
+  Rect,
+  SelectionOverscan,
+} from "./types";
 
 export interface UnifiedLayerBuffer {
   minX: number;
@@ -269,4 +275,260 @@ export function syncUnifiedToLayer(
   } else {
     layer.overscan = undefined;
   }
+}
+
+export interface UnifiedSelectionBuffer {
+  minX: number;
+  minY: number;
+  width: number;
+  height: number;
+  mask: Uint8Array;
+}
+
+export function cloneSelectionOverscan(
+  overscan?: SelectionOverscan
+): SelectionOverscan | undefined {
+  if (!overscan) return undefined;
+  return {
+    offsetX: overscan.offsetX,
+    offsetY: overscan.offsetY,
+    width: overscan.width,
+    height: overscan.height,
+    mask: new Uint8Array(overscan.mask),
+  };
+}
+
+export function isSelectionPixelSet(
+  mask: Uint8Array,
+  overscan: SelectionOverscan | undefined,
+  docW: number,
+  docH: number,
+  wx: number,
+  wy: number
+): boolean {
+  if (wx >= 0 && wy >= 0 && wx < docW && wy < docH) {
+    return mask[wy * docW + wx] !== 0;
+  }
+  if (!overscan) return false;
+  const ox = wx + overscan.offsetX;
+  const oy = wy + overscan.offsetY;
+  if (ox < 0 || oy < 0 || ox >= overscan.width || oy >= overscan.height) {
+    return false;
+  }
+  return overscan.mask[oy * overscan.width + ox] !== 0;
+}
+
+export function buildUnifiedSelectionBuffer(
+  mask: Uint8Array,
+  overscan: SelectionOverscan | undefined,
+  docW: number,
+  docH: number
+): UnifiedSelectionBuffer {
+  const ovMinX = overscan ? -overscan.offsetX : 0;
+  const ovMinY = overscan ? -overscan.offsetY : 0;
+  const ovMaxX = overscan ? ovMinX + overscan.width : docW;
+  const ovMaxY = overscan ? ovMinY + overscan.height : docH;
+
+  const uMinX = Math.min(0, ovMinX);
+  const uMinY = Math.min(0, ovMinY);
+  const uMaxX = Math.max(docW, ovMaxX);
+  const uMaxY = Math.max(docH, ovMaxY);
+  const uW = uMaxX - uMinX;
+  const uH = uMaxY - uMinY;
+  const unified = new Uint8Array(uW * uH);
+
+  if (overscan) {
+    for (let y = 0; y < overscan.height; y++) {
+      const dstY = ovMinY - uMinY + y;
+      const srcRow = y * overscan.width;
+      const dstRow = dstY * uW + (ovMinX - uMinX);
+      unified.set(
+        overscan.mask.subarray(srcRow, srcRow + overscan.width),
+        dstRow
+      );
+    }
+  }
+
+  for (let y = 0; y < docH; y++) {
+    const dstY = -uMinY + y;
+    const srcRow = y * docW;
+    const dstRow = dstY * uW + -uMinX;
+    unified.set(mask.subarray(srcRow, srcRow + docW), dstRow);
+  }
+
+  return { minX: uMinX, minY: uMinY, width: uW, height: uH, mask: unified };
+}
+
+export function extractSelectionWindowFromUnified(
+  unified: UnifiedSelectionBuffer,
+  rect: Rect
+): { mask: Uint8Array; overscan: SelectionOverscan | undefined } {
+  const nextMask = new Uint8Array(rect.w * rect.h);
+  for (let ny = 0; ny < rect.h; ny++) {
+    const uy = rect.y - unified.minY + ny;
+    if (uy < 0 || uy >= unified.height) continue;
+    for (let nx = 0; nx < rect.w; nx++) {
+      const ux = rect.x - unified.minX + nx;
+      if (ux < 0 || ux >= unified.width) continue;
+      if (unified.mask[uy * unified.width + ux] !== 0) {
+        nextMask[ny * rect.w + nx] = 1;
+      }
+    }
+  }
+
+  let minOutX = Infinity;
+  let minOutY = Infinity;
+  let maxOutX = -Infinity;
+  let maxOutY = -Infinity;
+  let hasOutside = false;
+
+  for (let uy = 0; uy < unified.height; uy++) {
+    const worldY = unified.minY + uy;
+    const outY = worldY < rect.y || worldY >= rect.y + rect.h;
+    const rowOff = uy * unified.width;
+    for (let ux = 0; ux < unified.width; ux++) {
+      if (unified.mask[rowOff + ux] === 0) continue;
+      const worldX = unified.minX + ux;
+      if (outY || worldX < rect.x || worldX >= rect.x + rect.w) {
+        hasOutside = true;
+      }
+      if (worldX < minOutX) minOutX = worldX;
+      if (worldX > maxOutX) maxOutX = worldX;
+      if (worldY < minOutY) minOutY = worldY;
+      if (worldY > maxOutY) maxOutY = worldY;
+    }
+  }
+
+  if (!hasOutside) {
+    return { mask: nextMask, overscan: undefined };
+  }
+
+  const trimMinX = Math.min(minOutX, rect.x);
+  const trimMinY = Math.min(minOutY, rect.y);
+  const trimMaxX = Math.max(maxOutX + 1, rect.x + rect.w);
+  const trimMaxY = Math.max(maxOutY + 1, rect.y + rect.h);
+  const trimW = trimMaxX - trimMinX;
+  const trimH = trimMaxY - trimMinY;
+  const trimmed = new Uint8Array(trimW * trimH);
+
+  for (let y = trimMinY; y < trimMaxY; y++) {
+    const uy = y - unified.minY;
+    if (uy < 0 || uy >= unified.height) continue;
+    const dstRow = (y - trimMinY) * trimW;
+    const srcRow = uy * unified.width;
+    for (let x = trimMinX; x < trimMaxX; x++) {
+      const ux = x - unified.minX;
+      if (ux >= 0 && ux < unified.width && unified.mask[srcRow + ux] !== 0) {
+        trimmed[dstRow + (x - trimMinX)] = 1;
+      }
+    }
+  }
+
+  return {
+    mask: nextMask,
+    overscan: {
+      offsetX: -trimMinX,
+      offsetY: -trimMinY,
+      width: trimW,
+      height: trimH,
+      mask: trimmed,
+    },
+  };
+}
+
+export function cloneLayerSelectionMask(
+  entry: LayerSelectionMask
+): LayerSelectionMask {
+  return {
+    mask: new Uint8Array(entry.mask),
+    overscan: cloneSelectionOverscan(entry.overscan),
+  };
+}
+
+export function cloneSelectionLayerMasks(
+  map?: Map<string, LayerSelectionMask>
+): Map<string, LayerSelectionMask> | undefined {
+  if (!map || map.size === 0) return undefined;
+  const out = new Map<string, LayerSelectionMask>();
+  for (const [layerId, entry] of map) {
+    out.set(layerId, cloneLayerSelectionMask(entry));
+  }
+  return out;
+}
+
+export function getLayerSelectionMask(
+  selectionMask: Uint8Array,
+  selectionOverscan: SelectionOverscan | undefined,
+  selectionLayerMasks: Map<string, LayerSelectionMask> | undefined,
+  layerId: string
+): LayerSelectionMask {
+  const entry = selectionLayerMasks?.get(layerId);
+  if (entry) return entry;
+  return { mask: selectionMask, overscan: selectionOverscan };
+}
+
+export function selectionLayerMasksEqual(
+  a: Map<string, LayerSelectionMask> | undefined,
+  b: Map<string, LayerSelectionMask> | undefined,
+  docW: number,
+  docH: number
+): boolean {
+  const aSize = a?.size ?? 0;
+  const bSize = b?.size ?? 0;
+  if (aSize !== bSize) return false;
+  if (aSize === 0) return true;
+  for (const [layerId, aEntry] of a!) {
+    const bEntry = b!.get(layerId);
+    if (!bEntry) return false;
+    if (
+      !selectionMasksEqual(
+        aEntry.mask,
+        aEntry.overscan,
+        bEntry.mask,
+        bEntry.overscan,
+        docW,
+        docH
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function selectionMasksEqual(
+  aMask: Uint8Array,
+  aOv: SelectionOverscan | undefined,
+  bMask: Uint8Array,
+  bOv: SelectionOverscan | undefined,
+  docW: number,
+  docH: number
+): boolean {
+  if (aMask.length !== bMask.length) return false;
+  for (let i = 0; i < aMask.length; i++) {
+    if ((aMask[i] !== 0) !== (bMask[i] !== 0)) return false;
+  }
+  if (!aOv && !bOv) return true;
+  const minX = Math.min(aOv ? -aOv.offsetX : 0, bOv ? -bOv.offsetX : 0);
+  const minY = Math.min(aOv ? -aOv.offsetY : 0, bOv ? -bOv.offsetY : 0);
+  const maxX = Math.max(
+    aOv ? -aOv.offsetX + aOv.width : docW,
+    bOv ? -bOv.offsetX + bOv.width : docW
+  );
+  const maxY = Math.max(
+    aOv ? -aOv.offsetY + aOv.height : docH,
+    bOv ? -bOv.offsetY + bOv.height : docH
+  );
+  for (let y = minY; y < maxY; y++) {
+    for (let x = minX; x < maxX; x++) {
+      if (x >= 0 && y >= 0 && x < docW && y < docH) continue;
+      if (
+        isSelectionPixelSet(aMask, aOv, docW, docH, x, y) !==
+        isSelectionPixelSet(bMask, bOv, docW, docH, x, y)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }

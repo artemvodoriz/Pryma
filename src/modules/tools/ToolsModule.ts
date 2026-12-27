@@ -4,6 +4,8 @@ import {
   buildUnifiedLayerBuffer,
   cloneExportCropZone,
   cloneLayerOverscan,
+  cloneSelectionLayerMasks,
+  cloneSelectionOverscan,
   cloneShapeLayerData,
   compositeNodeTree,
   createDefaultEaseSide,
@@ -14,10 +16,13 @@ import {
   extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
+  getLayerSelectionMask,
   getSymmetrySectorIndex,
   getTiledRangeBounds,
   isInsideTiledPreviewBounds,
   isPointInSymmetrySector,
+  isSelectionPixelSet,
+  isShapeLayer,
   isTiledX,
   isTiledY,
   mapSymmetryPoints,
@@ -27,14 +32,16 @@ import {
   rasterizeShapeLayerData,
   sampleRawLayerPixel,
   sampleReferenceColorAt,
+  selectionLayerMasksEqual,
+  selectionMasksEqual,
   setIcon,
   shiftLayerNonDestructive,
   shiftLayerTiled,
-  shiftMaskTiled,
   STORAGE_PRESSURE_PREFS_KEY,
   syncUnifiedToLayer,
   translateShapeItem,
   translateShapeLayerData,
+  trimOpaquePixelBuffer,
   unpackRgba,
   wrapTileCoord,
   wrapTilePoint,
@@ -47,12 +54,14 @@ import {
   type IconId,
   type LayerNode,
   type LayerOverscan,
+  type LayerSelectionMask,
   type MoveOverlayState,
   type PackedColor,
   type PixelPatch,
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type SelectionOverscan,
   type ShapeLayerData,
   type SymmetrySource,
   type TiledMode,
@@ -81,6 +90,7 @@ import {
 } from "./pixelOps";
 import {
   computeEffectiveBrushSize,
+  computeEffectiveOpacity,
   lerpBrushSize,
   loadPressurePrefs,
   normalizePressure,
@@ -91,11 +101,15 @@ import {
 import {
   buildLassoMask,
   buildRectMask,
-  combineSelectionMasks,
+  buildWandMask,
+  combineSelectionWithLayers,
   createMoveCommand,
   createSelectionCommand,
   normalizeRect,
+  shiftSelectionLayerMasksTiled,
+  shiftSelectionResultTiled,
   type SelectionMode,
+  type WandTargetLayer,
 } from "./selectionOps";
 
 interface ToolButtonDef {
@@ -113,6 +127,7 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "move", badge: "V", title: "Move (V)" },
   { id: "marquee", badge: "M", title: "Rectangular Marquee (M)" },
   { id: "lasso", badge: "L", title: "Lasso (L)" },
+  { id: "wand", badge: "W", title: "Magic Wand (W)" },
   { id: "shapes", badge: "U", title: "Shapes (U)" },
   { id: "pen", badge: "P", title: "Pen (P)" },
   { id: "crop", badge: "C", title: "Crop (C)" },
@@ -127,6 +142,7 @@ const MIRRORABLE_TOOL_ICONS = new Set<ToolId>([
   "bucket",
   "eyedropper",
   "lasso",
+  "wand",
   "pen",
   "zoom",
 ]);
@@ -214,6 +230,11 @@ export class ToolsModule implements PrymaModule {
   private selectionHudEl!: HTMLElement;
   private cropToLayerBtn!: HTMLButtonElement;
   private copyToLayerBtn!: HTMLButtonElement;
+  private invertSelectionBtn!: HTMLButtonElement;
+  private transformSelectionBtn!: HTMLButtonElement;
+  private deleteSelectionBtn!: HTMLButtonElement;
+  private selectionContextMenu: HTMLElement | null = null;
+  private selectionMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
   private brushContextMenu: HTMLElement | null = null;
   private brushMenuOutsideHandler: ((e: PointerEvent) => void) | null = null;
 
@@ -259,9 +280,12 @@ export class ToolsModule implements PrymaModule {
   private strokeIsShiftClickLine = false;
   private strokeLastPoint: Point = { x: 0, y: 0 };
   private strokeLastEffectiveSize = 1;
+  private strokeOriginOpacity = 100;
+  private strokeLastEffectiveOpacity = 100;
   private strokePressureActive = false;
   private strokeRawPressure = 1;
   private lastEmittedPressureSize: number | null = null;
+  private lastEmittedPressureOpacity: number | null = null;
   private strokeRawPath: Point[] = [];
   private strokeDirty: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
   private lastStrokeEnd: { targetKey: string; point: Point } | null = null;
@@ -282,6 +306,11 @@ export class ToolsModule implements PrymaModule {
 
   private polygonalLasso = false;
   private polyLassoSwitch!: ToggleSwitchHandle;
+  private wandContiguous = true;
+  private wandContiguousSwitch!: ToggleSwitchHandle;
+  private wandTolerance = 0;
+  private wandToleranceGroup!: HTMLElement;
+  private wandToleranceInput!: HTMLInputElement;
   // Active selection drag state (M / L)
   private isSelecting = false;
   private isPolygonalSelecting = false;
@@ -308,6 +337,8 @@ export class ToolsModule implements PrymaModule {
     beforeOverscan?: LayerOverscan;
     beforeShape?: ShapeLayerData;
     selectedItemIds?: string[];
+    staticBaseUnified?: UnifiedLayerBuffer;
+    floatingUnified?: UnifiedLayerBuffer;
   }> = [];
   private moveCropZones: Array<{
     nodeId: string;
@@ -320,10 +351,9 @@ export class ToolsModule implements PrymaModule {
   }> = [];
   private moveFolderFrame = 0;
   private moveFolderBeforeTl: TimelineData | null = null;
-  private moveStaticBase: Uint32Array | null = null;
-  private moveStaticBaseUnified: UnifiedLayerBuffer | null = null;
-  private moveFloating: Uint32Array | null = null;
   private moveMaskBefore: Uint8Array | null = null;
+  private moveOverscanBefore: SelectionOverscan | undefined = undefined;
+  private moveLayerMasksBefore: Map<string, LayerSelectionMask> | undefined = undefined;
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -366,6 +396,7 @@ export class ToolsModule implements PrymaModule {
   dispose(): void {
     this.stopAirbrushTimer();
     this.closeBrushContextMenu();
+    this.closeSelectionContextMenu();
     this.shapesPanel.dispose();
     this.shapeTools.dispose();
     this.hotkeys.dispose();
@@ -543,7 +574,7 @@ export class ToolsModule implements PrymaModule {
     this.pressureSwitch = createToggleSwitch({
       label: "Pressure",
       checked: this.getPressureEnabledForTool(this.activeTool),
-      title: "Scale brush size with pen pressure (max = current Size)",
+      title: this.getPressureTooltipForTool(this.activeTool),
       onChange: (checked) => {
         const target = this.isTemporaryTool ? this.primaryTool : this.activeTool;
         this.setPressureEnabledForTool(target, checked);
@@ -628,6 +659,7 @@ export class ToolsModule implements PrymaModule {
         this.selectionMode = def.mode;
         this.syncSelectionModeButtons();
         this.emitLassoState();
+        this.emitWandState();
       });
       this.selModeButtons.set(def.mode, btn);
       this.selModeGroup.appendChild(btn);
@@ -640,6 +672,37 @@ export class ToolsModule implements PrymaModule {
       title: "Polygonal Lasso mode (or hold Cmd while using Lasso)",
       onChange: (checked) => {
         this.setPolygonalLasso(checked);
+      },
+    });
+
+    this.wandToleranceGroup = document.createElement("label");
+    this.wandToleranceGroup.className = "pryma-option-group";
+    const tolLbl = document.createElement("span");
+    tolLbl.textContent = "Tolerance:";
+    this.wandToleranceInput = document.createElement("input");
+    this.wandToleranceInput.type = "number";
+    this.wandToleranceInput.min = "0";
+    this.wandToleranceInput.max = "255";
+    this.wandToleranceInput.value = String(this.wandTolerance);
+    this.wandToleranceInput.className = "pryma-option-input";
+    this.wandToleranceInput.title = "Color match tolerance (0 = exact, 0–255)";
+    this.wandToleranceInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.wandToleranceInput.value, 10);
+      const clamped = Number.isNaN(parsed)
+        ? 0
+        : Math.max(0, Math.min(255, Math.round(parsed)));
+      this.wandTolerance = clamped;
+      this.wandToleranceInput.value = String(clamped);
+    });
+    attachLabelScrub(tolLbl, this.wandToleranceInput, { dispatchChangeLive: true });
+    this.wandToleranceGroup.append(tolLbl, this.wandToleranceInput);
+
+    this.wandContiguousSwitch = createToggleSwitch({
+      label: "Contiguous",
+      checked: this.wandContiguous,
+      title: "Select only connected pixels (hold Cmd to toggle all matching pixels)",
+      onChange: (checked) => {
+        this.wandContiguous = checked;
       },
     });
 
@@ -722,6 +785,8 @@ export class ToolsModule implements PrymaModule {
       this.bucketContiguousSwitch.row,
       this.selModeGroup,
       this.polyLassoSwitch.row,
+      this.wandToleranceGroup,
+      this.wandContiguousSwitch.row,
       this.moveStepGroup,
       this.moveWithCropZoneSwitch.row,
       this.eyedropperModeGroup
@@ -933,8 +998,20 @@ export class ToolsModule implements PrymaModule {
     });
   }
 
+  private emitWandState(): void {
+    this.hub.events.emit("tool:wand-state", {
+      mode: this.selectionMode,
+    });
+  }
+
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && this.selectionContextMenu) {
+        e.preventDefault();
+        this.closeSelectionContextMenu();
+        return;
+      }
+
       if (e.key === "Escape" && this.brushContextMenu) {
         this.closeBrushContextMenu();
         return;
@@ -1184,15 +1261,18 @@ export class ToolsModule implements PrymaModule {
         this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("history:changed", () => {
+        this.syncSelectionHud();
         this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("tabs:changed", () => {
+        this.closeSelectionContextMenu();
         this.syncMoveCropZoneOption();
       }),
       this.hub.events.on("transform:state", ({ active }) => {
         this.isTransforming = active;
         this.hotkeys.setTransforming(active);
         if (active) {
+          this.closeSelectionContextMenu();
           this.clearShiftLinePreview();
         }
         this.syncSelectionHud();
@@ -1209,6 +1289,7 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.on("document:created", () => {
         this.compositeCacheDirty = true;
         this.lastStrokeEnd = null;
+        this.closeSelectionContextMenu();
         this.cancelStroke();
         this.cancelSelectionDrag();
         this.cancelMove();
@@ -1249,6 +1330,7 @@ export class ToolsModule implements PrymaModule {
     if (this.isMoving) {
       this.finishMove();
     }
+    this.closeSelectionContextMenu();
     this.activeTool = toolId;
     this.isTemporaryTool = temporary;
     if (!temporary) {
@@ -1280,12 +1362,16 @@ export class ToolsModule implements PrymaModule {
     const showSolidBrush = optionsTool === "pencil" || optionsTool === "eraser";
     const showAirbrush = optionsTool === "airbrush";
     const showAnyBrush = showSolidBrush || showAirbrush;
-    const showSel = optionsTool === "marquee" || optionsTool === "lasso";
+    const showSel =
+      optionsTool === "marquee" ||
+      optionsTool === "lasso" ||
+      optionsTool === "wand";
 
     this.sizeGroup.style.display = showAnyBrush ? "flex" : "none";
     this.pressureSwitch.row.style.display = showAnyBrush ? "flex" : "none";
     if (showAnyBrush) {
       this.pressureSwitch.setChecked(this.getPressureEnabledForTool(optionsTool));
+      this.pressureSwitch.row.title = this.getPressureTooltipForTool(optionsTool);
     }
     this.shapeGroup.style.display = showSolidBrush ? "flex" : "none";
     this.airShapeGroup.style.display = showAirbrush ? "flex" : "none";
@@ -1313,6 +1399,10 @@ export class ToolsModule implements PrymaModule {
     this.selModeGroup.style.display = showSel ? "flex" : "none";
     this.polyLassoSwitch.row.style.display =
       optionsTool === "lasso" ? "flex" : "none";
+    this.wandToleranceGroup.style.display =
+      optionsTool === "wand" ? "flex" : "none";
+    this.wandContiguousSwitch.row.style.display =
+      optionsTool === "wand" ? "flex" : "none";
     this.moveStepGroup.style.display = optionsTool === "move" ? "flex" : "none";
     this.syncMoveCropZoneOption();
     this.eyedropperModeGroup.style.display =
@@ -1377,10 +1467,23 @@ export class ToolsModule implements PrymaModule {
     this.pressureSwitch.setChecked(enabled);
   }
 
+  private getPressureTooltipForTool(toolId: ToolId): string {
+    return toolId === "airbrush"
+      ? "Scale airbrush opacity with pen pressure (max = current Opacity)"
+      : "Scale brush size with pen pressure (max = current Size)";
+  }
+
   private emitPressureSize(size: number | null): void {
     if (this.lastEmittedPressureSize === size) return;
     this.lastEmittedPressureSize = size;
     this.hub.events.emit("tool:pressure-size", { size });
+  }
+
+  private emitPressureOpacity(opacity: number | null): void {
+    const quantized = opacity === null ? null : Math.round(opacity * 10) / 10;
+    if (this.lastEmittedPressureOpacity === quantized) return;
+    this.lastEmittedPressureOpacity = quantized;
+    this.hub.events.emit("tool:pressure-opacity", { opacity: quantized });
   }
 
   private get brushSize(): number {
@@ -1500,19 +1603,44 @@ export class ToolsModule implements PrymaModule {
         return;
       }
       if (e.button === 2) {
-        const { width, height } = this.hub.doc.getState();
+        const state = this.hub.doc.getState();
+        const { width, height } = state;
         const tiledMode = this.getTiledMode();
         const inCanvas =
           tiledMode !== "off"
             ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
             : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
-        if (inCanvas) {
-          this.deselect();
+        if (inCanvas && state.hasSelection) {
+          this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+          this.openSelectionContextMenu(e.clientX, e.clientY);
         }
         return;
       }
       if (e.button !== 0) return;
       this.beginSelection(e, this.activeTool);
+      return;
+    }
+
+    if (this.activeTool === "wand") {
+      if (e.button === 2) {
+        const state = this.hub.doc.getState();
+        const { width, height } = state;
+        const tiledMode = this.getTiledMode();
+        const allowOffCanvas = this.hub.drawOffCanvas && tiledMode !== "xy";
+        const inCanvas =
+          allowOffCanvas
+            ? true
+            : tiledMode !== "off"
+              ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+              : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
+        if (inCanvas && state.hasSelection) {
+          this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
+          this.openSelectionContextMenu(e.clientX, e.clientY);
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+      this.applyMagicWand(e);
       return;
     }
 
@@ -1784,6 +1912,12 @@ export class ToolsModule implements PrymaModule {
                   sectorIndex: getSymmetrySectorIndex(sp.x, sp.y, activeSym),
                 }
               : undefined;
+          const layerSel = getLayerSelectionMask(
+            state.selectionMask,
+            state.selectionOverscan,
+            state.selectionLayerMasks,
+            layer.id
+          );
           const changed = floodFillUnified(
             unified,
             state.width,
@@ -1792,12 +1926,13 @@ export class ToolsModule implements PrymaModule {
             sp.y,
             fillColor,
             state.hasSelection,
-            state.selectionMask,
+            layerSel.mask,
             this.bucketOpacity,
             Boolean(layer.alphaLocked),
             contiguous,
             sectorClip,
-            tiledMode
+            tiledMode,
+            layerSel.overscan
           );
           if (changed) anyChanged = true;
           if (!contiguous && (!activeSym || activeSym.clipMode !== "clipped")) {
@@ -1862,6 +1997,12 @@ export class ToolsModule implements PrymaModule {
                 sectorIndex: getSymmetrySectorIndex(sp.x, sp.y, activeSym),
               }
             : undefined;
+        const layerSel = getLayerSelectionMask(
+          state.selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          layer.id
+        );
         const dr = floodFill(
           layer.pixels,
           state.width,
@@ -1870,7 +2011,7 @@ export class ToolsModule implements PrymaModule {
           sp.y,
           fillColor,
           state.hasSelection,
-          state.selectionMask,
+          layerSel.mask,
           this.bucketOpacity,
           Boolean(layer.alphaLocked),
           contiguous,
@@ -1943,11 +2084,22 @@ export class ToolsModule implements PrymaModule {
     const cy = clickPt.y;
     if (
       state.hasSelection &&
-      (cx < 0 ||
-        cy < 0 ||
-        cx >= state.width ||
-        cy >= state.height ||
-        state.selectionMask[cy * state.width + cx] === 0)
+      !layers.some((l) => {
+        const layerSel = getLayerSelectionMask(
+          state.selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          l.id
+        );
+        return isSelectionPixelSet(
+          layerSel.mask,
+          layerSel.overscan,
+          state.width,
+          state.height,
+          cx,
+          cy
+        );
+      })
     ) {
       return;
     }
@@ -2010,6 +2162,12 @@ export class ToolsModule implements PrymaModule {
       }> = [];
 
       for (const item of prepared) {
+        const layerSel = getLayerSelectionMask(
+          state.selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          item.layer.id
+        );
         const indices = collectMatchedRgbIndicesUnified(
           item.unified,
           state.width,
@@ -2017,10 +2175,11 @@ export class ToolsModule implements PrymaModule {
           startPoints,
           seedRgb,
           state.hasSelection,
-          state.selectionMask,
+          layerSel.mask,
           contiguous,
           clippedSectors,
-          tiledMode
+          tiledMode,
+          layerSel.overscan
         );
         if (!indices) continue;
 
@@ -2142,6 +2301,12 @@ export class ToolsModule implements PrymaModule {
     let dirtyUnion: Rect | null = null;
 
     for (const layer of layers) {
+      const layerSel = getLayerSelectionMask(
+        state.selectionMask,
+        state.selectionOverscan,
+        state.selectionLayerMasks,
+        layer.id
+      );
       const res = collectMatchedRgbIndices(
         layer.pixels,
         state.width,
@@ -2149,7 +2314,7 @@ export class ToolsModule implements PrymaModule {
         startPoints,
         seedRgb,
         state.hasSelection,
-        state.selectionMask,
+        layerSel.mask,
         contiguous,
         clippedSectors,
         tiledMode
@@ -2334,19 +2499,33 @@ export class ToolsModule implements PrymaModule {
 
     const pressureEnabled = this.getPressureEnabledForTool(this.activeTool);
     const isPen = e.pointerType === "pen";
-    this.strokePressureActive = pressureEnabled && isPen && this.brushSize > 1;
+    this.strokePressureActive = isAirbrush
+      ? pressureEnabled && isPen && this.airbrushOpacity > 0
+      : pressureEnabled && isPen && this.brushSize > 1;
     const normPressure = normalizePressure(
       e.pressure,
       e.pointerType,
       pressureEnabled && isPen
     );
     this.strokeRawPressure = normPressure;
-    const initialSize = this.strokePressureActive
-      ? computeEffectiveBrushSize(this.brushSize, normPressure)
-      : this.brushSize;
+    const initialSize =
+      !isAirbrush && this.strokePressureActive
+        ? computeEffectiveBrushSize(this.brushSize, normPressure)
+        : this.brushSize;
+    const initialOpacity =
+      isAirbrush && this.strokePressureActive
+        ? computeEffectiveOpacity(this.airbrushOpacity, normPressure)
+        : this.airbrushOpacity;
     this.strokeOriginSize = initialSize;
     this.strokeLastEffectiveSize = initialSize;
-    this.emitPressureSize(this.strokePressureActive ? initialSize : null);
+    this.strokeOriginOpacity = initialOpacity;
+    this.strokeLastEffectiveOpacity = initialOpacity;
+    this.emitPressureSize(
+      !isAirbrush && this.strokePressureActive ? initialSize : null
+    );
+    this.emitPressureOpacity(
+      isAirbrush && this.strokePressureActive ? initialOpacity : null
+    );
 
     const targetKey = layers.map((l) => l.id).join(",");
     if (
@@ -2375,7 +2554,8 @@ export class ToolsModule implements PrymaModule {
           layers[i].pixels,
           linePts,
           this.strokeTargets[i],
-          initialSize
+          initialSize,
+          isAirbrush ? initialOpacity : undefined
         );
         if (offCanvas && this.strokeTargets[i].unified) {
           syncUnifiedToLayer(
@@ -2399,7 +2579,8 @@ export class ToolsModule implements PrymaModule {
             e.x,
             e.y,
             this.strokeTargets[i],
-            initialSize
+            initialSize,
+            initialOpacity
           );
         } else {
           this.stampBrushAt(
@@ -2431,6 +2612,8 @@ export class ToolsModule implements PrymaModule {
   private continueStroke(e: ViewportPointerPayload): void {
     if (this.strokeTargets.length === 0) return;
 
+    const isAirbrush = this.activeTool === "airbrush";
+
     if (e.shiftKey) {
       this.strokeDirty = null;
       const useSteps = e.metaKey || e.ctrlKey;
@@ -2455,34 +2638,56 @@ export class ToolsModule implements PrymaModule {
       this.strokeRawPath = linePts;
       const state = this.hub.doc.getState();
       let lineSizes: number | number[] = this.brushSize;
+      let lineOpacities: number | number[] | undefined = isAirbrush
+        ? this.airbrushOpacity
+        : undefined;
       if (this.strokePressureActive) {
         const norm = normalizePressure(e.pressure, e.pointerType, true);
         this.strokeRawPressure = smoothPressure(this.strokeRawPressure, norm);
-        const endSize = computeEffectiveBrushSize(
-          this.brushSize,
-          this.strokeRawPressure
-        );
-        this.strokeLastEffectiveSize = endSize;
-        this.emitPressureSize(endSize);
-        if (linePts.length > 0) {
-          const maxLen = Math.max(1, linePts.length - 1);
-          lineSizes = linePts.map((_, idx) =>
-            lerpBrushSize(
-              this.strokeOriginSize,
-              endSize,
-              idx / maxLen,
-              this.brushSize
-            )
+        if (isAirbrush) {
+          const endOpacity = computeEffectiveOpacity(
+            this.airbrushOpacity,
+            this.strokeRawPressure
           );
+          this.strokeLastEffectiveOpacity = endOpacity;
+          this.emitPressureOpacity(endOpacity);
+          if (linePts.length > 0) {
+            const maxLen = Math.max(1, linePts.length - 1);
+            lineOpacities = linePts.map(
+              (_, idx) =>
+                this.strokeOriginOpacity +
+                (endOpacity - this.strokeOriginOpacity) * (idx / maxLen)
+            );
+          } else {
+            lineOpacities = endOpacity;
+          }
         } else {
-          lineSizes = endSize;
+          const endSize = computeEffectiveBrushSize(
+            this.brushSize,
+            this.strokeRawPressure
+          );
+          this.strokeLastEffectiveSize = endSize;
+          this.emitPressureSize(endSize);
+          if (linePts.length > 0) {
+            const maxLen = Math.max(1, linePts.length - 1);
+            lineSizes = linePts.map((_, idx) =>
+              lerpBrushSize(
+                this.strokeOriginSize,
+                endSize,
+                idx / maxLen,
+                this.brushSize
+              )
+            );
+          } else {
+            lineSizes = endSize;
+          }
         }
       }
       for (const target of this.strokeTargets) {
         const layer = this.hub.doc.findNode(target.layerId);
         if (!layer || layer.kind !== "layer") continue;
         this.resetStrokeTargetToStart(target, layer);
-        this.stampPoints(layer.pixels, linePts, target, lineSizes);
+        this.stampPoints(layer.pixels, linePts, target, lineSizes, lineOpacities);
         if (this.strokeOffCanvas && target.unified) {
           syncUnifiedToLayer(target.unified, layer, state.width, state.height);
         }
@@ -2505,44 +2710,68 @@ export class ToolsModule implements PrymaModule {
 
     for (const sample of samples) {
       let nextSize = this.brushSize;
+      let nextOpacity = this.airbrushOpacity;
       if (this.strokePressureActive) {
         const norm = normalizePressure(sample.pressure, "pen", true);
         this.strokeRawPressure = smoothPressure(this.strokeRawPressure, norm);
-        nextSize = computeEffectiveBrushSize(
-          this.brushSize,
-          this.strokeRawPressure
-        );
-        this.emitPressureSize(nextSize);
+        if (isAirbrush) {
+          nextOpacity = computeEffectiveOpacity(
+            this.airbrushOpacity,
+            this.strokeRawPressure
+          );
+          this.emitPressureOpacity(nextOpacity);
+        } else {
+          nextSize = computeEffectiveBrushSize(
+            this.brushSize,
+            this.strokeRawPressure
+          );
+          this.emitPressureSize(nextSize);
+        }
       }
 
       if (
         sample.x === this.strokeLastPoint.x &&
         sample.y === this.strokeLastPoint.y
       ) {
-        if (
+        if (isAirbrush) {
+          if (
+            this.strokePressureActive &&
+            nextOpacity !== this.strokeLastEffectiveOpacity
+          ) {
+            if (!this.airbrushBuildUp) {
+              for (const target of this.strokeTargets) {
+                const layer = this.hub.doc.findNode(target.layerId);
+                if (!layer || layer.kind !== "layer") continue;
+                this.stampAirbrushAt(
+                  layer.pixels,
+                  sample.x,
+                  sample.y,
+                  target,
+                  this.brushSize,
+                  nextOpacity
+                );
+                if (this.strokeOffCanvas && target.unified) {
+                  syncUnifiedToLayer(target.unified, layer, state.width, state.height);
+                }
+              }
+              anyChanged = true;
+            }
+            this.strokeLastEffectiveOpacity = nextOpacity;
+          }
+        } else if (
           this.strokePressureActive &&
           nextSize !== this.strokeLastEffectiveSize
         ) {
           for (const target of this.strokeTargets) {
             const layer = this.hub.doc.findNode(target.layerId);
             if (!layer || layer.kind !== "layer") continue;
-            if (this.activeTool === "airbrush") {
-              this.stampAirbrushAt(
-                layer.pixels,
-                sample.x,
-                sample.y,
-                target,
-                nextSize
-              );
-            } else {
-              this.stampBrushAt(
-                layer.pixels,
-                sample.x,
-                sample.y,
-                target,
-                nextSize
-              );
-            }
+            this.stampBrushAt(
+              layer.pixels,
+              sample.x,
+              sample.y,
+              target,
+              nextSize
+            );
             if (this.strokeOffCanvas && target.unified) {
               syncUnifiedToLayer(target.unified, layer, state.width, state.height);
             }
@@ -2578,13 +2807,18 @@ export class ToolsModule implements PrymaModule {
       } else {
         const size0 = this.strokeLastEffectiveSize;
         const size1 = nextSize;
+        const op0 = this.strokeLastEffectiveOpacity;
+        const op1 = nextOpacity;
         const maxLen = Math.max(1, segment.length - 1);
         const step =
-          this.activeTool === "airbrush" && this.airbrushBuildUp
+          isAirbrush && this.airbrushBuildUp
             ? Math.max(1, Math.floor(Math.min(size0, size1) / 4))
             : 1;
         const sampledSegment: Point[] = [];
         const sampledSizes: number[] = [];
+        const sampledOpacities: number[] | undefined = isAirbrush
+          ? []
+          : undefined;
         for (let idx = 0; idx < segment.length; idx++) {
           if (
             step > 1 &&
@@ -2593,16 +2827,31 @@ export class ToolsModule implements PrymaModule {
             continue;
           }
           sampledSegment.push(segment[idx]);
-          sampledSizes.push(
-            this.strokePressureActive
-              ? lerpBrushSize(size0, size1, idx / maxLen, this.brushSize)
-              : this.brushSize
-          );
+          if (isAirbrush) {
+            sampledSizes.push(this.brushSize);
+            sampledOpacities!.push(
+              this.strokePressureActive
+                ? op0 + (op1 - op0) * (idx / maxLen)
+                : this.airbrushOpacity
+            );
+          } else {
+            sampledSizes.push(
+              this.strokePressureActive
+                ? lerpBrushSize(size0, size1, idx / maxLen, this.brushSize)
+                : this.brushSize
+            );
+          }
         }
         for (const target of this.strokeTargets) {
           const layer = this.hub.doc.findNode(target.layerId);
           if (!layer || layer.kind !== "layer") continue;
-          this.stampPoints(layer.pixels, sampledSegment, target, sampledSizes);
+          this.stampPoints(
+            layer.pixels,
+            sampledSegment,
+            target,
+            sampledSizes,
+            sampledOpacities
+          );
           if (this.strokeOffCanvas && target.unified) {
             syncUnifiedToLayer(target.unified, layer, state.width, state.height);
           }
@@ -2611,6 +2860,7 @@ export class ToolsModule implements PrymaModule {
 
       this.strokeLastPoint = { x: sample.x, y: sample.y };
       this.strokeLastEffectiveSize = nextSize;
+      this.strokeLastEffectiveOpacity = nextOpacity;
       anyChanged = true;
     }
 
@@ -2804,7 +3054,8 @@ export class ToolsModule implements PrymaModule {
           this.strokeLastPoint.x,
           this.strokeLastPoint.y,
           target,
-          this.strokeLastEffectiveSize
+          this.brushSize,
+          this.strokeLastEffectiveOpacity
         );
         if (this.strokeOffCanvas && target.unified) {
           syncUnifiedToLayer(target.unified, layer, state.width, state.height);
@@ -2830,7 +3081,10 @@ export class ToolsModule implements PrymaModule {
     this.strokeRawPressure = 1;
     this.strokeOriginSize = this.brushSize;
     this.strokeLastEffectiveSize = this.brushSize;
+    this.strokeOriginOpacity = this.airbrushOpacity;
+    this.strokeLastEffectiveOpacity = this.airbrushOpacity;
     this.emitPressureSize(null);
+    this.emitPressureOpacity(null);
     this.strokeOffCanvas = false;
     this.strokeTiledMode = "off";
     this.strokeSymmetry = null;
@@ -3077,7 +3331,7 @@ export class ToolsModule implements PrymaModule {
       const pressureMenuSwitch = createToggleSwitch({
         label: "Pressure",
         checked: this.getPressureEnabledForTool("airbrush"),
-        title: "Scale brush size with pen pressure (max = current Size)",
+        title: this.getPressureTooltipForTool("airbrush"),
         onChange: (checked) => {
           this.setPressureEnabledForTool("airbrush", checked);
         },
@@ -3163,14 +3417,22 @@ export class ToolsModule implements PrymaModule {
     pixels: Uint32Array,
     points: Point[],
     target: ToolsModule["strokeTargets"][number],
-    sizeOrSizes: number | number[] = this.brushSize
+    sizeOrSizes: number | number[] = this.brushSize,
+    opacityOrOpacities?: number | number[]
   ): void {
     const isAirbrush = this.activeTool === "airbrush";
     const isArray = Array.isArray(sizeOrSizes);
+    const isOpArray = Array.isArray(opacityOrOpacities);
     for (let i = 0; i < points.length; i++) {
       const s = isArray ? sizeOrSizes[i] : sizeOrSizes;
       if (isAirbrush) {
-        this.stampAirbrushAt(pixels, points[i].x, points[i].y, target, s);
+        const op =
+          opacityOrOpacities === undefined
+            ? this.airbrushOpacity
+            : isOpArray
+              ? opacityOrOpacities[i]
+              : opacityOrOpacities;
+        this.stampAirbrushAt(pixels, points[i].x, points[i].y, target, s, op);
       } else {
         this.stampBrushAt(pixels, points[i].x, points[i].y, target, s);
       }
@@ -3182,7 +3444,8 @@ export class ToolsModule implements PrymaModule {
     cx: number,
     cy: number,
     target: ToolsModule["strokeTargets"][number],
-    size: number = this.brushSize
+    size: number = this.brushSize,
+    opacity: number = this.airbrushOpacity
   ): void {
     const state = this.hub.doc.getState();
     const { width, height, hasSelection, selectionMask } = state;
@@ -3201,7 +3464,7 @@ export class ToolsModule implements PrymaModule {
     const tiledMode = this.strokeTiledMode;
     const sym = this.strokeSymmetry;
     const clipToSector = sym !== null && sym.clipMode === "clipped";
-    const opacityScale = this.airbrushOpacity / 100;
+    const opacityScale = opacity / 100;
     const [sr, sg, sb] = unpackRgba(this.strokeColor);
     // Deduplicate overlapping axis/diagonal writes within the same stamp
     const stampSeen =
@@ -3251,8 +3514,24 @@ export class ToolsModule implements PrymaModule {
         return;
       }
       if (hasSelection) {
-        if (px < 0 || py < 0 || px >= width || py >= height) return;
-        if (selectionMask[py * width + px] === 0) return;
+        const layerSel = getLayerSelectionMask(
+          selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          target.layerId
+        );
+        if (
+          !isSelectionPixelSet(
+            layerSel.mask,
+            layerSel.overscan,
+            width,
+            height,
+            px,
+            py
+          )
+        ) {
+          return;
+        }
       }
       const idx = (py - bufMinY) * bufW + (px - bufMinX);
       if (stampSeen) {
@@ -3399,8 +3678,24 @@ export class ToolsModule implements PrymaModule {
         return;
       }
       if (hasSelection) {
-        if (px < 0 || py < 0 || px >= width || py >= height) return;
-        if (selectionMask[py * width + px] === 0) return;
+        const layerSel = getLayerSelectionMask(
+          selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          target.layerId
+        );
+        if (
+          !isSelectionPixelSet(
+            layerSel.mask,
+            layerSel.overscan,
+            width,
+            height,
+            px,
+            py
+          )
+        ) {
+          return;
+        }
       }
       const idx = (py - bufMinY) * bufW + (px - bufMinX);
 
@@ -3505,10 +3800,433 @@ export class ToolsModule implements PrymaModule {
     const state = this.hub.doc.getState();
     if (!state.hasSelection) return;
     const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
     const afterMask = new Uint8Array(state.width * state.height);
     this.hub.history.execute(
-      createSelectionCommand(this.hub.doc, "Deselect", beforeMask, afterMask)
+      createSelectionCommand(
+        this.hub.doc,
+        "Deselect",
+        beforeMask,
+        afterMask,
+        beforeOverscan,
+        undefined,
+        beforeLayerMasks,
+        undefined
+      )
     );
+  }
+
+  private invertSelection(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const afterMask = new Uint8Array(beforeMask.length);
+    for (let i = 0; i < beforeMask.length; i++) {
+      afterMask[i] = beforeMask[i] === 0 ? 1 : 0;
+    }
+    this.hub.history.execute(
+      createSelectionCommand(
+        this.hub.doc,
+        "Invert Selection",
+        beforeMask,
+        afterMask,
+        beforeOverscan,
+        undefined,
+        beforeLayerMasks,
+        undefined
+      )
+    );
+  }
+
+  private hasSelectionContentInNode(node: DocumentNode): boolean {
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection || !state.selectionBounds) return false;
+    const {
+      width,
+      height,
+      selectionMask,
+      selectionOverscan,
+      selectionLayerMasks,
+      selectionBounds,
+    } = state;
+    const x0 = selectionBounds.x;
+    const y0 = selectionBounds.y;
+    const x1 = x0 + selectionBounds.w - 1;
+    const y1 = y0 + selectionBounds.h - 1;
+
+    if (node.kind === "layer") {
+      const layerSel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        node.id
+      );
+      if (!layerSel.overscan) {
+        const cx0 = Math.max(0, x0);
+        const cy0 = Math.max(0, y0);
+        const cx1 = Math.min(width - 1, x1);
+        const cy1 = Math.min(height - 1, y1);
+        for (let y = cy0; y <= cy1; y++) {
+          const rowOffset = y * width;
+          for (let x = cx0; x <= cx1; x++) {
+            const idx = rowOffset + x;
+            if (layerSel.mask[idx] !== 0 && ((node.pixels[idx] >>> 24) & 0xff) !== 0) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      const unified = buildUnifiedLayerBuffer(
+        node.pixels,
+        node.overscan,
+        width,
+        height
+      );
+      const bx0 = Math.max(unified.minX, x0);
+      const by0 = Math.max(unified.minY, y0);
+      const bx1 = Math.min(unified.minX + unified.width - 1, x1);
+      const by1 = Math.min(unified.minY + unified.height - 1, y1);
+      for (let y = by0; y <= by1; y++) {
+        const rowOff = (y - unified.minY) * unified.width - unified.minX;
+        for (let x = bx0; x <= bx1; x++) {
+          if (
+            isSelectionPixelSet(
+              layerSel.mask,
+              layerSel.overscan,
+              width,
+              height,
+              x,
+              y
+            ) &&
+            ((unified.pixels[rowOff + x] >>> 24) & 0xff) !== 0
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    const pixels = this.hub.doc.extractNodeSelectionPixels(node);
+    const cx0 = Math.max(0, x0);
+    const cy0 = Math.max(0, y0);
+    const cx1 = Math.min(width - 1, x1);
+    const cy1 = Math.min(height - 1, y1);
+    for (let y = cy0; y <= cy1; y++) {
+      const rowOffset = y * width;
+      for (let x = cx0; x <= cx1; x++) {
+        if (((pixels[rowOffset + x] >>> 24) & 0xff) !== 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private canTransformSelection(): boolean {
+    if (!this.hub.doc.hasActiveDocument()) return false;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return false;
+    const layers = this.hub.doc
+      .getSelectedLayers()
+      .filter((l) => !this.hub.doc.isNodeLocked(l));
+    return layers.length > 0;
+  }
+
+  private copySelection(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+    const active = this.hub.doc.getActiveNode();
+    if (!active) return;
+
+    const pixels = this.hub.doc.extractNodeSelectionPixels(active);
+    let hasContent = false;
+    for (let i = 0; i < pixels.length; i++) {
+      if (((pixels[i] >>> 24) & 0xff) !== 0) {
+        hasContent = true;
+        break;
+      }
+    }
+    if (hasContent) {
+      this.hub.clipboard.setInternal({
+        kind: "pixels",
+        name: active.name,
+        pixels,
+        width: state.width,
+        height: state.height,
+      });
+    }
+    this.hub.doc.clearSelection();
+  }
+
+  private async pasteIntoSelection(): Promise<void> {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection || !state.selectionBounds) return;
+    const activeLayer = this.hub.doc.getActiveLayer();
+    if (!activeLayer) return;
+    const drawable = this.getDrawableTargetLayers();
+    if (!drawable.some((l) => l.id === activeLayer.id)) return;
+
+    const docId = state.id;
+    const bounds = { ...state.selectionBounds };
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const activeSel = getLayerSelectionMask(
+      beforeMask,
+      beforeOverscan,
+      beforeLayerMasks,
+      activeLayer.id
+    );
+
+    const src = await this.hub.clipboard.resolvePixelsForPaste();
+    if (!src || !this.hub.doc.hasActiveDocument()) return;
+    const curState = this.hub.doc.getState();
+    if (curState.id !== docId || !curState.hasSelection) return;
+
+    const trim = trimOpaquePixelBuffer(src.width, src.height, src.pixels);
+    if (!trim) return;
+
+    const docW = curState.width;
+    const docH = curState.height;
+    const dstX = bounds.x + Math.floor((bounds.w - trim.w) / 2);
+    const dstY = bounds.y + Math.floor((bounds.h - trim.h) / 2);
+
+    const x0 = Math.max(0, bounds.x, dstX);
+    const y0 = Math.max(0, bounds.y, dstY);
+    const x1 = Math.min(docW, bounds.x + bounds.w, dstX + trim.w);
+    const y1 = Math.min(docH, bounds.y + bounds.h, dstY + trim.h);
+
+    if (x1 <= x0 || y1 <= y0) {
+      this.hub.doc.clearSelection();
+      return;
+    }
+
+    const patchRect: Rect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    const beforePatch = this.hub.doc.readPixelRect(activeLayer.id, patchRect);
+    const afterPatch = new Uint32Array(beforePatch);
+    const alphaLocked = Boolean(activeLayer.alphaLocked);
+    let anyChanged = false;
+
+    for (let py = y0; py < y1; py++) {
+      const srcRow = (py - dstY + trim.y) * src.width;
+      const maskRow = py * docW;
+      const patchRow = (py - y0) * patchRect.w;
+      for (let px = x0; px < x1; px++) {
+        if (activeSel.mask[maskRow + px] === 0) continue;
+        const srcPx = src.pixels[srcRow + (px - dstX + trim.x)];
+        const srcA = (srcPx >>> 24) & 0xff;
+        if (srcA === 0) continue;
+
+        const pIdx = patchRow + (px - x0);
+        const dstPx = afterPatch[pIdx];
+        const dstA = (dstPx >>> 24) & 0xff;
+        if (alphaLocked && dstA === 0) continue;
+
+        const blended = blendPackedPixel(dstPx, srcPx, "normal");
+        const nextPx = alphaLocked
+          ? ((blended & 0x00ffffff) | (dstA << 24)) >>> 0
+          : blended;
+        if (nextPx !== dstPx) {
+          afterPatch[pIdx] = nextPx;
+          anyChanged = true;
+        }
+      }
+    }
+
+    if (!anyChanged) {
+      this.hub.doc.clearSelection();
+      return;
+    }
+
+    const emptyMask = new Uint8Array(docW * docH);
+    this.hub.history.execute(
+      createMoveCommand(
+        this.hub.doc,
+        "Paste into Selection",
+        [
+          {
+            layerId: activeLayer.id,
+            rect: patchRect,
+            before: beforePatch,
+            after: afterPatch,
+          },
+        ],
+        beforeMask,
+        emptyMask,
+        beforeOverscan,
+        undefined,
+        beforeLayerMasks,
+        undefined
+      )
+    );
+  }
+
+  private openSelectionContextMenu(clientX: number, clientY: number): void {
+    this.closeBrushContextMenu();
+    this.closeSelectionContextMenu();
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+
+    const menu = document.createElement("div");
+    menu.className = "pryma-context-menu";
+    menu.addEventListener("pointerdown", (e) => e.stopPropagation());
+    menu.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    const addItem = (
+      label: string,
+      onClick: () => void,
+      options?: { disabled?: boolean; danger?: boolean; title?: string }
+    ): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = options?.danger
+        ? "pryma-context-item is-danger"
+        : "pryma-context-item";
+      btn.disabled = Boolean(options?.disabled);
+      if (options?.title) {
+        btn.title = options.title;
+      }
+      const labelEl = document.createElement("span");
+      labelEl.textContent = label;
+      btn.appendChild(labelEl);
+      btn.addEventListener("click", () => {
+        this.closeSelectionContextMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+      return btn;
+    };
+
+    const addDivider = () => {
+      const div = document.createElement("div");
+      div.className = "pryma-context-divider";
+      menu.appendChild(div);
+    };
+
+    const activeNode = this.hub.doc.getActiveNode();
+    const activeLayer = this.hub.doc.getActiveLayer();
+    const canCopy = activeNode !== null && this.hasSelectionContentInNode(activeNode);
+    const canCopyToLayer =
+      activeLayer !== null && this.hasSelectionContentInNode(activeLayer);
+    const canCropToLayer =
+      canCopyToLayer &&
+      !this.hub.doc.isNodeLocked(activeLayer!) &&
+      !isShapeLayer(activeLayer!);
+    const drawableTargets = this.getDrawableTargetLayers();
+    const canPasteTarget =
+      activeLayer !== null && drawableTargets.some((l) => l.id === activeLayer.id);
+    const hasInternal = this.hub.clipboard.hasInternal();
+    const canTransform = this.canTransformSelection();
+    const canDelete =
+      drawableTargets.length > 0 &&
+      drawableTargets.some((l) => this.hasSelectionContentInNode(l));
+
+    addItem("Deselect", () => this.deselect(), {
+      title: "Clear active selection (Esc)",
+    });
+    addItem("Invert Selection", () => this.invertSelection(), {
+      title: "Select everything outside the current selection",
+    });
+
+    addDivider();
+
+    addItem("Copy", () => this.copySelection(), {
+      disabled: !canCopy,
+      title: canCopy
+        ? "Copy selected pixels to clipboard"
+        : "Selected area on the active layer is empty",
+    });
+
+    const pasteBtn = addItem(
+      "Paste",
+      () => {
+        void this.pasteIntoSelection();
+      },
+      {
+        disabled: !canPasteTarget || !hasInternal,
+        title: !canPasteTarget
+          ? "Select a visible, unlocked raster layer to paste into"
+          : "Paste clipboard pixels into the active layer inside this selection",
+      }
+    );
+
+    if (canPasteTarget && !hasInternal) {
+      void this.hub.clipboard.probeSystemImageAvailable().then((hasSystemImg) => {
+        if (hasSystemImg && this.selectionContextMenu === menu) {
+          pasteBtn.disabled = false;
+        }
+      });
+    }
+
+    addDivider();
+
+    addItem(
+      "Free Transform",
+      () => this.hub.events.emit("transform:start", {}),
+      {
+        disabled: !canTransform,
+        title: "Transform selected area (Cmd/Ctrl+T)",
+      }
+    );
+
+    addDivider();
+
+    addItem("Copy to Layer", () => this.extractSelectionToLayer("copy"), {
+      disabled: !canCopyToLayer,
+      title: "Copy selected pixels into a new layer",
+    });
+    addItem("Crop to Layer", () => this.extractSelectionToLayer("cut"), {
+      disabled: !canCropToLayer,
+      title: "Cut selected pixels into a new layer",
+    });
+
+    addDivider();
+
+    addItem("Delete", () => this.clearSelectionPixels(true), {
+      disabled: !canDelete,
+      danger: true,
+      title: "Delete selected pixels",
+    });
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    const onOutside = (ev: PointerEvent) => {
+      if (ev.target instanceof Node && !menu.contains(ev.target)) {
+        if (ev.button === 0 && ev.target instanceof HTMLCanvasElement) {
+          ev.stopPropagation();
+        }
+        this.closeSelectionContextMenu();
+      }
+    };
+    this.selectionMenuOutsideHandler = onOutside;
+    window.addEventListener("pointerdown", onOutside, true);
+    this.selectionContextMenu = menu;
+  }
+
+  private closeSelectionContextMenu(): void {
+    if (this.selectionMenuOutsideHandler) {
+      window.removeEventListener("pointerdown", this.selectionMenuOutsideHandler, true);
+      this.selectionMenuOutsideHandler = null;
+    }
+    if (this.selectionContextMenu) {
+      this.selectionContextMenu.remove();
+      this.selectionContextMenu = null;
+    }
   }
 
   private computeZoomClickFactor(dir: -1 | 1, shiftKey: boolean): number {
@@ -3653,6 +4371,8 @@ export class ToolsModule implements PrymaModule {
     if (!this.isSelecting) return;
     const state = this.hub.doc.getState();
     const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
 
     let incomingMask: Uint8Array;
     const isClickWithoutDrag =
@@ -3713,10 +4433,16 @@ export class ToolsModule implements PrymaModule {
       incomingMask = mirrored;
     }
 
-    const afterMask = combineSelectionMasks(
+    const after = combineSelectionWithLayers(
       beforeMask,
+      beforeOverscan,
+      beforeLayerMasks,
       incomingMask,
-      this.selectModeEffective
+      undefined,
+      undefined,
+      this.selectModeEffective,
+      state.width,
+      state.height
     );
     const label =
       this.selectKind === "marquee"
@@ -3727,7 +4453,16 @@ export class ToolsModule implements PrymaModule {
 
     this.cancelSelectionDrag();
     this.hub.history.execute(
-      createSelectionCommand(this.hub.doc, label, beforeMask, afterMask)
+      createSelectionCommand(
+        this.hub.doc,
+        label,
+        beforeMask,
+        after.mask,
+        beforeOverscan,
+        after.overscan,
+        beforeLayerMasks,
+        after.layerMasks
+      )
     );
   }
 
@@ -3742,6 +4477,150 @@ export class ToolsModule implements PrymaModule {
 
   private emitLassoPreview(points: Point[]): void {
     this.hub.events.emit("selection:preview", { kind: "lasso", points });
+  }
+
+  private getWandTargetLayers(): WandTargetLayer[] {
+    const state = this.hub.doc.getState();
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const selectedIds = this.hub.doc.getSelectedNodeIds();
+    const selectedSet = new Set<string>(selectedIds);
+    if (selectedSet.size === 0) {
+      const active = this.hub.doc.getActiveNode();
+      if (active) selectedSet.add(active.id);
+    }
+    if (selectedSet.size === 0) return [];
+
+    const targets: WandTargetLayer[] = [];
+    const walk = (
+      nodes: DocumentNode[],
+      parentSelected: boolean,
+      accDx: number,
+      accDy: number
+    ): void => {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        const ov = overrides.get(node.id);
+        const effOpacity =
+          ov?.opacityOverride !== undefined
+            ? ov.opacityOverride
+            : node.opacity / 100;
+        if (!node.visible || effOpacity <= 0 || ov?.hiddenByTimeline) {
+          continue;
+        }
+        const isSelected = parentSelected || selectedSet.has(node.id);
+        const dx = accDx + (ov?.dx ?? 0);
+        const dy = accDy + (ov?.dy ?? 0);
+        if (node.kind === "folder") {
+          walk(node.children, isSelected, dx, dy);
+        } else if (isSelected) {
+          targets.push({
+            id: node.id,
+            pixels: node.pixels,
+            overscan: node.overscan,
+            dx,
+            dy,
+          });
+        }
+      }
+    };
+    walk(state.nodes, false, 0, 0);
+    return targets;
+  }
+
+  private applyMagicWand(e: ViewportPointerPayload): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    const tiledMode = this.getTiledMode();
+    const offCanvas = this.hub.drawOffCanvas && tiledMode !== "xy";
+    const effectiveMode: SelectionMode = e.shiftKey
+      ? "add"
+      : e.altKey
+        ? "subtract"
+        : this.selectionMode;
+
+    if (!offCanvas) {
+      const inBounds =
+        tiledMode !== "off"
+          ? isInsideTiledPreviewBounds(e.x, e.y, state.width, state.height, tiledMode)
+          : e.x >= 0 && e.y >= 0 && e.x < state.width && e.y < state.height;
+
+      if (!inBounds) {
+        if (effectiveMode === "replace" && state.hasSelection) {
+          this.deselect();
+        }
+        return;
+      }
+    }
+
+    const targets = this.getWandTargetLayers();
+    if (targets.length === 0) {
+      if (effectiveMode === "replace" && state.hasSelection) {
+        this.deselect();
+      }
+      return;
+    }
+
+    const cmdToggle = e.metaKey || e.ctrlKey;
+    const contiguous = cmdToggle ? !this.wandContiguous : this.wandContiguous;
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    const incoming = buildWandMask(
+      targets,
+      state.width,
+      state.height,
+      e.x,
+      e.y,
+      this.wandTolerance,
+      contiguous,
+      activeSym,
+      tiledMode,
+      offCanvas
+    );
+
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const after = combineSelectionWithLayers(
+      beforeMask,
+      beforeOverscan,
+      beforeLayerMasks,
+      incoming.mask,
+      incoming.overscan,
+      incoming.layerMasks,
+      effectiveMode,
+      state.width,
+      state.height
+    );
+    if (
+      selectionMasksEqual(
+        beforeMask,
+        beforeOverscan,
+        after.mask,
+        after.overscan,
+        state.width,
+        state.height
+      ) &&
+      selectionLayerMasksEqual(
+        beforeLayerMasks,
+        after.layerMasks,
+        state.width,
+        state.height
+      )
+    ) {
+      return;
+    }
+
+    this.hub.history.execute(
+      createSelectionCommand(
+        this.hub.doc,
+        "Magic Wand Select",
+        beforeMask,
+        after.mask,
+        beforeOverscan,
+        after.overscan,
+        beforeLayerMasks,
+        after.layerMasks
+      )
+    );
   }
 
   private nudgeMove(dx: number, dy: number): void {
@@ -3772,55 +4651,136 @@ export class ToolsModule implements PrymaModule {
     this.moveDelta = { x: 0, y: 0 };
 
     if (state.hasSelection) {
-      const layer = this.hub.doc.getActiveLayer();
-      if (!layer || !layer.visible || this.hub.doc.isNodeLocked(layer)) return;
+      const targetLayers = this.getDrawableTargetLayers();
+      if (targetLayers.length === 0) return;
 
-      const total = state.width * state.height;
-      const staticBase = new Uint32Array(total);
-      const floating = new Uint32Array(total);
+      const preparedLayers: Array<{
+        layer: LayerNode;
+        before: Uint32Array;
+        beforeOverscan?: LayerOverscan;
+        staticBaseUnified: UnifiedLayerBuffer;
+        floatingUnified: UnifiedLayerBuffer;
+      }> = [];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
 
-      for (let i = 0; i < total; i++) {
-        if (state.selectionMask[i] !== 0) {
-          floating[i] = layer.pixels[i];
-        } else {
-          staticBase[i] = layer.pixels[i];
+      for (const layer of targetLayers) {
+        const layerSel = getLayerSelectionMask(
+          state.selectionMask,
+          state.selectionOverscan,
+          state.selectionLayerMasks,
+          layer.id
+        );
+        const layerUnified = buildUnifiedLayerBuffer(
+          layer.pixels,
+          layer.overscan,
+          state.width,
+          state.height
+        );
+        const staticUnified: UnifiedLayerBuffer = {
+          minX: layerUnified.minX,
+          minY: layerUnified.minY,
+          width: layerUnified.width,
+          height: layerUnified.height,
+          pixels: new Uint32Array(layerUnified.pixels),
+        };
+        const floatingUnified: UnifiedLayerBuffer = {
+          minX: layerUnified.minX,
+          minY: layerUnified.minY,
+          width: layerUnified.width,
+          height: layerUnified.height,
+          pixels: new Uint32Array(layerUnified.pixels.length),
+        };
+
+        for (let uy = 0; uy < layerUnified.height; uy++) {
+          const wy = layerUnified.minY + uy;
+          const rowOff = uy * layerUnified.width;
+          for (let ux = 0; ux < layerUnified.width; ux++) {
+            const wx = layerUnified.minX + ux;
+            if (
+              isSelectionPixelSet(
+                layerSel.mask,
+                layerSel.overscan,
+                state.width,
+                state.height,
+                wx,
+                wy
+              )
+            ) {
+              const idx = rowOff + ux;
+              const px = layerUnified.pixels[idx];
+              floatingUnified.pixels[idx] = px;
+              staticUnified.pixels[idx] = 0;
+              if (px !== 0) {
+                if (wx < minX) minX = wx;
+                if (wx > maxX) maxX = wx;
+                if (wy < minY) minY = wy;
+                if (wy > maxY) maxY = wy;
+              }
+            }
+          }
         }
+
+        preparedLayers.push({
+          layer,
+          before: new Uint32Array(layer.pixels),
+          beforeOverscan: cloneLayerOverscan(layer.overscan),
+          staticBaseUnified: staticUnified,
+          floatingUnified,
+        });
       }
 
       this.isMoving = true;
       this.moveMode = "selection";
-      this.moveLayers = [
-        {
-          layer,
-          before: new Uint32Array(layer.pixels),
-          beforeOverscan: cloneLayerOverscan(layer.overscan),
-        },
-      ];
-      this.moveStaticBase = staticBase;
-      this.moveStaticBaseUnified = buildUnifiedLayerBuffer(
-        staticBase,
-        layer.overscan,
-        state.width,
-        state.height
-      );
-      this.moveFloating = floating;
+      this.moveLayers = preparedLayers;
       this.moveMaskBefore = new Uint8Array(state.selectionMask);
-      const bounds = this.computePixelBufferBounds(
-        floating,
-        state.width,
-        state.height
+      this.moveOverscanBefore = cloneSelectionOverscan(state.selectionOverscan);
+      this.moveLayerMasksBefore = cloneSelectionLayerMasks(
+        state.selectionLayerMasks
       );
-      this.moveOverlayOrigin = bounds
-        ? {
-            ...bounds,
-            ghostCanvas: this.buildBufferGhostCanvas(
-              bounds,
-              floating,
-              state.width,
-              state.height
-            ),
+
+      if (Number.isFinite(minX)) {
+        const bounds = {
+          originX: minX,
+          originY: minY,
+          width: maxX - minX + 1,
+          height: maxY - minY + 1,
+        };
+        const ghostCanvas = document.createElement("canvas");
+        ghostCanvas.width = bounds.width;
+        ghostCanvas.height = bounds.height;
+        const gCtx = ghostCanvas.getContext("2d");
+        if (gCtx) {
+          const img = gCtx.createImageData(bounds.width, bounds.height);
+          const out = new Uint32Array(img.data.buffer);
+          for (let i = preparedLayers.length - 1; i >= 0; i--) {
+            const f = preparedLayers[i].floatingUnified;
+            for (let uy = 0; uy < f.height; uy++) {
+              const dy = f.minY + uy - bounds.originY;
+              if (dy < 0 || dy >= bounds.height) continue;
+              const srcRow = uy * f.width;
+              const dstRow = dy * bounds.width;
+              for (let ux = 0; ux < f.width; ux++) {
+                const dx = f.minX + ux - bounds.originX;
+                if (dx < 0 || dx >= bounds.width) continue;
+                const px = f.pixels[srcRow + ux];
+                if (px !== 0) {
+                  out[dstRow + dx] = px;
+                }
+              }
+            }
           }
-        : null;
+          gCtx.putImageData(img, 0, 0);
+        }
+        this.moveOverlayOrigin = {
+          ...bounds,
+          ghostCanvas: gCtx ? ghostCanvas : undefined,
+        };
+      } else {
+        this.moveOverlayOrigin = null;
+      }
       this.emitMoveOverlay(0, 0);
       return;
     }
@@ -4007,57 +4967,72 @@ export class ToolsModule implements PrymaModule {
 
     if (
       this.moveMode === "selection" &&
-      this.moveLayers.length === 1 &&
-      this.moveStaticBase &&
-      this.moveStaticBaseUnified &&
-      this.moveFloating &&
+      this.moveLayers.length > 0 &&
       this.moveMaskBefore
     ) {
-      const layer = this.moveLayers[0].layer;
-      // Preserve floating selection pixels moved outside canvas bounds in overscan
-      // while wrapping cyclically along active tiled axes.
-      const dst: UnifiedLayerBuffer = {
-        minX: this.moveStaticBaseUnified.minX,
-        minY: this.moveStaticBaseUnified.minY,
-        width: this.moveStaticBaseUnified.width,
-        height: this.moveStaticBaseUnified.height,
-        pixels: new Uint32Array(this.moveStaticBaseUnified.pixels),
-      };
-      ensureUnifiedBounds(
-        dst,
-        tx ? 0 : dx,
-        ty ? 0 : dy,
-        tx ? width : width + dx,
-        ty ? height : height + dy,
-        0
-      );
+      for (const item of this.moveLayers) {
+        if (!item.staticBaseUnified || !item.floatingUnified) continue;
+        // Preserve floating selection pixels moved outside canvas bounds in overscan
+        // while wrapping cyclically along active tiled axes.
+        const dst: UnifiedLayerBuffer = {
+          minX: item.staticBaseUnified.minX,
+          minY: item.staticBaseUnified.minY,
+          width: item.staticBaseUnified.width,
+          height: item.staticBaseUnified.height,
+          pixels: new Uint32Array(item.staticBaseUnified.pixels),
+        };
+        const f = item.floatingUnified;
+        ensureUnifiedBounds(
+          dst,
+          tx ? 0 : f.minX + dx,
+          ty ? 0 : f.minY + dy,
+          tx ? width : f.minX + f.width + dx,
+          ty ? height : f.minY + f.height + dy,
+          0
+        );
 
-      for (let y = 0; y < height; y++) {
-        const ny = ty ? wrapTileCoord(y + dy, height) : y + dy;
-        const srcRow = y * width;
-        const dstRow = (ny - dst.minY) * dst.width;
-        for (let x = 0; x < width; x++) {
-          const px = this.moveFloating[srcRow + x];
-          if (px !== 0) {
-            const nx = tx ? wrapTileCoord(x + dx, width) : x + dx;
-            dst.pixels[dstRow + (nx - dst.minX)] = px;
+        for (let fy = 0; fy < f.height; fy++) {
+          const wy = f.minY + fy;
+          const ny = ty ? wrapTileCoord(wy + dy, height) : wy + dy;
+          const srcRow = fy * f.width;
+          const dstRow = (ny - dst.minY) * dst.width;
+          for (let fx = 0; fx < f.width; fx++) {
+            const px = f.pixels[srcRow + fx];
+            if (px !== 0) {
+              const wx = f.minX + fx;
+              const nx = tx ? wrapTileCoord(wx + dx, width) : wx + dx;
+              dst.pixels[dstRow + (nx - dst.minX)] = px;
+            }
           }
         }
+
+        const next = extractWindowFromUnified(dst, { x: 0, y: 0, w: width, h: height });
+        item.layer.pixels = next.pixels;
+        item.layer.overscan = next.overscan;
       }
 
-      const next = extractWindowFromUnified(dst, { x: 0, y: 0, w: width, h: height });
-      layer.pixels = next.pixels;
-      layer.overscan = next.overscan;
-
-      const shiftedMask = shiftMaskTiled(
+      const shifted = shiftSelectionResultTiled(
         this.moveMaskBefore,
+        this.moveOverscanBefore,
         width,
         height,
         dx,
         dy,
         tiledMode
       );
-      this.hub.doc.setSelectionMask(shiftedMask);
+      const shiftedLayerMasks = shiftSelectionLayerMasksTiled(
+        this.moveLayerMasksBefore,
+        width,
+        height,
+        dx,
+        dy,
+        tiledMode
+      );
+      this.hub.doc.setSelectionMask(
+        shifted.mask,
+        shifted.overscan,
+        shiftedLayerMasks
+      );
       this.hub.doc.markDirty();
       return;
     }
@@ -4220,30 +5195,48 @@ export class ToolsModule implements PrymaModule {
         };
         this.hub.history.pushExecuted(cmd);
       } else {
-        const item = this.moveLayers[0];
-        const beforePixels = item.before;
-        const beforeOverscan = item.beforeOverscan;
-        const afterPixels = new Uint32Array(item.layer.pixels);
-        const afterOverscan = cloneLayerOverscan(item.layer.overscan);
+        const snaps = this.moveLayers.map((item) => ({
+          layer: item.layer,
+          beforePixels: item.before,
+          beforeOverscan: item.beforeOverscan,
+          afterPixels: new Uint32Array(item.layer.pixels),
+          afterOverscan: cloneLayerOverscan(item.layer.overscan),
+        }));
         const beforeMask = this.moveMaskBefore
           ? new Uint8Array(this.moveMaskBefore)
           : undefined;
+        const beforeSelOverscan = cloneSelectionOverscan(this.moveOverscanBefore);
+        const beforeLayerMasks = cloneSelectionLayerMasks(
+          this.moveLayerMasksBefore
+        );
         const afterMask = new Uint8Array(state.selectionMask);
+        const afterSelOverscan = cloneSelectionOverscan(state.selectionOverscan);
+        const afterLayerMasks = cloneSelectionLayerMasks(
+          state.selectionLayerMasks
+        );
         const doc = this.hub.doc;
 
         this.hub.history.pushExecuted({
           id: crypto.randomUUID(),
           label: "Move Selection",
           execute() {
-            item.layer.pixels = new Uint32Array(afterPixels);
-            item.layer.overscan = cloneLayerOverscan(afterOverscan);
-            if (afterMask) doc.setSelectionMask(afterMask);
+            for (const s of snaps) {
+              s.layer.pixels = new Uint32Array(s.afterPixels);
+              s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+            }
+            if (afterMask) {
+              doc.setSelectionMask(afterMask, afterSelOverscan, afterLayerMasks);
+            }
             doc.markDirty();
           },
           undo() {
-            item.layer.pixels = new Uint32Array(beforePixels);
-            item.layer.overscan = cloneLayerOverscan(beforeOverscan);
-            if (beforeMask) doc.setSelectionMask(beforeMask);
+            for (const s of snaps) {
+              s.layer.pixels = new Uint32Array(s.beforePixels);
+              s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+            }
+            if (beforeMask) {
+              doc.setSelectionMask(beforeMask, beforeSelOverscan, beforeLayerMasks);
+            }
             doc.markDirty();
           },
         });
@@ -4278,10 +5271,9 @@ export class ToolsModule implements PrymaModule {
     this.moveCropZones = [];
     this.moveFolderTracks = [];
     this.moveFolderBeforeTl = null;
-    this.moveStaticBase = null;
-    this.moveStaticBaseUnified = null;
-    this.moveFloating = null;
     this.moveMaskBefore = null;
+    this.moveOverscanBefore = undefined;
+    this.moveLayerMasksBefore = undefined;
   }
 
   private collectSelectedCropZoneTargets(): Array<{
@@ -4370,6 +5362,10 @@ export class ToolsModule implements PrymaModule {
     this.selectionHudEl.addEventListener("pointerdown", (e) =>
       e.stopPropagation()
     );
+    this.selectionHudEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
 
     this.cropToLayerBtn = document.createElement("button");
     this.cropToLayerBtn.type = "button";
@@ -4389,7 +5385,44 @@ export class ToolsModule implements PrymaModule {
       this.extractSelectionToLayer("copy")
     );
 
-    this.selectionHudEl.append(this.cropToLayerBtn, this.copyToLayerBtn);
+    const sep = document.createElement("div");
+    sep.className = "pryma-selection-hud-sep";
+
+    this.invertSelectionBtn = document.createElement("button");
+    this.invertSelectionBtn.type = "button";
+    this.invertSelectionBtn.className = "pryma-btn-compact";
+    this.invertSelectionBtn.textContent = "Invert";
+    this.invertSelectionBtn.title = "Invert active selection";
+    this.invertSelectionBtn.addEventListener("click", () =>
+      this.invertSelection()
+    );
+
+    this.transformSelectionBtn = document.createElement("button");
+    this.transformSelectionBtn.type = "button";
+    this.transformSelectionBtn.className = "pryma-btn-compact";
+    this.transformSelectionBtn.textContent = "Transform";
+    this.transformSelectionBtn.title = "Free Transform selected area";
+    this.transformSelectionBtn.addEventListener("click", () =>
+      this.hub.events.emit("transform:start", {})
+    );
+
+    this.deleteSelectionBtn = document.createElement("button");
+    this.deleteSelectionBtn.type = "button";
+    this.deleteSelectionBtn.className = "pryma-btn-compact is-danger-subtle";
+    this.deleteSelectionBtn.textContent = "Delete";
+    this.deleteSelectionBtn.title = "Delete pixels inside selection";
+    this.deleteSelectionBtn.addEventListener("click", () =>
+      this.clearSelectionPixels(true)
+    );
+
+    this.selectionHudEl.append(
+      this.cropToLayerBtn,
+      this.copyToLayerBtn,
+      sep,
+      this.invertSelectionBtn,
+      this.transformSelectionBtn,
+      this.deleteSelectionBtn
+    );
     this.hub.ui.viewport.appendChild(this.selectionHudEl);
   }
 
@@ -4398,7 +5431,9 @@ export class ToolsModule implements PrymaModule {
     const hasDoc = this.hub.doc.hasActiveDocument();
     const state = hasDoc ? this.hub.doc.getState() : null;
     const isSelectionTool =
-      this.activeTool === "marquee" || this.activeTool === "lasso";
+      this.activeTool === "marquee" ||
+      this.activeTool === "lasso" ||
+      this.activeTool === "wand";
     const visible = Boolean(
       state?.hasSelection && isSelectionTool && !this.isTransforming
     );
@@ -4406,9 +5441,18 @@ export class ToolsModule implements PrymaModule {
     if (!visible) return;
 
     const layer = this.hub.doc.getActiveLayer();
-    const locked = !layer || this.hub.doc.isNodeLocked(layer);
-    this.copyToLayerBtn.disabled = !layer;
-    this.cropToLayerBtn.disabled = locked;
+    const hasLayerContent =
+      layer !== null && this.hasSelectionContentInNode(layer);
+    const lockedOrShape =
+      !layer || this.hub.doc.isNodeLocked(layer) || isShapeLayer(layer);
+    this.copyToLayerBtn.disabled = !hasLayerContent;
+    this.cropToLayerBtn.disabled = lockedOrShape || !hasLayerContent;
+    this.invertSelectionBtn.disabled = false;
+    this.transformSelectionBtn.disabled = !this.canTransformSelection();
+    const drawableTargets = this.getDrawableTargetLayers();
+    this.deleteSelectionBtn.disabled =
+      drawableTargets.length === 0 ||
+      !drawableTargets.some((l) => this.hasSelectionContentInNode(l));
   }
 
   private extractSelectionToLayer(mode: "cut" | "copy"): void {
@@ -4417,34 +5461,91 @@ export class ToolsModule implements PrymaModule {
     if (!state.hasSelection) return;
     const layer = this.hub.doc.getActiveLayer();
     if (!layer) return;
-    if (mode === "cut" && this.hub.doc.isNodeLocked(layer)) return;
+    if (mode === "cut" && (this.hub.doc.isNodeLocked(layer) || isShapeLayer(layer))) {
+      return;
+    }
 
-    const total = state.width * state.height;
-    const copiedPixels = new Uint32Array(total);
+    const beforeMask = new Uint8Array(state.selectionMask);
+    const beforeSelOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const layerSel = getLayerSelectionMask(
+      beforeMask,
+      beforeSelOverscan,
+      beforeLayerMasks,
+      layer.id
+    );
+    const u = buildUnifiedLayerBuffer(
+      layer.pixels,
+      layer.overscan,
+      state.width,
+      state.height
+    );
+    const copiedU: UnifiedLayerBuffer = {
+      minX: u.minX,
+      minY: u.minY,
+      width: u.width,
+      height: u.height,
+      pixels: new Uint32Array(u.pixels.length),
+    };
+    const cutU: UnifiedLayerBuffer | null =
+      mode === "cut"
+        ? {
+            minX: u.minX,
+            minY: u.minY,
+            width: u.width,
+            height: u.height,
+            pixels: new Uint32Array(u.pixels),
+          }
+        : null;
+
     let hasContent = false;
-    for (let i = 0; i < total; i++) {
-      if (state.selectionMask[i] !== 0) {
-        const px = layer.pixels[i];
-        if (px !== 0) {
-          copiedPixels[i] = px;
-          hasContent = true;
+    for (let uy = 0; uy < u.height; uy++) {
+      const wy = u.minY + uy;
+      const rowOff = uy * u.width;
+      for (let ux = 0; ux < u.width; ux++) {
+        const wx = u.minX + ux;
+        if (
+          isSelectionPixelSet(
+            layerSel.mask,
+            layerSel.overscan,
+            state.width,
+            state.height,
+            wx,
+            wy
+          )
+        ) {
+          const idx = rowOff + ux;
+          const px = u.pixels[idx];
+          if (px !== 0) {
+            copiedU.pixels[idx] = px;
+            hasContent = true;
+          }
+          if (cutU) {
+            cutU.pixels[idx] = 0;
+          }
         }
       }
     }
     if (!hasContent) return;
 
-    const beforeMask = new Uint8Array(state.selectionMask);
+    const extractedCopy = extractWindowFromUnified(copiedU, {
+      x: 0,
+      y: 0,
+      w: state.width,
+      h: state.height,
+    });
     const beforePixels =
       mode === "cut" ? new Uint32Array(layer.pixels) : null;
-    const afterPixels =
-      mode === "cut" ? new Uint32Array(layer.pixels) : null;
-    if (afterPixels) {
-      for (let i = 0; i < total; i++) {
-        if (beforeMask[i] !== 0) {
-          afterPixels[i] = 0;
-        }
-      }
-    }
+    const beforeLayerOverscan =
+      mode === "cut" ? cloneLayerOverscan(layer.overscan) : undefined;
+    const extractedCut = cutU
+      ? extractWindowFromUnified(cutU, {
+          x: 0,
+          y: 0,
+          w: state.width,
+          h: state.height,
+        })
+      : null;
 
     const parentNode = layer.parentId
       ? this.hub.doc.findNode(layer.parentId)
@@ -4460,7 +5561,8 @@ export class ToolsModule implements PrymaModule {
       `${layer.name} (${mode === "cut" ? "Cut" : "Copy"})`,
       layer.parentId
     );
-    newLayer.pixels.set(copiedPixels);
+    newLayer.pixels.set(extractedCopy.pixels);
+    newLayer.overscan = cloneLayerOverscan(extractedCopy.overscan);
     if (layer.color) {
       newLayer.color = layer.color;
     }
@@ -4469,8 +5571,9 @@ export class ToolsModule implements PrymaModule {
       id: crypto.randomUUID(),
       label: mode === "cut" ? "Crop to Layer" : "Copy to Layer",
       execute: () => {
-        if (afterPixels) {
-          layer.pixels.set(afterPixels);
+        if (extractedCut) {
+          layer.pixels.set(extractedCut.pixels);
+          layer.overscan = cloneLayerOverscan(extractedCut.overscan);
         }
         this.hub.doc.insertNode(newLayer, layer.parentId, insertIdx);
         this.hub.doc.setActiveNode(newLayer.id);
@@ -4481,9 +5584,14 @@ export class ToolsModule implements PrymaModule {
         this.hub.doc.removeNode(newLayer.id);
         if (beforePixels) {
           layer.pixels.set(beforePixels);
+          layer.overscan = cloneLayerOverscan(beforeLayerOverscan);
         }
         this.hub.doc.setActiveNode(layer.id);
-        this.hub.doc.setSelectionMask(beforeMask);
+        this.hub.doc.setSelectionMask(
+          beforeMask,
+          beforeSelOverscan,
+          beforeLayerMasks
+        );
         this.hub.doc.markDirty();
       },
     };
@@ -4500,35 +5608,6 @@ export class ToolsModule implements PrymaModule {
       dx,
       dy,
     });
-  }
-
-  private computePixelBufferBounds(
-    pixels: Uint32Array,
-    width: number,
-    height: number
-  ): Omit<MoveOverlayState, "dx" | "dy"> | null {
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        if (pixels[row + x] !== 0) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-    if (maxX < minX) return null;
-    return {
-      originX: minX,
-      originY: minY,
-      width: maxX - minX + 1,
-      height: maxY - minY + 1,
-    };
   }
 
   private computeLayersBounds(
@@ -4560,8 +5639,8 @@ export class ToolsModule implements PrymaModule {
           const row = y * ov.width;
           for (let x = 0; x < ov.width; x++) {
             if (ov.pixels[row + x] !== 0) {
-              const gx = ov.offsetX + x;
-              const gy = ov.offsetY + y;
+              const gx = -ov.offsetX + x;
+              const gy = -ov.offsetY + y;
               if (gx < minX) minX = gx;
               if (gx > maxX) maxX = gx;
               if (gy < minY) minY = gy;
@@ -4579,35 +5658,6 @@ export class ToolsModule implements PrymaModule {
       width: maxX - minX + 1,
       height: maxY - minY + 1,
     };
-  }
-
-  private buildBufferGhostCanvas(
-    bounds: Omit<MoveOverlayState, "dx" | "dy" | "ghostCanvas">,
-    pixels: Uint32Array,
-    docW: number,
-    docH: number
-  ): HTMLCanvasElement | undefined {
-    const canvas = document.createElement("canvas");
-    canvas.width = bounds.width;
-    canvas.height = bounds.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return undefined;
-    const img = ctx.createImageData(bounds.width, bounds.height);
-    const out = new Uint32Array(img.data.buffer);
-
-    for (let y = 0; y < bounds.height; y++) {
-      const sy = bounds.originY + y;
-      if (sy < 0 || sy >= docH) continue;
-      const srcRow = sy * docW;
-      const dstRow = y * bounds.width;
-      for (let x = 0; x < bounds.width; x++) {
-        const sx = bounds.originX + x;
-        if (sx < 0 || sx >= docW) continue;
-        out[dstRow + x] = pixels[srcRow + sx];
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    return canvas;
   }
 
   private buildLayersGhostCanvas(
@@ -4655,8 +5705,8 @@ export class ToolsModule implements PrymaModule {
           layer.overscan.pixels,
           layer.overscan.width,
           layer.overscan.height,
-          layer.overscan.offsetX,
-          layer.overscan.offsetY
+          -layer.overscan.offsetX,
+          -layer.overscan.offsetY
         );
       }
       stamp(layer.pixels, docW, docH, 0, 0);
@@ -4719,14 +5769,133 @@ export class ToolsModule implements PrymaModule {
     };
   }
 
-  private clearSelectionPixels(): void {
+  private clearSelectionPixels(clearSelectionAfter = false): void {
     const state = this.hub.doc.getState();
     if (!state.hasSelection) return;
 
     const layers = this.getDrawableTargetLayers();
     if (layers.length === 0) return;
 
-    const { width, height, selectionMask, selectionBounds } = state;
+    const {
+      width,
+      height,
+      selectionMask,
+      selectionOverscan,
+      selectionLayerMasks,
+      selectionBounds,
+    } = state;
+
+    const hasAnyOverscan =
+      Boolean(selectionOverscan) ||
+      Boolean(
+        selectionLayerMasks &&
+          layers.some((l) => selectionLayerMasks.get(l.id)?.overscan)
+      );
+
+    if (hasAnyOverscan) {
+      const snaps: Array<{
+        layer: LayerNode;
+        beforePixels: Uint32Array;
+        beforeOverscan: LayerOverscan | undefined;
+        afterPixels: Uint32Array;
+        afterOverscan: LayerOverscan | undefined;
+      }> = [];
+      for (const layer of layers) {
+        const layerSel = getLayerSelectionMask(
+          selectionMask,
+          selectionOverscan,
+          selectionLayerMasks,
+          layer.id
+        );
+        const u = buildUnifiedLayerBuffer(
+          layer.pixels,
+          layer.overscan,
+          width,
+          height
+        );
+        const bx0 = Math.max(u.minX, selectionBounds ? selectionBounds.x : u.minX);
+        const by0 = Math.max(u.minY, selectionBounds ? selectionBounds.y : u.minY);
+        const bx1 = Math.min(
+          u.minX + u.width - 1,
+          selectionBounds ? selectionBounds.x + selectionBounds.w - 1 : u.minX + u.width - 1
+        );
+        const by1 = Math.min(
+          u.minY + u.height - 1,
+          selectionBounds ? selectionBounds.y + selectionBounds.h - 1 : u.minY + u.height - 1
+        );
+        let changed = false;
+        for (let y = by0; y <= by1; y++) {
+          const rowOff = (y - u.minY) * u.width - u.minX;
+          for (let x = bx0; x <= bx1; x++) {
+            if (
+              u.pixels[rowOff + x] !== 0 &&
+              isSelectionPixelSet(
+                layerSel.mask,
+                layerSel.overscan,
+                width,
+                height,
+                x,
+                y
+              )
+            ) {
+              u.pixels[rowOff + x] = 0;
+              changed = true;
+            }
+          }
+        }
+        if (!changed) continue;
+        const beforePixels = new Uint32Array(layer.pixels);
+        const beforeOverscan = cloneLayerOverscan(layer.overscan);
+        const next = extractWindowFromUnified(u, { x: 0, y: 0, w: width, h: height });
+        layer.pixels = next.pixels;
+        layer.overscan = next.overscan;
+        snaps.push({
+          layer,
+          beforePixels,
+          beforeOverscan,
+          afterPixels: new Uint32Array(next.pixels),
+          afterOverscan: cloneLayerOverscan(next.overscan),
+        });
+      }
+
+      if (snaps.length === 0) {
+        if (clearSelectionAfter) this.deselect();
+        return;
+      }
+
+      const beforeMask = new Uint8Array(selectionMask);
+      const beforeSelOv = cloneSelectionOverscan(selectionOverscan);
+      const beforeLayerMasks = cloneSelectionLayerMasks(selectionLayerMasks);
+      const doc = this.hub.doc;
+      if (clearSelectionAfter) {
+        doc.clearSelection();
+      }
+      this.hub.history.pushExecuted({
+        id: crypto.randomUUID(),
+        label: clearSelectionAfter ? "Delete Selection" : "Clear Selection",
+        execute() {
+          for (const s of snaps) {
+            s.layer.pixels = new Uint32Array(s.afterPixels);
+            s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+          }
+          if (clearSelectionAfter) doc.clearSelection();
+          doc.markDirty();
+        },
+        undo() {
+          for (const s of snaps) {
+            s.layer.pixels = new Uint32Array(s.beforePixels);
+            s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+          }
+          if (clearSelectionAfter) {
+            doc.setSelectionMask(beforeMask, beforeSelOv, beforeLayerMasks);
+          }
+          doc.markDirty();
+        },
+      });
+      this.hub.doc.markDirty();
+      return;
+    }
+
     const x0 = selectionBounds ? selectionBounds.x : 0;
     const y0 = selectionBounds ? selectionBounds.y : 0;
     const x1 = selectionBounds ? selectionBounds.x + selectionBounds.w - 1 : width - 1;
@@ -4741,6 +5910,12 @@ export class ToolsModule implements PrymaModule {
     let dirtyUnion: Rect | null = null;
 
     for (const layer of layers) {
+      const layerSel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        layer.id
+      );
       let minX = width;
       let minY = height;
       let maxX = -1;
@@ -4750,7 +5925,7 @@ export class ToolsModule implements PrymaModule {
         const rowOffset = y * width;
         for (let x = x0; x <= x1; x++) {
           const idx = rowOffset + x;
-          if (selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+          if (layerSel.mask[idx] !== 0 && layer.pixels[idx] !== 0) {
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
@@ -4773,7 +5948,7 @@ export class ToolsModule implements PrymaModule {
         const rowOffset = y * width;
         for (let x = rect.x; x < rect.x + rect.w; x++) {
           const idx = rowOffset + x;
-          if (selectionMask[idx] !== 0) {
+          if (layerSel.mask[idx] !== 0) {
             layer.pixels[idx] = 0;
           }
         }
@@ -4793,7 +5968,34 @@ export class ToolsModule implements PrymaModule {
       }
     }
 
-    if (patches.length === 0 || !dirtyUnion) return;
+    if (patches.length === 0 || !dirtyUnion) {
+      if (clearSelectionAfter) {
+        this.deselect();
+      }
+      return;
+    }
+
+    if (clearSelectionAfter) {
+      const beforeMask = new Uint8Array(selectionMask);
+      const beforeLayerMasks = cloneSelectionLayerMasks(selectionLayerMasks);
+      const emptyMask = new Uint8Array(width * height);
+      this.hub.doc.clearSelection();
+      this.hub.history.pushExecuted(
+        createMoveCommand(
+          this.hub.doc,
+          "Delete Selection",
+          patches,
+          beforeMask,
+          emptyMask,
+          undefined,
+          undefined,
+          beforeLayerMasks,
+          undefined
+        )
+      );
+      this.hub.doc.markDirty(dirtyUnion);
+      return;
+    }
 
     this.hub.history.pushExecuted(
       createMoveCommand(this.hub.doc, "Clear Selection", patches)

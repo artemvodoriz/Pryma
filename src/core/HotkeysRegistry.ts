@@ -30,6 +30,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   { id: "tool.move", category: "Tools", label: "Move", defaultCombo: "KeyV", isTool: true },
   { id: "tool.marquee", category: "Tools", label: "Marquee Select", defaultCombo: "KeyM", isTool: true },
   { id: "tool.lasso", category: "Tools", label: "Lasso", defaultCombo: "KeyL", isTool: true },
+  { id: "tool.wand", category: "Tools", label: "Magic Wand", defaultCombo: "KeyW", isTool: true },
   { id: "tool.shapes", category: "Tools", label: "Shapes", defaultCombo: "KeyU", isTool: true },
   { id: "tool.pen", category: "Tools", label: "Pen", defaultCombo: "KeyP", isTool: true },
   { id: "tool.crop", category: "Tools", label: "Crop", defaultCombo: "KeyC", isTool: true },

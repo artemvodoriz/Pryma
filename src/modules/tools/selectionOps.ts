@@ -1,13 +1,33 @@
 import {
+  buildUnifiedSelectionBuffer,
+  cloneSelectionLayerMasks,
+  cloneSelectionOverscan,
+  extractSelectionWindowFromUnified,
+  getSymmetrySectorIndex,
+  isPointInSymmetrySector,
+  isSelectionPixelSet,
   isTiledX,
   isTiledY,
+  mapSymmetryPoints,
   wrapTileCoord,
+  wrapTilePoint,
   type Command,
   type DocumentStore,
+  type LayerOverscan,
+  type LayerSelectionMask,
+  type PackedColor,
   type Rect,
+  type SelectionOverscan,
+  type SymmetrySource,
   type TiledMode,
 } from "../../core";
 import type { Point } from "./pixelOps";
+
+export interface SelectionMaskResult {
+  mask: Uint8Array;
+  overscan?: SelectionOverscan;
+  layerMasks?: Map<string, LayerSelectionMask>;
+}
 
 export type SelectionMode = "replace" | "add" | "subtract";
 
@@ -300,6 +320,601 @@ export function combineSelectionMasks(
   return out;
 }
 
+export function combineSelectionResults(
+  baseMask: Uint8Array,
+  baseOverscan: SelectionOverscan | undefined,
+  incomingMask: Uint8Array,
+  incomingOverscan: SelectionOverscan | undefined,
+  mode: SelectionMode,
+  docW: number,
+  docH: number
+): SelectionMaskResult {
+  if (mode === "replace") {
+    return {
+      mask: incomingMask,
+      overscan: cloneSelectionOverscan(incomingOverscan),
+    };
+  }
+
+  if (!baseOverscan && !incomingOverscan) {
+    return {
+      mask: combineSelectionMasks(baseMask, incomingMask, mode),
+      overscan: undefined,
+    };
+  }
+
+  const baseU = buildUnifiedSelectionBuffer(baseMask, baseOverscan, docW, docH);
+  const incU = buildUnifiedSelectionBuffer(
+    incomingMask,
+    incomingOverscan,
+    docW,
+    docH
+  );
+  const minX = Math.min(baseU.minX, incU.minX);
+  const minY = Math.min(baseU.minY, incU.minY);
+  const maxX = Math.max(baseU.minX + baseU.width, incU.minX + incU.width);
+  const maxY = Math.max(baseU.minY + baseU.height, incU.minY + incU.height);
+  const uW = maxX - minX;
+  const uH = maxY - minY;
+  const out = new Uint8Array(uW * uH);
+
+  for (let y = minY; y < maxY; y++) {
+    const outRow = (y - minY) * uW;
+    for (let x = minX; x < maxX; x++) {
+      const b = isSelectionPixelSet(baseMask, baseOverscan, docW, docH, x, y);
+      const inc = isSelectionPixelSet(
+        incomingMask,
+        incomingOverscan,
+        docW,
+        docH,
+        x,
+        y
+      );
+      const val = mode === "add" ? b || inc : b && !inc;
+      if (val) {
+        out[outRow + (x - minX)] = 1;
+      }
+    }
+  }
+
+  return extractSelectionWindowFromUnified(
+    { minX, minY, width: uW, height: uH, mask: out },
+    { x: 0, y: 0, w: docW, h: docH }
+  );
+}
+
+export function shiftSelectionResultTiled(
+  srcMask: Uint8Array,
+  srcOverscan: SelectionOverscan | undefined,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number,
+  tiledMode: TiledMode
+): SelectionMaskResult {
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+  const srcU = buildUnifiedSelectionBuffer(srcMask, srcOverscan, width, height);
+  const dstMinX = tx ? 0 : srcU.minX + dx;
+  const dstMinY = ty ? 0 : srcU.minY + dy;
+  const dstMaxX = tx ? width : srcU.minX + srcU.width + dx;
+  const dstMaxY = ty ? height : srcU.minY + srcU.height + dy;
+  const dstW = dstMaxX - dstMinX;
+  const dstH = dstMaxY - dstMinY;
+  const dstMask = new Uint8Array(dstW * dstH);
+
+  for (let y = srcU.minY; y < srcU.minY + srcU.height; y++) {
+    const srcRow = (y - srcU.minY) * srcU.width;
+    const ny = ty ? wrapTileCoord(y + dy, height) : y + dy;
+    const dstRow = (ny - dstMinY) * dstW;
+    for (let x = srcU.minX; x < srcU.minX + srcU.width; x++) {
+      if (srcU.mask[srcRow + (x - srcU.minX)] === 0) continue;
+      const nx = tx ? wrapTileCoord(x + dx, width) : x + dx;
+      dstMask[dstRow + (nx - dstMinX)] = 1;
+    }
+  }
+
+  return extractSelectionWindowFromUnified(
+    { minX: dstMinX, minY: dstMinY, width: dstW, height: dstH, mask: dstMask },
+    { x: 0, y: 0, w: width, h: height }
+  );
+}
+
+export function unionLayerSelectionMasks(
+  layerMasks: Map<string, LayerSelectionMask>,
+  docW: number,
+  docH: number
+): { mask: Uint8Array; overscan?: SelectionOverscan } {
+  let minX = 0;
+  let minY = 0;
+  let maxX = docW;
+  let maxY = docH;
+  let hasOverscan = false;
+
+  for (const entry of layerMasks.values()) {
+    const ov = entry.overscan;
+    if (!ov) continue;
+    hasOverscan = true;
+    const ox0 = -ov.offsetX;
+    const oy0 = -ov.offsetY;
+    if (ox0 < minX) minX = ox0;
+    if (oy0 < minY) minY = oy0;
+    if (ox0 + ov.width > maxX) maxX = ox0 + ov.width;
+    if (oy0 + ov.height > maxY) maxY = oy0 + ov.height;
+  }
+
+  if (!hasOverscan) {
+    const out = new Uint8Array(docW * docH);
+    for (const entry of layerMasks.values()) {
+      for (let i = 0; i < out.length; i++) {
+        if (entry.mask[i] !== 0) out[i] = 1;
+      }
+    }
+    return { mask: out };
+  }
+
+  const uW = maxX - minX;
+  const uH = maxY - minY;
+  const out = new Uint8Array(uW * uH);
+  for (const entry of layerMasks.values()) {
+    for (let y = 0; y < docH; y++) {
+      const srcRow = y * docW;
+      const dstRow = (y - minY) * uW - minX;
+      for (let x = 0; x < docW; x++) {
+        if (entry.mask[srcRow + x] !== 0) out[dstRow + x] = 1;
+      }
+    }
+    const ov = entry.overscan;
+    if (ov) {
+      const ox0 = -ov.offsetX;
+      const oy0 = -ov.offsetY;
+      for (let y = 0; y < ov.height; y++) {
+        const srcRow = y * ov.width;
+        const dstRow = (oy0 + y - minY) * uW + (ox0 - minX);
+        for (let x = 0; x < ov.width; x++) {
+          if (ov.mask[srcRow + x] !== 0) out[dstRow + x] = 1;
+        }
+      }
+    }
+  }
+  return extractSelectionWindowFromUnified(
+    { minX, minY, width: uW, height: uH, mask: out },
+    { x: 0, y: 0, w: docW, h: docH }
+  );
+}
+
+export function combineSelectionWithLayers(
+  baseMask: Uint8Array,
+  baseOverscan: SelectionOverscan | undefined,
+  baseLayerMasks: Map<string, LayerSelectionMask> | undefined,
+  incomingMask: Uint8Array,
+  incomingOverscan: SelectionOverscan | undefined,
+  incomingLayerMasks: Map<string, LayerSelectionMask> | undefined,
+  mode: SelectionMode,
+  docW: number,
+  docH: number
+): SelectionMaskResult {
+  if (mode === "replace") {
+    return {
+      mask: incomingMask,
+      overscan: cloneSelectionOverscan(incomingOverscan),
+      layerMasks: cloneSelectionLayerMasks(incomingLayerMasks),
+    };
+  }
+
+  if (!baseLayerMasks && !incomingLayerMasks) {
+    return combineSelectionResults(
+      baseMask,
+      baseOverscan,
+      incomingMask,
+      incomingOverscan,
+      mode,
+      docW,
+      docH
+    );
+  }
+
+  const keys = new Set<string>();
+  if (baseLayerMasks) {
+    for (const k of baseLayerMasks.keys()) keys.add(k);
+  }
+  if (incomingLayerMasks) {
+    for (const k of incomingLayerMasks.keys()) keys.add(k);
+  }
+
+  const emptyMask = new Uint8Array(docW * docH);
+  const nextLayerMasks = new Map<string, LayerSelectionMask>();
+  for (const layerId of keys) {
+    const bEntry = baseLayerMasks
+      ? (baseLayerMasks.get(layerId) ?? { mask: emptyMask })
+      : { mask: baseMask, overscan: baseOverscan };
+    const incEntry = incomingLayerMasks
+      ? (incomingLayerMasks.get(layerId) ?? { mask: emptyMask })
+      : { mask: incomingMask, overscan: incomingOverscan };
+    const combined = combineSelectionResults(
+      bEntry.mask,
+      bEntry.overscan,
+      incEntry.mask,
+      incEntry.overscan,
+      mode,
+      docW,
+      docH
+    );
+    nextLayerMasks.set(layerId, {
+      mask: combined.mask,
+      overscan: combined.overscan,
+    });
+  }
+
+  const union = unionLayerSelectionMasks(nextLayerMasks, docW, docH);
+  return {
+    mask: union.mask,
+    overscan: union.overscan,
+    layerMasks: nextLayerMasks,
+  };
+}
+
+export function shiftSelectionLayerMasksTiled(
+  srcLayerMasks: Map<string, LayerSelectionMask> | undefined,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number,
+  tiledMode: TiledMode
+): Map<string, LayerSelectionMask> | undefined {
+  if (!srcLayerMasks || srcLayerMasks.size === 0) return undefined;
+  const out = new Map<string, LayerSelectionMask>();
+  for (const [layerId, entry] of srcLayerMasks) {
+    const shifted = shiftSelectionResultTiled(
+      entry.mask,
+      entry.overscan,
+      width,
+      height,
+      dx,
+      dy,
+      tiledMode
+    );
+    out.set(layerId, {
+      mask: shifted.mask,
+      overscan: shifted.overscan,
+    });
+  }
+  return out;
+}
+
+export interface WandTargetLayer {
+  id: string;
+  pixels: Uint32Array;
+  overscan?: LayerOverscan;
+  dx: number;
+  dy: number;
+}
+
+function readWandTargetPixel(
+  target: WandTargetLayer,
+  docW: number,
+  docH: number,
+  canvasX: number,
+  canvasY: number
+): PackedColor {
+  const lx = canvasX - target.dx;
+  const ly = canvasY - target.dy;
+  if (lx >= 0 && ly >= 0 && lx < docW && ly < docH) {
+    return target.pixels[ly * docW + lx];
+  }
+  const ov = target.overscan;
+  if (ov) {
+    const ox = lx + ov.offsetX;
+    const oy = ly + ov.offsetY;
+    if (ox >= 0 && oy >= 0 && ox < ov.width && oy < ov.height) {
+      return ov.pixels[oy * ov.width + ox];
+    }
+  }
+  return 0;
+}
+
+function matchesWandColor(
+  px: PackedColor,
+  targetColor: PackedColor,
+  tolerance: number
+): boolean {
+  const ta = (targetColor >>> 24) & 0xff;
+  const pa = (px >>> 24) & 0xff;
+  if (ta === 0) {
+    return pa <= tolerance;
+  }
+  if (pa === 0) {
+    return false;
+  }
+  if (tolerance <= 0) {
+    return px === targetColor;
+  }
+  return (
+    Math.abs((px & 0xff) - (targetColor & 0xff)) <= tolerance &&
+    Math.abs(((px >>> 8) & 0xff) - ((targetColor >>> 8) & 0xff)) <= tolerance &&
+    Math.abs(((px >>> 16) & 0xff) - ((targetColor >>> 16) & 0xff)) <= tolerance &&
+    Math.abs(pa - ta) <= tolerance
+  );
+}
+
+/**
+ * Builds a Magic Wand selection mask across `targets` (ordered top-to-bottom).
+ * Picks the visible color under `(startX, startY)` from the topmost non-transparent
+ * target layer (or transparent if all targets are transparent there), then selects
+ * matching pixels in each target layer (contiguous flood fill or global match).
+ * When `offCanvas` is true, also searches and selects pixels in `layer.overscan`.
+ */
+export function buildWandMask(
+  targets: ReadonlyArray<WandTargetLayer>,
+  width: number,
+  height: number,
+  startX: number,
+  startY: number,
+  tolerance = 0,
+  contiguous = true,
+  symmetry: SymmetrySource | null = null,
+  tiledMode: TiledMode = "off",
+  offCanvas = false
+): SelectionMaskResult {
+  const emptyMask = new Uint8Array(width * height);
+  if (targets.length === 0 || width <= 0 || height <= 0) {
+    return { mask: emptyMask };
+  }
+
+  const tx = isTiledX(tiledMode);
+  const ty = isTiledY(tiledMode);
+  const clickPt =
+    tiledMode !== "off"
+      ? wrapTilePoint(startX, startY, width, height, tiledMode)
+      : { x: startX, y: startY };
+
+  let minX = 0;
+  let minY = 0;
+  let maxX = width - 1;
+  let maxY = height - 1;
+
+  if (offCanvas) {
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      if (t.overscan) {
+        const ox0 = -t.overscan.offsetX + t.dx;
+        const oy0 = -t.overscan.offsetY + t.dy;
+        const ox1 = ox0 + t.overscan.width - 1;
+        const oy1 = oy0 + t.overscan.height - 1;
+        if (!tx) {
+          if (ox0 < minX) minX = ox0;
+          if (ox1 > maxX) maxX = ox1;
+        }
+        if (!ty) {
+          if (oy0 < minY) minY = oy0;
+          if (oy1 > maxY) maxY = oy1;
+        }
+      }
+      if (t.dx !== 0 || t.dy !== 0) {
+        if (!tx) {
+          if (t.dx < minX) minX = t.dx;
+          if (t.dx + width - 1 > maxX) maxX = t.dx + width - 1;
+        }
+        if (!ty) {
+          if (t.dy < minY) minY = t.dy;
+          if (t.dy + height - 1 > maxY) maxY = t.dy + height - 1;
+        }
+      }
+    }
+  }
+
+  if (
+    clickPt.x < minX ||
+    clickPt.y < minY ||
+    clickPt.x > maxX ||
+    clickPt.y > maxY
+  ) {
+    return { mask: emptyMask };
+  }
+
+  let targetColor: PackedColor = 0;
+  for (let i = 0; i < targets.length; i++) {
+    const px = readWandTargetPixel(
+      targets[i],
+      width,
+      height,
+      clickPt.x,
+      clickPt.y
+    );
+    if (((px >>> 24) & 0xff) > 0) {
+      targetColor = px;
+      break;
+    }
+  }
+
+  const tol = Math.max(0, Math.min(255, Math.round(tolerance)));
+  const targetAlpha = (targetColor >>> 24) & 0xff;
+  const uW = maxX - minX + 1;
+  const uH = maxY - minY + 1;
+  const outMask = new Uint8Array(uW * uH);
+  const trackPerLayer = targets.length > 1;
+  const layerMasks = trackPerLayer
+    ? new Map<string, LayerSelectionMask>()
+    : undefined;
+
+  if (!contiguous) {
+    const scanMinX = offCanvas && targetAlpha > 0 ? minX : 0;
+    const scanMinY = offCanvas && targetAlpha > 0 ? minY : 0;
+    const scanMaxX = offCanvas && targetAlpha > 0 ? maxX : width - 1;
+    const scanMaxY = offCanvas && targetAlpha > 0 ? maxY : height - 1;
+
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const layerBuf = trackPerLayer ? new Uint8Array(uW * uH) : null;
+      for (let y = scanMinY; y <= scanMaxY; y++) {
+        const outRow = (y - minY) * uW;
+        for (let x = scanMinX; x <= scanMaxX; x++) {
+          const oIdx = outRow + (x - minX);
+          if (!layerBuf && outMask[oIdx] !== 0) continue;
+          const px = readWandTargetPixel(target, width, height, x, y);
+          if (matchesWandColor(px, targetColor, tol)) {
+            outMask[oIdx] = 1;
+            if (layerBuf) layerBuf[oIdx] = 1;
+          }
+        }
+      }
+      if (layerBuf && layerMasks) {
+        layerMasks.set(
+          target.id,
+          extractSelectionWindowFromUnified(
+            { minX, minY, width: uW, height: uH, mask: layerBuf },
+            { x: 0, y: 0, w: width, h: height }
+          )
+        );
+      }
+    }
+    const union = extractSelectionWindowFromUnified(
+      { minX, minY, width: uW, height: uH, mask: outMask },
+      { x: 0, y: 0, w: width, h: height }
+    );
+    return { ...union, layerMasks };
+  }
+
+  const startPoints = symmetry
+    ? mapSymmetryPoints(clickPt.x, clickPt.y, symmetry, true)
+    : [clickPt];
+  const total = uW * uH;
+  const visited = new Int32Array(total);
+  const stack = new Int32Array(total);
+  const collected: number[] = [];
+  let stamp = 0;
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const layerBuf = trackPerLayer ? new Uint8Array(total) : null;
+    for (let s = 0; s < startPoints.length; s++) {
+      const rawSp = startPoints[s];
+      const sp =
+        tiledMode !== "off"
+          ? wrapTilePoint(rawSp.x, rawSp.y, width, height, tiledMode)
+          : rawSp;
+      if (sp.x < minX || sp.y < minY || sp.x > maxX || sp.y > maxY) {
+        continue;
+      }
+
+      const startPx = readWandTargetPixel(target, width, height, sp.x, sp.y);
+      if (!matchesWandColor(startPx, targetColor, tol)) {
+        continue;
+      }
+
+      const clipped = symmetry !== null && symmetry.clipMode === "clipped";
+      const sectorIndex = clipped
+        ? getSymmetrySectorIndex(sp.x, sp.y, symmetry!)
+        : 0;
+      if (clipped && !isPointInSymmetrySector(sp.x, sp.y, sectorIndex, symmetry!)) {
+        continue;
+      }
+
+      stamp++;
+      let spPtr = 0;
+      collected.length = 0;
+      const startIdx = (sp.y - minY) * uW + (sp.x - minX);
+      visited[startIdx] = stamp;
+      stack[spPtr++] = startIdx;
+
+      const tryPush = (nx: number, ny: number): void => {
+        if (nx < minX || ny < minY || nx > maxX || ny > maxY) return;
+        if (clipped && !isPointInSymmetrySector(nx, ny, sectorIndex, symmetry!)) {
+          return;
+        }
+        const nIdx = (ny - minY) * uW + (nx - minX);
+        if (visited[nIdx] === stamp) return;
+        const nPx = readWandTargetPixel(target, width, height, nx, ny);
+        if (matchesWandColor(nPx, targetColor, tol)) {
+          visited[nIdx] = stamp;
+          stack[spPtr++] = nIdx;
+        }
+      };
+
+      const startedInsideCanvas =
+        sp.x >= 0 && sp.y >= 0 && sp.x < width && sp.y < height;
+      const checkLeak = offCanvas && targetAlpha === 0;
+      let touchedOuter = false;
+
+      while (spPtr > 0) {
+        const idx = stack[--spPtr];
+        collected.push(idx);
+        const ux = idx % uW;
+        const uy = (idx - ux) / uW;
+        const x = minX + ux;
+        const y = minY + uy;
+
+        if (
+          checkLeak &&
+          ((!tx && (x === minX || x === maxX)) ||
+            (!ty && (y === minY || y === maxY)))
+        ) {
+          touchedOuter = true;
+        }
+
+        if (tx && x === 0) tryPush(width - 1, y);
+        else if (!tx || x > 0) tryPush(x - 1, y);
+
+        if (tx && x === width - 1) tryPush(0, y);
+        else if (!tx || x < width - 1) tryPush(x + 1, y);
+
+        if (ty && y === 0) tryPush(x, height - 1);
+        else if (!ty || y > 0) tryPush(x, y - 1);
+
+        if (ty && y === height - 1) tryPush(x, 0);
+        else if (!ty || y < height - 1) tryPush(x, y + 1);
+      }
+
+      if (touchedOuter) {
+        if (!startedInsideCanvas) {
+          // Do not select unbounded empty space outside the canvas
+          continue;
+        }
+        for (let k = 0; k < collected.length; k++) {
+          const idx = collected[k];
+          const ux = idx % uW;
+          const uy = (idx - ux) / uW;
+          const x = minX + ux;
+          const y = minY + uy;
+          if (x >= 0 && y >= 0 && x < width && y < height) {
+            outMask[idx] = 1;
+            if (layerBuf) layerBuf[idx] = 1;
+          }
+        }
+      } else {
+        for (let k = 0; k < collected.length; k++) {
+          const idx = collected[k];
+          outMask[idx] = 1;
+          if (layerBuf) layerBuf[idx] = 1;
+        }
+      }
+    }
+    if (layerBuf && layerMasks) {
+      layerMasks.set(
+        target.id,
+        extractSelectionWindowFromUnified(
+          { minX, minY, width: uW, height: uH, mask: layerBuf },
+          { x: 0, y: 0, w: width, h: height }
+        )
+      );
+    }
+  }
+
+  const union = extractSelectionWindowFromUnified(
+    { minX, minY, width: uW, height: uH, mask: outMask },
+    { x: 0, y: 0, w: width, h: height }
+  );
+  return { ...union, layerMasks };
+}
+
+export function masksEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function shiftMask(
   src: Uint8Array,
   width: number,
@@ -327,16 +942,24 @@ export function createSelectionCommand(
   doc: DocumentStore,
   label: string,
   beforeMask: Uint8Array,
-  afterMask: Uint8Array
+  afterMask: Uint8Array,
+  beforeOverscan?: SelectionOverscan,
+  afterOverscan?: SelectionOverscan,
+  beforeLayerMasks?: Map<string, LayerSelectionMask>,
+  afterLayerMasks?: Map<string, LayerSelectionMask>
 ): Command {
+  const bOv = cloneSelectionOverscan(beforeOverscan);
+  const aOv = cloneSelectionOverscan(afterOverscan);
+  const bLayers = cloneSelectionLayerMasks(beforeLayerMasks);
+  const aLayers = cloneSelectionLayerMasks(afterLayerMasks);
   return {
     id: crypto.randomUUID(),
     label,
     execute(): void {
-      doc.setSelectionMask(afterMask);
+      doc.setSelectionMask(afterMask, aOv, aLayers);
     },
     undo(): void {
-      doc.setSelectionMask(beforeMask);
+      doc.setSelectionMask(beforeMask, bOv, bLayers);
     },
   };
 }
@@ -353,8 +976,16 @@ export function createMoveCommand(
   label: string,
   patches: LayerBufferPatch[],
   beforeMask?: Uint8Array,
-  afterMask?: Uint8Array
+  afterMask?: Uint8Array,
+  beforeOverscan?: SelectionOverscan,
+  afterOverscan?: SelectionOverscan,
+  beforeLayerMasks?: Map<string, LayerSelectionMask>,
+  afterLayerMasks?: Map<string, LayerSelectionMask>
 ): Command {
+  const bOv = cloneSelectionOverscan(beforeOverscan);
+  const aOv = cloneSelectionOverscan(afterOverscan);
+  const bLayers = cloneSelectionLayerMasks(beforeLayerMasks);
+  const aLayers = cloneSelectionLayerMasks(afterLayerMasks);
   return {
     id: crypto.randomUUID(),
     label,
@@ -363,7 +994,7 @@ export function createMoveCommand(
         doc.applyPixelPatch(p.layerId, p.rect, p.after);
       }
       if (afterMask) {
-        doc.setSelectionMask(afterMask);
+        doc.setSelectionMask(afterMask, aOv, aLayers);
       }
     },
     undo(): void {
@@ -371,7 +1002,7 @@ export function createMoveCommand(
         doc.applyPixelPatch(p.layerId, p.rect, p.before);
       }
       if (beforeMask) {
-        doc.setSelectionMask(beforeMask);
+        doc.setSelectionMask(beforeMask, bOv, bLayers);
       }
     },
   };

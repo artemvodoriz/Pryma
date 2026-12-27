@@ -1,5 +1,8 @@
+import { listen } from "@tauri-apps/api/event";
 import {
+  areGoldenSettingsEqual,
   attachLabelScrub,
+  createDefaultGoldenGuideSettings,
   createToggleSwitch,
   CURSOR_EW_RESIZE,
   CURSOR_MOVE,
@@ -8,18 +11,27 @@ import {
   resolveCursorForHandedness,
   findGuideAtViewportPoint,
   getDiagonalGridStepUnit,
+  GOLDEN_GUIDE_MAX_DEPTH,
+  GOLDEN_GUIDE_MIN_DEPTH,
   GRID_GUIDELINE_MAX_STEP,
   getGuideColors,
   GUIDE_FLAG_FONT,
   isAngledGuide,
   isInputFocused,
+  isStrictGoldenAspect,
+  normalizeGoldenGuideSettings,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
   normalizeTiledMode,
   normalizeTiledOpacity,
+  resolveGoldenGuideRect,
+  resolveGoldenOrientation,
   resolveUiColor,
+  rotateGoldenGuide90,
   setIcon,
+  type GoldenGuideMode,
+  type GoldenGuideSettings,
   type GridGuidelineMode,
   type GridGuidelineSteps,
   type GuideLine,
@@ -34,7 +46,7 @@ import {
   type ViewportTransform,
 } from "../../core";
 
-type ViewportPopoverTab = "rulers" | "tiled";
+type ViewportPopoverTab = "rulers" | "tiled" | "golden";
 
 const RULER_SIZE = 18;
 const SNAP_PRESETS = [2, 5, 10, 16, 32];
@@ -180,12 +192,34 @@ export class RulersModule implements PrymaModule {
   private readonly popoverTabBtns = new Map<ViewportPopoverTab, HTMLButtonElement>();
   private rulersPageEl!: HTMLElement;
   private tiledPageEl!: HTMLElement;
+  private goldenPageEl!: HTMLElement;
   private readonly tiledModeBtns = new Map<TiledMode, HTMLButtonElement>();
   private tiledMode: TiledMode = "off";
   private tiledOpacityInput!: HTMLInputElement;
   private tiledOpacity = 100;
   private tiledShowBorderSwitch!: ToggleSwitchHandle;
   private tiledShowBorder = true;
+  private golden: GoldenGuideSettings = createDefaultGoldenGuideSettings();
+  private goldenEditMode = false;
+  private goldenOwnsHistoryLock = false;
+  private goldenHistory: GoldenGuideSettings[] = [];
+  private goldenHistoryIndex = -1;
+  private lastGoldenUndoRedoAt = 0;
+  private goldenEnabledSwitch!: ToggleSwitchHandle;
+  private goldenEditSwitch!: ToggleSwitchHandle;
+  private goldenBoxesSwitch!: ToggleSwitchHandle;
+  private goldenFocusSwitch!: ToggleSwitchHandle;
+  private goldenShimmerSwitch!: ToggleSwitchHandle;
+  private goldenFlipHBtn!: HTMLButtonElement;
+  private goldenFlipVBtn!: HTMLButtonElement;
+  private goldenRotateBtn!: HTMLButtonElement;
+  private goldenFitBtn!: HTMLButtonElement;
+  private goldenDepthRow!: HTMLElement;
+  private goldenDepthInput!: HTMLInputElement;
+  private goldenOpacityInput!: HTMLInputElement;
+  private goldenSpiralBlock!: HTMLElement;
+  private goldenRatioBadge!: HTMLElement;
+  private readonly goldenModeBtns = new Map<GoldenGuideMode, HTMLButtonElement>();
   private popoverOpen = false;
 
   private visible = true;
@@ -226,6 +260,7 @@ export class RulersModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.releaseGoldenHistoryLock();
     this.closeGuideContextMenu();
     if (this.rafId !== 0) {
       cancelAnimationFrame(this.rafId);
@@ -295,6 +330,7 @@ export class RulersModule implements PrymaModule {
     const popoverTabs: Array<{ id: ViewportPopoverTab; label: string }> = [
       { id: "rulers", label: "Rulers & Guides" },
       { id: "tiled", label: "Tiled" },
+      { id: "golden", label: "Golden" },
     ];
     for (const def of popoverTabs) {
       const btn = document.createElement("button");
@@ -721,13 +757,311 @@ export class RulersModule implements PrymaModule {
     tiledForm.append(tiledModeBlock, tiledPreviewBlock);
     this.tiledPageEl = tiledForm;
 
-    this.popoverEl.append(title, tabsRow, form, tiledForm);
+    // Golden Ratio composition guides page
+    this.goldenEnabledSwitch = createToggleSwitch({
+      label: "Show Golden Guide",
+      checked: this.golden.enabled,
+      title: "Show / Hide composition overlay (also obeys Ctrl/Cmd+H)",
+      onChange: (checked) => {
+        this.golden.enabled = checked;
+        if (!checked && this.goldenEditMode) {
+          this.setGoldenEditMode(false);
+        }
+        this.syncGoldenUI();
+        this.persistToDocument();
+        this.emitGolden();
+      },
+    });
+
+    this.goldenEditSwitch = createToggleSwitch({
+      label: "Edit Frame on Canvas",
+      checked: this.goldenEditMode,
+      title:
+        "Unlock handles to move or resize (Arrows: 1px, Shift+Arrows: 10px, Shift drag: axis lock, Cmd/Ctrl+Shift: 45°, Cmd/Ctrl+Z: local undo/redo)",
+      onChange: (checked) => this.setGoldenEditMode(checked),
+    });
+
+    const goldenModeGrid = document.createElement("div");
+    goldenModeGrid.className = "pryma-golden-mode-grid";
+    const goldenModes: Array<{
+      mode: GoldenGuideMode;
+      label: string;
+      title: string;
+    }> = [
+      {
+        mode: "spiral",
+        label: "Spiral",
+        title: "Golden Spiral (locked 1:phi rectangle with true quarter-arcs)",
+      },
+      {
+        mode: "subdivisions",
+        label: "Subdiv",
+        title: "Recursive Golden Rectangle subdivisions (locked 1:phi)",
+      },
+      {
+        mode: "phi-grid",
+        label: "Phi Grid",
+        title: "Phi Grid (1 : 0.618 : 1)",
+      },
+      {
+        mode: "triangles",
+        label: "Triangles",
+        title: "Golden Triangles (diagonal + true perpendiculars)",
+      },
+      {
+        mode: "thirds",
+        label: "Thirds",
+        title: "Rule of Thirds (1 : 1 : 1)",
+      },
+    ];
+    for (const def of goldenModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => {
+        if (this.golden.mode === def.mode) return;
+        this.golden.mode = def.mode;
+        if (this.golden.fitMode === "manual" && this.golden.rect) {
+          // Keep manual box when switching among free modes; refit when entering strict 1:phi
+          if (isStrictGoldenAspect(def.mode)) {
+            this.golden.orientation =
+              this.golden.rect.w >= this.golden.rect.h
+                ? "landscape"
+                : "portrait";
+          }
+        }
+        this.syncGoldenUI();
+        this.persistToDocument();
+        this.pushGoldenHistory();
+        this.emitGolden();
+      });
+      this.goldenModeBtns.set(def.mode, btn);
+      goldenModeGrid.appendChild(btn);
+    }
+
+    this.goldenRatioBadge = document.createElement("div");
+    this.goldenRatioBadge.className = "pryma-golden-ratio-note";
+
+    const goldenTransformRow = document.createElement("div");
+    goldenTransformRow.className = "pryma-golden-actions-row";
+
+    this.goldenRotateBtn = document.createElement("button");
+    this.goldenRotateBtn.type = "button";
+    this.goldenRotateBtn.className = "pryma-btn-compact";
+    this.goldenRotateBtn.textContent = "↻ 90°";
+    this.goldenRotateBtn.title = "Rotate orientation by 90 degrees";
+    this.goldenRotateBtn.addEventListener("click", () => {
+      const state = this.hub.doc.getState();
+      const next = rotateGoldenGuide90(this.golden, state.width, state.height);
+      this.golden.orientation = next.orientation;
+      this.golden.flipH = next.flipH;
+      this.golden.flipV = next.flipV;
+      this.golden.rect = next.rect;
+      this.syncGoldenUI();
+      this.persistToDocument();
+      this.pushGoldenHistory();
+      this.emitGolden();
+    });
+
+    this.goldenFlipHBtn = document.createElement("button");
+    this.goldenFlipHBtn.type = "button";
+    this.goldenFlipHBtn.className = "pryma-btn-compact";
+    this.goldenFlipHBtn.textContent = "Flip H";
+    this.goldenFlipHBtn.title = "Flip guide horizontally";
+    this.goldenFlipHBtn.addEventListener("click", () => {
+      this.golden.flipH = !this.golden.flipH;
+      this.syncGoldenUI();
+      this.persistToDocument();
+      this.pushGoldenHistory();
+      this.emitGolden();
+    });
+
+    this.goldenFlipVBtn = document.createElement("button");
+    this.goldenFlipVBtn.type = "button";
+    this.goldenFlipVBtn.className = "pryma-btn-compact";
+    this.goldenFlipVBtn.textContent = "Flip V";
+    this.goldenFlipVBtn.title = "Flip guide vertically";
+    this.goldenFlipVBtn.addEventListener("click", () => {
+      this.golden.flipV = !this.golden.flipV;
+      this.syncGoldenUI();
+      this.persistToDocument();
+      this.pushGoldenHistory();
+      this.emitGolden();
+    });
+
+    goldenTransformRow.append(
+      this.goldenRotateBtn,
+      this.goldenFlipHBtn,
+      this.goldenFlipVBtn
+    );
+
+    this.goldenFitBtn = document.createElement("button");
+    this.goldenFitBtn.type = "button";
+    this.goldenFitBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
+    this.goldenFitBtn.textContent = "Fit to Canvas";
+    this.goldenFitBtn.title =
+      "Reset frame to the largest exact proportion centered inside the canvas";
+    this.goldenFitBtn.addEventListener("click", () => {
+      this.golden.fitMode = "auto";
+      this.golden.rect = null;
+      this.syncGoldenUI();
+      this.persistToDocument();
+      this.pushGoldenHistory();
+      this.emitGolden();
+    });
+
+    this.goldenBoxesSwitch = createToggleSwitch({
+      label: "Show Squares",
+      checked: this.golden.showBoxes,
+      title: "Show recursive golden subdivision squares around the spiral",
+      onChange: (checked) => {
+        this.golden.showBoxes = checked;
+        this.persistToDocument();
+        this.pushGoldenHistory();
+        this.emitGolden();
+      },
+    });
+
+    this.goldenDepthRow = document.createElement("div");
+    this.goldenDepthRow.className = "pryma-option-group pryma-tiled-opacity-row";
+    const depthLabel = document.createElement("span");
+    depthLabel.textContent = "Depth";
+    depthLabel.title = "Drag to adjust recursion depth (4-9)";
+    this.goldenDepthInput = document.createElement("input");
+    this.goldenDepthInput.type = "number";
+    this.goldenDepthInput.min = String(GOLDEN_GUIDE_MIN_DEPTH);
+    this.goldenDepthInput.max = String(GOLDEN_GUIDE_MAX_DEPTH);
+    this.goldenDepthInput.step = "1";
+    this.goldenDepthInput.className = "pryma-option-input";
+    this.goldenDepthInput.value = String(this.golden.depth);
+    attachLabelScrub(depthLabel, this.goldenDepthInput, {
+      pixelsPerStep: 12,
+      dispatchChangeLive: true,
+    });
+    const commitGoldenDepth = (pushHistory: boolean) => {
+      const parsed = Number.parseInt(this.goldenDepthInput.value, 10);
+      if (Number.isNaN(parsed)) return;
+      const clamped = Math.max(
+        GOLDEN_GUIDE_MIN_DEPTH,
+        Math.min(GOLDEN_GUIDE_MAX_DEPTH, parsed)
+      );
+      this.golden.depth = clamped;
+      this.goldenDepthInput.value = String(clamped);
+      this.persistToDocument();
+      if (pushHistory) this.pushGoldenHistory();
+      this.emitGolden();
+    };
+    this.goldenDepthInput.addEventListener("input", () =>
+      commitGoldenDepth(false)
+    );
+    this.goldenDepthInput.addEventListener("change", () =>
+      commitGoldenDepth(true)
+    );
+    this.goldenDepthRow.append(depthLabel, this.goldenDepthInput);
+
+    this.goldenSpiralBlock = createBlock(
+      "Spiral",
+      this.goldenBoxesSwitch.row,
+      this.goldenDepthRow
+    );
+
+    this.goldenFocusSwitch = createToggleSwitch({
+      label: "Focus Points",
+      checked: this.golden.showFocus,
+      title: "Show convergence eye / intersection markers",
+      onChange: (checked) => {
+        this.golden.showFocus = checked;
+        this.persistToDocument();
+        this.pushGoldenHistory();
+        this.emitGolden();
+      },
+    });
+
+    this.goldenShimmerSwitch = createToggleSwitch({
+      label: "Gold Shimmer",
+      checked: this.golden.shimmer,
+      title: "Play an occasional subtle diagonal glint across the gold lines",
+      onChange: (checked) => {
+        this.golden.shimmer = checked;
+        this.persistToDocument();
+        this.pushGoldenHistory();
+        this.emitGolden();
+      },
+    });
+
+    const goldenOpacityRow = document.createElement("div");
+    goldenOpacityRow.className = "pryma-option-group pryma-tiled-opacity-row";
+    const goldenOpLabel = document.createElement("span");
+    goldenOpLabel.textContent = "Opacity (%)";
+    goldenOpLabel.title = "Drag to adjust golden guide opacity";
+    this.goldenOpacityInput = document.createElement("input");
+    this.goldenOpacityInput.type = "number";
+    this.goldenOpacityInput.min = "10";
+    this.goldenOpacityInput.max = "100";
+    this.goldenOpacityInput.step = "1";
+    this.goldenOpacityInput.className = "pryma-option-input";
+    this.goldenOpacityInput.value = String(this.golden.opacity);
+    attachLabelScrub(goldenOpLabel, this.goldenOpacityInput, {
+      pixelsPerStep: 2,
+      dispatchChangeLive: true,
+    });
+    const commitGoldenOpacity = (pushHistory: boolean) => {
+      const parsed = Number.parseInt(this.goldenOpacityInput.value, 10);
+      if (Number.isNaN(parsed)) return;
+      const clamped = Math.max(10, Math.min(100, parsed));
+      this.golden.opacity = clamped;
+      this.goldenOpacityInput.value = String(clamped);
+      this.persistToDocument();
+      if (pushHistory) this.pushGoldenHistory();
+      this.emitGolden();
+    };
+    this.goldenOpacityInput.addEventListener("input", () =>
+      commitGoldenOpacity(false)
+    );
+    this.goldenOpacityInput.addEventListener("change", () =>
+      commitGoldenOpacity(true)
+    );
+    goldenOpacityRow.append(goldenOpLabel, this.goldenOpacityInput);
+
+    const goldenMainBlock = createBlock(
+      "Golden Ratio",
+      this.goldenEnabledSwitch.row,
+      this.goldenEditSwitch.row,
+      goldenModeGrid,
+      this.goldenRatioBadge
+    );
+    const goldenTransformBlock = createBlock(
+      "Orientation & Frame",
+      goldenTransformRow,
+      this.goldenFitBtn
+    );
+    const goldenStyleBlock = createBlock(
+      "Appearance",
+      this.goldenFocusSwitch.row,
+      this.goldenShimmerSwitch.row,
+      goldenOpacityRow
+    );
+
+    const goldenForm = document.createElement("div");
+    goldenForm.className = "pryma-modal-form";
+    goldenForm.append(
+      goldenMainBlock,
+      goldenTransformBlock,
+      this.goldenSpiralBlock,
+      goldenStyleBlock
+    );
+    this.goldenPageEl = goldenForm;
+
+    this.popoverEl.append(title, tabsRow, form, tiledForm, goldenForm);
 
     this.hub.ui.viewport.append(this.settingsBtn, this.popoverEl);
     this.setPopoverTab(this.popoverTab);
     this.syncSnapButtons();
     this.syncStyleButtons();
     this.syncTiledUI();
+    this.syncGoldenUI();
   }
 
   private setVisible(next: boolean): void {
@@ -822,12 +1156,20 @@ export class RulersModule implements PrymaModule {
     this.tiledMode = normalizeTiledMode(rulers.tiledMode);
     this.tiledOpacity = normalizeTiledOpacity(rulers.tiledOpacity);
     this.tiledShowBorder = rulers.tiledShowBorder ?? true;
+    this.golden = normalizeGoldenGuideSettings(rulers.goldenGuide);
+    if (this.goldenEditMode) {
+      this.goldenEditMode = false;
+      this.releaseGoldenHistoryLock();
+      this.hub.events.emit("golden-guide:edit-mode", { active: false });
+    }
     this.syncGridGuideModeUI();
     this.syncGridGuideInputs();
     this.syncGridButtons();
     this.syncTiledUI();
+    this.syncGoldenUI();
     this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
     this.emitTiled();
+    this.emitGolden();
     this.syncSnapButtons();
     this.syncStyleButtons();
     this.syncVisibility();
@@ -854,6 +1196,7 @@ export class RulersModule implements PrymaModule {
       tiledMode: this.tiledMode,
       tiledOpacity: this.tiledOpacity,
       tiledShowBorder: this.tiledShowBorder,
+      goldenGuide: normalizeGoldenGuideSettings(this.golden),
     });
   }
 
@@ -866,6 +1209,124 @@ export class RulersModule implements PrymaModule {
     }
     this.rulersPageEl.style.display = tab === "rulers" ? "flex" : "none";
     this.tiledPageEl.style.display = tab === "tiled" ? "flex" : "none";
+    this.goldenPageEl.style.display = tab === "golden" ? "flex" : "none";
+  }
+
+  private cloneGoldenSettings(s: GoldenGuideSettings): GoldenGuideSettings {
+    return {
+      ...s,
+      rect: s.rect ? { ...s.rect } : null,
+    };
+  }
+
+  private acquireGoldenHistoryLock(): void {
+    if (!this.hub.isGlobalHistoryLocked) {
+      this.hub.isGlobalHistoryLocked = true;
+      this.goldenOwnsHistoryLock = true;
+    }
+  }
+
+  private releaseGoldenHistoryLock(): void {
+    if (this.goldenOwnsHistoryLock) {
+      this.hub.isGlobalHistoryLocked = false;
+      this.goldenOwnsHistoryLock = false;
+    }
+    this.goldenHistory = [];
+    this.goldenHistoryIndex = -1;
+  }
+
+  private pushGoldenHistory(): void {
+    if (!this.goldenEditMode || this.goldenHistory.length === 0) return;
+    const snap = this.cloneGoldenSettings(this.golden);
+    const current = this.goldenHistory[this.goldenHistoryIndex];
+    if (current && areGoldenSettingsEqual(current, snap)) return;
+    this.goldenHistory = this.goldenHistory.slice(0, this.goldenHistoryIndex + 1);
+    this.goldenHistory.push(snap);
+    this.goldenHistoryIndex = this.goldenHistory.length - 1;
+  }
+
+  private undoGoldenHistory(): void {
+    if (!this.goldenEditMode || this.goldenHistoryIndex <= 0) return;
+    this.goldenHistoryIndex -= 1;
+    this.golden = this.cloneGoldenSettings(
+      this.goldenHistory[this.goldenHistoryIndex]
+    );
+    this.syncGoldenUI();
+    this.persistToDocument();
+    this.emitGolden();
+  }
+
+  private redoGoldenHistory(): void {
+    if (
+      !this.goldenEditMode ||
+      this.goldenHistoryIndex < 0 ||
+      this.goldenHistoryIndex >= this.goldenHistory.length - 1
+    ) {
+      return;
+    }
+    this.goldenHistoryIndex += 1;
+    this.golden = this.cloneGoldenSettings(
+      this.goldenHistory[this.goldenHistoryIndex]
+    );
+    this.syncGoldenUI();
+    this.persistToDocument();
+    this.emitGolden();
+  }
+
+  private setGoldenEditMode(active: boolean): void {
+    const next = active && this.golden.enabled;
+    if (this.goldenEditMode === next) {
+      this.goldenEditSwitch.setChecked(next);
+      return;
+    }
+    this.goldenEditMode = next;
+    if (next) {
+      this.acquireGoldenHistoryLock();
+      this.goldenHistory = [this.cloneGoldenSettings(this.golden)];
+      this.goldenHistoryIndex = 0;
+    } else {
+      this.releaseGoldenHistoryLock();
+    }
+    this.goldenEditSwitch.setChecked(next);
+    this.hub.events.emit("golden-guide:edit-mode", { active: next });
+  }
+
+  private emitGolden(): void {
+    this.hub.events.emit("golden-guide:changed", {
+      settings: normalizeGoldenGuideSettings(this.golden),
+    });
+  }
+
+  private syncGoldenUI(): void {
+    this.goldenEnabledSwitch.setChecked(this.golden.enabled);
+    this.goldenEditSwitch.setChecked(this.goldenEditMode);
+    this.goldenEditSwitch.setDisabled(!this.golden.enabled);
+    for (const [mode, btn] of this.goldenModeBtns) {
+      btn.classList.toggle("is-active", mode === this.golden.mode);
+    }
+    const strict = isStrictGoldenAspect(this.golden.mode);
+    const showSpiralBlock =
+      this.golden.mode === "spiral" || this.golden.mode === "subdivisions";
+    this.goldenSpiralBlock.style.display = showSpiralBlock ? "flex" : "none";
+    this.goldenBoxesSwitch.row.style.display =
+      this.golden.mode === "spiral" ? "flex" : "none";
+    this.goldenBoxesSwitch.setChecked(this.golden.showBoxes);
+    this.goldenFocusSwitch.setChecked(this.golden.showFocus);
+    this.goldenShimmerSwitch.setChecked(this.golden.shimmer);
+    if (document.activeElement !== this.goldenDepthInput) {
+      this.goldenDepthInput.value = String(this.golden.depth);
+    }
+    if (document.activeElement !== this.goldenOpacityInput) {
+      this.goldenOpacityInput.value = String(this.golden.opacity);
+    }
+    this.goldenFlipHBtn.classList.toggle("is-active", this.golden.flipH);
+    this.goldenFlipVBtn.classList.toggle("is-active", this.golden.flipV);
+    this.goldenRotateBtn.disabled = !strict && this.golden.mode !== "triangles";
+    this.goldenFitBtn.disabled = this.golden.fitMode === "auto";
+    this.goldenRatioBadge.textContent = strict
+      ? "Locked exact 1 : φ (1.618) proportion"
+      : "Adapts cleanly to any rectangle";
+    this.settingsBtn.classList.toggle("has-golden", this.golden.enabled);
   }
 
   private setTiledMode(mode: TiledMode): void {
@@ -1004,6 +1465,9 @@ export class RulersModule implements PrymaModule {
     this.popoverOpen = open;
     this.popoverEl.style.display = open ? "flex" : "none";
     this.settingsBtn.classList.toggle("is-active", open);
+    if (!open && this.goldenEditMode) {
+      this.setGoldenEditMode(false);
+    }
   }
 
   private bindEvents(): void {
@@ -1047,9 +1511,18 @@ export class RulersModule implements PrymaModule {
       this.isSpaceDown = false;
     };
 
+    const isViewportCanvasTarget = (target: EventTarget | null): boolean =>
+      target instanceof HTMLCanvasElement &&
+      target.parentElement === this.hub.ui.viewport &&
+      !target.classList.contains("pryma-ruler");
+
     const onWindowPointerDown = (e: PointerEvent) => {
       if (!this.popoverOpen) return;
       const target = e.target;
+      // Keep the Viewport popover open while editing the Golden frame on canvas
+      if (this.goldenEditMode && isViewportCanvasTarget(target)) {
+        return;
+      }
       if (
         target instanceof Node &&
         !this.popoverEl.contains(target) &&
@@ -1093,14 +1566,10 @@ export class RulersModule implements PrymaModule {
       }
     };
 
-    const isViewportCanvasTarget = (target: EventTarget | null): boolean =>
-      target instanceof HTMLCanvasElement &&
-      target.parentElement === this.hub.ui.viewport &&
-      !target.classList.contains("pryma-ruler");
-
     const onViewportCaptureDown = (e: PointerEvent) => {
       if (
         !this.guidesVisible ||
+        this.goldenEditMode ||
         e.button !== 0 ||
         this.activeTool !== "move" ||
         this.isSpaceDown
@@ -1195,6 +1664,91 @@ export class RulersModule implements PrymaModule {
       true
     );
 
+    const onGoldenHistoryKeyDown = (e: KeyboardEvent) => {
+      if (!this.goldenEditMode) return;
+      if (isInputFocused(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.altKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (performance.now() - this.lastGoldenUndoRedoAt < 80) return;
+        this.lastGoldenUndoRedoAt = performance.now();
+        if (e.shiftKey) {
+          this.redoGoldenHistory();
+        } else {
+          this.undoGoldenHistory();
+        }
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (performance.now() - this.lastGoldenUndoRedoAt < 80) return;
+        this.lastGoldenUndoRedoAt = performance.now();
+        this.redoGoldenHistory();
+        return;
+      }
+      if (!mod && !e.altKey && this.hub.doc.hasActiveDocument()) {
+        let dx = 0;
+        let dy = 0;
+        if (e.key === "ArrowLeft") dx = -1;
+        else if (e.key === "ArrowRight") dx = 1;
+        else if (e.key === "ArrowUp") dy = -1;
+        else if (e.key === "ArrowDown") dy = 1;
+        if (dx !== 0 || dy !== 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = e.shiftKey ? 10 : 1;
+          const state = this.hub.doc.getState();
+          const cur = resolveGoldenGuideRect(
+            this.golden,
+            state.width,
+            state.height
+          );
+          const strict = isStrictGoldenAspect(this.golden.mode);
+          this.golden = {
+            ...this.golden,
+            fitMode: "manual",
+            orientation: strict
+              ? resolveGoldenOrientation(this.golden, state.width, state.height)
+              : this.golden.orientation,
+            rect: {
+              x: Math.round(cur.x + dx * step),
+              y: Math.round(cur.y + dy * step),
+              w: cur.w,
+              h: cur.h,
+            },
+          };
+          this.syncGoldenUI();
+          this.persistToDocument();
+          this.pushGoldenHistory();
+          this.emitGolden();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onGoldenHistoryKeyDown, true);
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      let unlisten: (() => void) | null = null;
+      void listen<string>("menu-action", (event) => {
+        if (!this.goldenEditMode) return;
+        if (isInputFocused(document.activeElement)) return;
+        if (performance.now() - this.lastGoldenUndoRedoAt < 80) return;
+        if (event.payload === "edit-undo") {
+          this.lastGoldenUndoRedoAt = performance.now();
+          this.undoGoldenHistory();
+        } else if (event.payload === "edit-redo") {
+          this.lastGoldenUndoRedoAt = performance.now();
+          this.redoGoldenHistory();
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+      this.unsubscribers.push(() => {
+        if (unlisten) unlisten();
+      });
+    }
+
     this.unsubscribers.push(
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.scheduleRender();
@@ -1204,6 +1758,7 @@ export class RulersModule implements PrymaModule {
         this.scheduleRender();
       }),
       () => {
+        window.removeEventListener("keydown", onGoldenHistoryKeyDown, true);
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
         window.removeEventListener("blur", onWindowBlur);
@@ -1241,6 +1796,14 @@ export class RulersModule implements PrymaModule {
       }),
       this.hub.events.on("document:created", () => {
         this.loadFromDocument();
+      }),
+      this.hub.events.on("golden-guide:changed", ({ settings, committed }) => {
+        // Keep popover controls in sync when ViewportModule updates manual frame rect
+        this.golden = normalizeGoldenGuideSettings(settings);
+        if (committed) {
+          this.pushGoldenHistory();
+        }
+        this.syncGoldenUI();
       })
     );
   }

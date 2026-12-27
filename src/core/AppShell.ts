@@ -20,6 +20,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   move: "Move (V)",
   marquee: "Marquee (M)",
   lasso: "Lasso (L)",
+  wand: "Magic Wand (W)",
   shapes: "Shapes (U)",
   pen: "Pen (P)",
   crop: "Crop (C)",
@@ -208,9 +209,11 @@ export class AppShell {
       case "eraser":
         return "Hold Shift: Line";
       case "marquee":
-        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  RMB: Deselect`;
+        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  RMB: Selection Menu`;
       case "lasso":
-        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  Hold ${cmd}: Polygonal  •  RMB: Deselect`;
+        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  Hold ${cmd}: Polygonal  •  RMB: Selection Menu`;
+      case "wand":
+        return `Hold Shift: Add  •  Hold ${opt}: Subtract  •  Hold ${cmd}: Toggle Contiguous  •  RMB: Selection Menu`;
       case "zoom":
         return `LMB: Zoom In  •  RMB: Zoom Out  •  Shift+Click: ±100%  •  ${opt}+LMB: Fit  •  ${opt}+RMB: 100%`;
       case "eyedropper":

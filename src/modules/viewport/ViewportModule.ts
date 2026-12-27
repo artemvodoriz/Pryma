@@ -1,9 +1,11 @@
 import {
   blendPackedPixel,
+  buildGoldenGuideGeometry,
   buildUnifiedLayerBuffer,
   clipInfiniteLineToRect,
   collectNodesWithCropZones,
   compositeNodeTree,
+  createDefaultGoldenGuideSettings,
   CURSOR_AIRBRUSH,
   CURSOR_AIRBRUSH_ALPHA_LOCK,
   CURSOR_AIRBRUSH_BLOCKED,
@@ -42,6 +44,9 @@ import {
   CURSOR_PENCIL,
   CURSOR_PENCIL_ALPHA_LOCK,
   CURSOR_PENCIL_BLOCKED,
+  CURSOR_WAND,
+  CURSOR_WAND_ADD,
+  CURSOR_WAND_SUBTRACT,
   CURSOR_ZOOM,
   CURSOR_ZOOM_OUT,
   resolveCursorForHandedness,
@@ -56,23 +61,34 @@ import {
   getAirbrushMask,
   getAllTileOffsets,
   getBrushMask,
+  getGoldenGuideHandles,
   getNodeTimelineOffset,
   getOnionSkinPrefs,
   getSurroundingTileOffsets,
   getSymmetryAxesFlags,
   getTiledRangeBounds,
+  GOLDEN_GUIDE_COLOR_BASE,
+  GOLDEN_GUIDE_COLOR_GLINT,
+  GOLDEN_GUIDE_HANDLE_RADIUS,
   GUIDE_FLAG_FONT,
+  hitTestGoldenGuide,
   isAngledGuide,
   isInsideTiledPreviewBounds,
   isNodeHiddenByTimeline,
+  isSelectionPixelSet,
   isShapeLayer,
+  isStrictGoldenAspect,
   isTiledX,
   isTiledY,
   mirrorShapeItemWithSymmetry,
+  normalizeGoldenGuideSettings,
   normalizeGridGuidelineDiag,
   normalizeTiledMode,
   normalizeTiledOpacity,
+  resizeGoldenGuideRect,
   resolveExportCropZoneRect,
+  resolveGoldenGuideRect,
+  resolveGoldenOrientation,
   ONION_SKIN_COLOR_PAIRS,
   packedToHex,
   primitiveToPathItem,
@@ -92,6 +108,10 @@ import {
   type DocumentState,
   type EyedropperSampleMode,
   type FolderNode,
+  type GoldenGuideHandle,
+  type GoldenGuideRect,
+  type GoldenGuideSettings,
+  type GoldenMoveAxisLock,
   type GridGuidelineMode,
   type GridGuidelineSteps,
   type GuideLine,
@@ -104,6 +124,7 @@ import {
   type PrymaHub,
   type PrymaModule,
   type Rect,
+  type SelectionOverscan,
   type SelectionPreview,
   type ShapeFillStyle,
   type ShapeItem,
@@ -137,6 +158,11 @@ const LASSO_CURSORS: Record<string, string> = {
   "poly-add": CURSOR_LASSO_POLY_ADD,
   "poly-subtract": CURSOR_LASSO_POLY_SUBTRACT,
 };
+const WAND_CURSORS: Record<"replace" | "add" | "subtract", string> = {
+  replace: CURSOR_WAND,
+  add: CURSOR_WAND_ADD,
+  subtract: CURSOR_WAND_SUBTRACT,
+};
 const BUCKET_ROLLER_CURSOR = CURSOR_BUCKET_ROLLER;
 const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   pencil: CURSOR_PENCIL,
@@ -147,6 +173,7 @@ const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   move: CURSOR_MOVE,
   marquee: CURSOR_MARQUEE,
   lasso: CURSOR_LASSO,
+  wand: CURSOR_WAND,
   shapes: CURSOR_CROSSHAIR,
   pen: CURSOR_PEN,
   zoom: CURSOR_ZOOM,
@@ -213,6 +240,7 @@ export class ViewportModule implements PrymaModule {
   private activeTool: ToolId = "pencil";
   private brushSize = 1;
   private activePressureSize: number | null = null;
+  private activePressureOpacity: number | null = null;
   private brushShape: BrushShape = "circle";
   private brushOpacity = 100;
   private airbrushParams: AirbrushParams = {
@@ -235,6 +263,7 @@ export class ViewportModule implements PrymaModule {
   private isCtrlDown = false;
   private lassoPolygonal = false;
   private lassoMode: "replace" | "add" | "subtract" = "replace";
+  private wandMode: "replace" | "add" | "subtract" = "replace";
   private bucketContiguous = true;
   private spacePressTime = 0;
   private spaceUsedPan = false;
@@ -278,6 +307,20 @@ export class ViewportModule implements PrymaModule {
   private hoveredGuideId: string | null = null;
   private guideHoverCursor: string | null = null;
   private symmetryEditMode = false;
+  private goldenSettings: GoldenGuideSettings = createDefaultGoldenGuideSettings();
+  private goldenEditMode = false;
+  private goldenHoverHandle: GoldenGuideHandle | null = null;
+  private goldenDrag: {
+    handle: GoldenGuideHandle;
+    startRect: GoldenGuideRect;
+    startExactX: number;
+    startExactY: number;
+    orientation: "landscape" | "portrait";
+    axisLock: GoldenMoveAxisLock;
+  } | null = null;
+  private goldenShimmerProgress = -1;
+  private goldenShimmerTimerId: number | null = null;
+  private goldenShimmerRafId = 0;
   private selectedCropZoneNodeId: string | null = null;
   private editingCropZoneNodeId: string | null = null;
   private cropZoneHoverCursor: string | null = null;
@@ -364,6 +407,7 @@ export class ViewportModule implements PrymaModule {
       this.saveIndicatorRaf = 0;
     }
     this.stopAntTimer();
+    this.stopGoldenShimmer();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
@@ -630,6 +674,7 @@ export class ViewportModule implements PrymaModule {
     this.unsubscribers.push(
       this.hub.events.on("document:created", () => {
         this.activePressureSize = null;
+        this.activePressureOpacity = null;
         onDocumentCreated();
       }),
       this.hub.events.on("document:dirty", onDocumentDirty),
@@ -668,6 +713,7 @@ export class ViewportModule implements PrymaModule {
         this.activeTool = toolId;
         this.isTemporaryTool = temporary;
         this.activePressureSize = null;
+        this.activePressureOpacity = null;
         if (toolId !== "move") {
           this.hoveredGuideId = null;
           this.guideHoverCursor = null;
@@ -753,6 +799,14 @@ export class ViewportModule implements PrymaModule {
           this.scheduleRender();
         }
       }),
+      this.hub.events.on("tool:pressure-opacity", ({ opacity }) => {
+        const next =
+          opacity === null ? null : Math.max(0, Math.min(100, opacity));
+        if (this.activePressureOpacity !== next) {
+          this.activePressureOpacity = next;
+          this.scheduleRender();
+        }
+      }),
       this.hub.events.on("tool:brush-shape", ({ shape }) => {
         this.brushShape = shape;
         this.scheduleRender();
@@ -768,6 +822,10 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("tool:lasso-state", ({ polygonal, mode }) => {
         this.lassoPolygonal = polygonal;
         this.lassoMode = mode;
+        this.updateCursorStyle();
+      }),
+      this.hub.events.on("tool:wand-state", ({ mode }) => {
+        this.wandMode = mode;
         this.updateCursorStyle();
       }),
       this.hub.events.on("tool:bucket-contiguous", ({ contiguous }) => {
@@ -904,6 +962,38 @@ export class ViewportModule implements PrymaModule {
         this.updateCursorStyle();
         this.scheduleRender();
       }),
+      this.hub.events.on("golden-guide:changed", ({ settings }) => {
+        const wasEnabled = this.goldenSettings.enabled;
+        const prevMode = this.goldenSettings.mode;
+        const wasShimmer = this.goldenSettings.shimmer;
+        this.goldenSettings = normalizeGoldenGuideSettings(settings);
+        this.syncGoldenShimmerTimer();
+        if (
+          this.goldenSettings.enabled &&
+          this.goldenSettings.shimmer &&
+          (!wasEnabled || prevMode !== this.goldenSettings.mode || !wasShimmer)
+        ) {
+          this.triggerGoldenShimmer();
+        }
+        if (!this.goldenSettings.enabled && this.goldenEditMode) {
+          this.goldenEditMode = false;
+          this.goldenHoverHandle = null;
+          this.goldenDrag = null;
+          this.updateCursorStyle();
+        }
+        this.scheduleRender();
+      }),
+      this.hub.events.on("golden-guide:edit-mode", ({ active }) => {
+        this.goldenEditMode = active;
+        if (!active) {
+          this.goldenHoverHandle = null;
+          this.goldenDrag = null;
+        } else if (this.hasPointerPos) {
+          this.updateGoldenHoverHandle(this.lastClientX, this.lastClientY);
+        }
+        this.updateCursorStyle();
+        this.scheduleRender();
+      }),
       this.hub.events.on("shapes:preview", (preview) => {
         this.shapePreview = preview;
         if (this.activeTool === "pen") {
@@ -966,6 +1056,54 @@ export class ViewportModule implements PrymaModule {
         return;
       }
 
+      if (
+        e.button === 0 &&
+        this.goldenEditMode &&
+        this.goldenSettings.enabled &&
+        this.guidesVisible &&
+        this.hub.doc.hasActiveDocument()
+      ) {
+        e.preventDefault();
+        const rect = this.canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const doc = this.hub.doc.getState();
+        const gRect = resolveGoldenGuideRect(
+          this.goldenSettings,
+          doc.width,
+          doc.height
+        );
+        const strict = isStrictGoldenAspect(this.goldenSettings.mode);
+        const handle = hitTestGoldenGuide(
+          mx,
+          my,
+          gRect,
+          Math.round(this.panX),
+          Math.round(this.panY),
+          this.zoom,
+          strict
+        );
+        if (handle) {
+          const { exactX, exactY } = this.clientToDocCoords(e.clientX, e.clientY);
+          this.goldenDrag = {
+            handle,
+            startRect: { ...gRect },
+            startExactX: exactX,
+            startExactY: exactY,
+            orientation: resolveGoldenOrientation(
+              this.goldenSettings,
+              doc.width,
+              doc.height
+            ),
+            axisLock: null,
+          };
+          this.goldenHoverHandle = handle;
+          this.updateCursorStyle();
+          this.canvas.setPointerCapture(e.pointerId);
+        }
+        return;
+      }
+
       this.updateEyedropperSideFromEvent(e);
       if (
         e.button === 0 &&
@@ -1007,6 +1145,57 @@ export class ViewportModule implements PrymaModule {
         return;
       }
 
+      if (this.goldenDrag && this.hub.doc.hasActiveDocument()) {
+        const { exactX, exactY } = this.clientToDocCoords(e.clientX, e.clientY);
+        const dx = exactX - this.goldenDrag.startExactX;
+        const dy = exactY - this.goldenDrag.startExactY;
+        let nextAxisLock: GoldenMoveAxisLock = this.goldenDrag.axisLock;
+        if (this.goldenDrag.handle === "move") {
+          if (!e.shiftKey) {
+            nextAxisLock = null;
+          } else if (e.metaKey || e.ctrlKey) {
+            if (nextAxisLock !== "nwse" && nextAxisLock !== "nesw") {
+              if (Math.abs(dx) > 0.25 && Math.abs(dy) > 0.25) {
+                nextAxisLock =
+                  Math.abs(dx + dy) >= Math.abs(dx - dy) ? "nwse" : "nesw";
+              }
+            }
+          } else if (nextAxisLock !== "h" && nextAxisLock !== "v") {
+            if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
+              nextAxisLock = Math.abs(dx) >= Math.abs(dy) ? "h" : "v";
+            }
+          }
+          if (nextAxisLock !== this.goldenDrag.axisLock) {
+            this.goldenDrag.axisLock = nextAxisLock;
+            this.updateCursorStyle();
+          }
+        }
+        const strict = isStrictGoldenAspect(this.goldenSettings.mode);
+        const nextRect = resizeGoldenGuideRect(
+          this.goldenDrag.startRect,
+          this.goldenDrag.handle,
+          dx,
+          dy,
+          strict,
+          this.goldenDrag.orientation,
+          e.shiftKey,
+          nextAxisLock
+        );
+        this.goldenSettings = {
+          ...this.goldenSettings,
+          fitMode: "manual",
+          rect: nextRect,
+          orientation: strict
+            ? this.goldenDrag.orientation
+            : this.goldenSettings.orientation,
+        };
+        this.hub.doc.updateRulerSettings({
+          goldenGuide: this.goldenSettings,
+        });
+        this.scheduleRender();
+        return;
+      }
+
       this.lastClientX = e.clientX;
       this.lastClientY = e.clientY;
       this.hasPointerPos = true;
@@ -1026,6 +1215,7 @@ export class ViewportModule implements PrymaModule {
       this.isCmdDown = nextCmdDown;
       this.updateGuideHoverCursor(e.clientX, e.clientY);
       this.updateSymmetryHoverCursor(e.clientX, e.clientY);
+      this.updateGoldenHoverHandle(e.clientX, e.clientY);
       this.updatePenHoverCursor(e.clientX, e.clientY);
       if (modChanged) {
         this.updateCursorStyle();
@@ -1085,6 +1275,17 @@ export class ViewportModule implements PrymaModule {
         this.updateGuideHoverCursor(e.clientX, e.clientY);
         this.updateSymmetryHoverCursor(e.clientX, e.clientY);
         this.updatePenHoverCursor(e.clientX, e.clientY);
+        this.updateCursorStyle();
+        return;
+      }
+
+      if (this.goldenDrag) {
+        this.goldenDrag = null;
+        this.hub.events.emit("golden-guide:changed", {
+          settings: normalizeGoldenGuideSettings(this.goldenSettings),
+          committed: true,
+        });
+        this.updateGoldenHoverHandle(e.clientX, e.clientY);
         this.updateCursorStyle();
         return;
       }
@@ -1187,6 +1388,7 @@ export class ViewportModule implements PrymaModule {
       this.updateCursorCoords(e.clientX, e.clientY);
       this.updateGuideHoverCursor(e.clientX, e.clientY);
       this.updateSymmetryHoverCursor(e.clientX, e.clientY);
+      this.updateGoldenHoverHandle(e.clientX, e.clientY);
       this.updatePenHoverCursor(e.clientX, e.clientY);
       this.scheduleRender();
     };
@@ -1735,6 +1937,8 @@ export class ViewportModule implements PrymaModule {
       nextCursor = CURSOR_LAYER_PICK;
     } else if (this.activeTool === "zoom") {
       nextCursor = this.isAltDown ? CURSOR_ZOOM_OUT : TOOL_CURSORS.zoom!;
+    } else if (this.goldenEditMode) {
+      nextCursor = this.getGoldenHandleCursor(this.goldenHoverHandle);
     } else if (this.symmetryEditMode) {
       const sym = this.hub.doc.hasActiveDocument()
         ? this.hub.doc.getSymmetryState()
@@ -1787,6 +1991,13 @@ export class ViewportModule implements PrymaModule {
           : this.lassoMode;
       const key = `${poly ? "poly" : "free"}-${effectiveMode}`;
       nextCursor = LASSO_CURSORS[key] ?? TOOL_CURSORS.lasso!;
+    } else if (this.activeTool === "wand") {
+      const effectiveMode = this.isShiftDown
+        ? "add"
+        : this.isAltDown
+          ? "subtract"
+          : this.wandMode;
+      nextCursor = WAND_CURSORS[effectiveMode] ?? TOOL_CURSORS.wand!;
     } else if (this.activeTool === "bucket") {
       const contiguous = this.bucketContiguous !== this.isCmdDown;
       nextCursor = contiguous
@@ -2115,7 +2326,9 @@ export class ViewportModule implements PrymaModule {
           docW,
           docH,
           state.selectionMask,
-          state.selectionBounds
+          state.selectionBounds,
+          undefined,
+          state.selectionOverscan
         );
       } else {
         const txOn = isTiledX(this.tiledMode);
@@ -2138,7 +2351,8 @@ export class ViewportModule implements PrymaModule {
               wrapBot: tyOn && t.ty < maxTy,
               wrapLeft: txOn && t.tx > minTx,
               wrapRight: txOn && t.tx < maxTx,
-            }
+            },
+            t.tx === 0 && t.ty === 0 ? state.selectionOverscan : undefined
           );
         }
       }
@@ -2178,6 +2392,16 @@ export class ViewportModule implements PrymaModule {
       }
       if (this.guides.length > 0 || this.guidePreview) {
         this.renderGuides(ctx, drawX, drawY, drawW, drawH);
+      }
+      if (state.rulers.goldenGuide?.enabled) {
+        this.renderGoldenGuide(
+          ctx,
+          state.rulers.goldenGuide,
+          drawX,
+          drawY,
+          docW,
+          docH
+        );
       }
     }
 
@@ -2239,6 +2463,7 @@ export class ViewportModule implements PrymaModule {
       !this.isPanning &&
       !this.isSpaceDown &&
       !this.symmetryEditMode &&
+      !this.goldenEditMode &&
       this.activeTool === "eyedropper" &&
       this.cursorInViewport
     ) {
@@ -2247,6 +2472,7 @@ export class ViewportModule implements PrymaModule {
       !this.isPanning &&
       !this.isSpaceDown &&
       !this.symmetryEditMode &&
+      !this.goldenEditMode &&
       this.activeTool !== "hand" &&
       !this.isFolderBlockedForTool()
     ) {
@@ -2305,7 +2531,9 @@ export class ViewportModule implements PrymaModule {
               bx,
               by,
               liveBrushSize,
-              state.primaryColor
+              state.primaryColor,
+              undefined,
+              this.activePressureOpacity ?? undefined
             );
           } else {
             this.renderBrushOutline(
@@ -2386,6 +2614,266 @@ export class ViewportModule implements PrymaModule {
     }
   }
 
+  private syncGoldenShimmerTimer(): void {
+    const shouldRun =
+      this.goldenSettings.enabled && this.goldenSettings.shimmer;
+    if (!shouldRun) {
+      this.stopGoldenShimmer();
+      return;
+    }
+    if (this.goldenShimmerTimerId !== null) return;
+    // Periodically trigger a single lightweight glint pass (~8s idle interval, 0% CPU between passes)
+    this.goldenShimmerTimerId = window.setInterval(() => {
+      if (
+        !this.guidesVisible ||
+        !this.goldenSettings.enabled ||
+        !this.goldenSettings.shimmer ||
+        this.isTimelinePlaying ||
+        this.goldenDrag !== null ||
+        !this.hub.doc.hasActiveDocument()
+      ) {
+        return;
+      }
+      this.triggerGoldenShimmer();
+    }, 8000);
+  }
+
+  private triggerGoldenShimmer(): void {
+    if (this.goldenShimmerRafId !== 0) {
+      cancelAnimationFrame(this.goldenShimmerRafId);
+      this.goldenShimmerRafId = 0;
+    }
+    const durationMs = 1100;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = (now - start) / durationMs;
+      if (t >= 1) {
+        this.goldenShimmerProgress = -1;
+        this.goldenShimmerRafId = 0;
+        this.scheduleRender();
+        return;
+      }
+      // Smooth ease-in-out sweep across the gold diagonal
+      this.goldenShimmerProgress = t < 0.5
+        ? 2 * t * t
+        : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      this.scheduleRender();
+      this.goldenShimmerRafId = requestAnimationFrame(step);
+    };
+    this.goldenShimmerRafId = requestAnimationFrame(step);
+  }
+
+  private stopGoldenShimmer(): void {
+    if (this.goldenShimmerTimerId !== null) {
+      clearInterval(this.goldenShimmerTimerId);
+      this.goldenShimmerTimerId = null;
+    }
+    if (this.goldenShimmerRafId !== 0) {
+      cancelAnimationFrame(this.goldenShimmerRafId);
+      this.goldenShimmerRafId = 0;
+    }
+    this.goldenShimmerProgress = -1;
+  }
+
+  private getGoldenHandleCursor(handle: GoldenGuideHandle | null): string {
+    if (this.goldenDrag?.handle === "move" && this.goldenDrag.axisLock) {
+      switch (this.goldenDrag.axisLock) {
+        case "h":
+          return CURSOR_EW_RESIZE;
+        case "v":
+          return CURSOR_NS_RESIZE;
+        case "nwse":
+          return CURSOR_NWSE_RESIZE;
+        case "nesw":
+          return CURSOR_NESW_RESIZE;
+      }
+    }
+    switch (handle) {
+      case "nw":
+      case "se":
+        return CURSOR_NWSE_RESIZE;
+      case "ne":
+      case "sw":
+        return CURSOR_NESW_RESIZE;
+      case "n":
+      case "s":
+        return CURSOR_NS_RESIZE;
+      case "e":
+      case "w":
+        return CURSOR_EW_RESIZE;
+      case "move":
+        return CURSOR_MOVE;
+      default:
+        return CURSOR_NOT_ALLOWED;
+    }
+  }
+
+  private updateGoldenHoverHandle(clientX: number, clientY: number): void {
+    if (
+      !this.goldenEditMode ||
+      !this.goldenSettings.enabled ||
+      !this.guidesVisible ||
+      this.goldenDrag !== null ||
+      !this.hub.doc.hasActiveDocument()
+    ) {
+      if (this.goldenHoverHandle !== null) {
+        this.goldenHoverHandle = null;
+        this.updateCursorStyle();
+      }
+      return;
+    }
+    const rect = this.canvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const doc = this.hub.doc.getState();
+    const gRect = resolveGoldenGuideRect(
+      this.goldenSettings,
+      doc.width,
+      doc.height
+    );
+    const strict = isStrictGoldenAspect(this.goldenSettings.mode);
+    const next = hitTestGoldenGuide(
+      mx,
+      my,
+      gRect,
+      Math.round(this.panX),
+      Math.round(this.panY),
+      this.zoom,
+      strict
+    );
+    if (next !== this.goldenHoverHandle) {
+      this.goldenHoverHandle = next;
+      this.updateCursorStyle();
+    }
+  }
+
+  private renderGoldenGuide(
+    ctx: CanvasRenderingContext2D,
+    settings: GoldenGuideSettings,
+    drawX: number,
+    drawY: number,
+    docW: number,
+    docH: number
+  ): void {
+    const geom = buildGoldenGuideGeometry(settings, docW, docH);
+    const { rect, lines, arcs, focusPoints } = geom;
+    const x0 = drawX + rect.x * this.zoom;
+    const y0 = drawY + rect.y * this.zoom;
+    const w = rect.w * this.zoom;
+    const h = rect.h * this.zoom;
+    const x1 = x0 + w;
+    const y1 = y0 + h;
+
+    const alpha = Math.max(0.1, Math.min(1, settings.opacity / 100));
+    const useGlint =
+      settings.shimmer &&
+      this.goldenShimmerProgress >= 0 &&
+      this.goldenShimmerProgress <= 1;
+
+    let mainStroke: string | CanvasGradient = GOLDEN_GUIDE_COLOR_BASE;
+    if (useGlint) {
+      const p = this.goldenShimmerProgress;
+      const band = 0.16;
+      const gx0 = x0 - w * 0.25;
+      const gy0 = y0 - h * 0.25;
+      const gx1 = x1 + w * 0.25;
+      const gy1 = y1 + h * 0.25;
+      const grad = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+      const center = -band + p * (1 + band * 2);
+      const s0 = Math.max(0, Math.min(1, center - band));
+      const s1 = Math.max(0, Math.min(1, center));
+      const s2 = Math.max(0, Math.min(1, center + band));
+      grad.addColorStop(0, GOLDEN_GUIDE_COLOR_BASE);
+      if (s0 > 0) grad.addColorStop(s0, GOLDEN_GUIDE_COLOR_BASE);
+      grad.addColorStop(s1, GOLDEN_GUIDE_COLOR_GLINT);
+      if (s2 < 1) grad.addColorStop(s2, GOLDEN_GUIDE_COLOR_BASE);
+      grad.addColorStop(1, GOLDEN_GUIDE_COLOR_BASE);
+      mainStroke = grad;
+    }
+
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Outer frame (slightly softer than primary spiral/grid lines unless editing)
+    ctx.globalAlpha = this.goldenEditMode ? Math.min(1, alpha + 0.15) : alpha * 0.6;
+    ctx.strokeStyle = mainStroke;
+    ctx.strokeRect(
+      Math.round(x0) + 0.5,
+      Math.round(y0) + 0.5,
+      Math.max(0, Math.round(x1) - Math.round(x0)),
+      Math.max(0, Math.round(y1) - Math.round(y0))
+    );
+
+    // Subtle secondary dark backing improves contrast on light sprites without heavy blurs
+    ctx.globalAlpha = alpha * 0.28;
+    ctx.strokeStyle = "#18181b";
+    ctx.beginPath();
+    for (const seg of lines) {
+      ctx.moveTo(drawX + seg.x0 * this.zoom, drawY + seg.y0 * this.zoom);
+      ctx.lineTo(drawX + seg.x1 * this.zoom, drawY + seg.y1 * this.zoom);
+    }
+    for (const arc of arcs) {
+      ctx.moveTo(
+        drawX + (arc.cx + Math.cos(arc.startAngle) * arc.radius) * this.zoom,
+        drawY + (arc.cy + Math.sin(arc.startAngle) * arc.radius) * this.zoom
+      );
+      ctx.arc(
+        drawX + arc.cx * this.zoom,
+        drawY + arc.cy * this.zoom,
+        arc.radius * this.zoom,
+        arc.startAngle,
+        arc.endAngle,
+        arc.anticlockwise
+      );
+    }
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Primary gold lines and circular quarter-arcs
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = mainStroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Focus markers (spiral eye / intersections / triangle feet)
+    if (settings.showFocus && focusPoints.length > 0) {
+      ctx.lineWidth = 1;
+      for (const pt of focusPoints) {
+        const fx = drawX + pt.x * this.zoom;
+        const fy = drawY + pt.y * this.zoom;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 3, 0, Math.PI * 2);
+        ctx.fillStyle = useGlint ? GOLDEN_GUIDE_COLOR_GLINT : GOLDEN_GUIDE_COLOR_BASE;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(24, 24, 27, 0.7)";
+        ctx.stroke();
+      }
+    }
+
+    // Interactive handles shown only when Edit Frame mode is unlocked
+    if (this.goldenEditMode) {
+      const strict = isStrictGoldenAspect(settings.mode);
+      const handles = getGoldenGuideHandles(rect, drawX, drawY, this.zoom, strict);
+      ctx.globalAlpha = 1;
+      const r = GOLDEN_GUIDE_HANDLE_RADIUS;
+      for (const hHandle of handles) {
+        const isHot = this.goldenHoverHandle === hHandle.id;
+        const hx = Math.round(hHandle.x) - r;
+        const hy = Math.round(hHandle.y) - r;
+        ctx.fillStyle = isHot ? GOLDEN_GUIDE_COLOR_GLINT : "#F2D272";
+        ctx.strokeStyle = "#18181b";
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(hx, hy, r * 2, r * 2);
+        ctx.strokeRect(hx, hy, r * 2, r * 2);
+      }
+    }
+
+    ctx.restore();
+  }
+
   private renderMarchingAnts(
     ctx: CanvasRenderingContext2D,
     drawX: number,
@@ -2399,7 +2887,8 @@ export class ViewportModule implements PrymaModule {
       wrapBot: boolean;
       wrapLeft: boolean;
       wrapRight: boolean;
-    }
+    },
+    overscan?: SelectionOverscan
   ): void {
     ctx.save();
     ctx.beginPath();
@@ -2412,23 +2901,28 @@ export class ViewportModule implements PrymaModule {
     const wrapLeft = tileWrap?.wrapLeft ?? false;
     const wrapRight = tileWrap?.wrapRight ?? false;
 
+    const isSelectedAt = (x: number, y: number): boolean =>
+      isSelectionPixelSet(mask, overscan, docW, docH, x, y);
+
     // Merge horizontal boundary segments per row so line dashes stay uniform at any zoom
     for (let y = bounds.y; y < yEnd; y++) {
-      const rowOffset = y * docW;
       const py0 = Math.round(drawY + y * z) + 0.5;
       const py1 = Math.round(drawY + (y + 1) * z) + 0.5;
 
       let topStart = -1;
       let botStart = -1;
       for (let x = bounds.x; x <= xEnd; x++) {
-        const idx = rowOffset + x;
-        const selected = x < xEnd && mask[idx] !== 0;
+        const selected = x < xEnd && isSelectedAt(x, y);
         const topNeighborSelected =
-          y > 0
-            ? mask[idx - docW] !== 0
-            : wrapTop && mask[(docH - 1) * docW + x] !== 0;
+          selected &&
+          (y === 0 && wrapTop && x >= 0 && x < docW
+            ? mask[(docH - 1) * docW + x] !== 0
+            : isSelectedAt(x, y - 1));
         const botNeighborSelected =
-          y < docH - 1 ? mask[idx + docW] !== 0 : wrapBot && mask[x] !== 0;
+          selected &&
+          (y === docH - 1 && wrapBot && x >= 0 && x < docW
+            ? mask[x] !== 0
+            : isSelectedAt(x, y + 1));
         const hasTop = selected && !topNeighborSelected;
         const hasBot = selected && !botNeighborSelected;
 
@@ -2456,15 +2950,17 @@ export class ViewportModule implements PrymaModule {
       let leftStart = -1;
       let rightStart = -1;
       for (let y = bounds.y; y <= yEnd; y++) {
-        const rowStart = y * docW;
-        const idx = rowStart + x;
-        const selected = y < yEnd && mask[idx] !== 0;
+        const selected = y < yEnd && isSelectedAt(x, y);
         const leftNeighborSelected =
-          x > 0
-            ? mask[idx - 1] !== 0
-            : wrapLeft && mask[rowStart + docW - 1] !== 0;
+          selected &&
+          (x === 0 && wrapLeft && y >= 0 && y < docH
+            ? mask[y * docW + docW - 1] !== 0
+            : isSelectedAt(x - 1, y));
         const rightNeighborSelected =
-          x < docW - 1 ? mask[idx + 1] !== 0 : wrapRight && mask[rowStart] !== 0;
+          selected &&
+          (x === docW - 1 && wrapRight && y >= 0 && y < docH
+            ? mask[y * docW] !== 0
+            : isSelectedAt(x + 1, y));
         const hasLeft = selected && !leftNeighborSelected;
         const hasRight = selected && !rightNeighborSelected;
 
@@ -2708,7 +3204,8 @@ export class ViewportModule implements PrymaModule {
     cy: number,
     size: number,
     primaryColor: number,
-    label?: string
+    label?: string,
+    opacityOverride?: number
   ): void {
     const s = Math.max(1, Math.round(size));
     const half = Math.floor((s - 1) / 2);
@@ -2719,7 +3216,8 @@ export class ViewportModule implements PrymaModule {
     const { shape, softness, angle, opacity } = this.airbrushParams;
     const mask = getAirbrushMask(s, shape, softness, angle);
     const [r, g, b, pa] = unpackRgba(primaryColor);
-    const opacityScale = (opacity / 100) * (pa / 255);
+    const effectiveOpacity = opacityOverride ?? opacity;
+    const opacityScale = (effectiveOpacity / 100) * (pa / 255);
 
     if (this.airbrushPreviewCanvas.width !== s || this.airbrushPreviewCanvas.height !== s) {
       this.airbrushPreviewCanvas.width = s;
@@ -4815,10 +5313,10 @@ export class ViewportModule implements PrymaModule {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       this.overscanCanvas,
-      Math.round(drawX + rMinX * this.zoom),
-      Math.round(drawY + rMinY * this.zoom),
-      Math.round(rW * this.zoom),
-      Math.round(rH * this.zoom)
+      drawX + rMinX * this.zoom,
+      drawY + rMinY * this.zoom,
+      rW * this.zoom,
+      rH * this.zoom
     );
 
     ctx.fillStyle = `rgba(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]}, 0.5)`;

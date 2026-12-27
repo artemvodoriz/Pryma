@@ -22,6 +22,7 @@ export type ToolId =
   | "move"
   | "marquee"
   | "lasso"
+  | "wand"
   | "shapes"
   | "pen"
   | "crop"
@@ -644,6 +645,19 @@ export interface ReferenceItem {
   opacity: number;
 }
 
+export interface SelectionOverscan {
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+  mask: Uint8Array;
+}
+
+export interface LayerSelectionMask {
+  mask: Uint8Array;
+  overscan?: SelectionOverscan;
+}
+
 export interface DocumentState {
   id: string;
   name: string;
@@ -653,6 +667,10 @@ export interface DocumentState {
   activeNodeId: string | null;
   /** Binary selection mask (0 or 1) of size width * height */
   selectionMask: Uint8Array;
+  /** Optional off-canvas selection mask extending outside [0..width, 0..height]. */
+  selectionOverscan?: SelectionOverscan;
+  /** Optional per-layer selection masks produced by multi-layer Magic Wand selections. */
+  selectionLayerMasks?: Map<string, LayerSelectionMask>;
   hasSelection: boolean;
   selectionBounds: Rect | null;
   primaryColor: PackedColor;
@@ -864,6 +882,37 @@ export function normalizeGridGuidelineSteps(raw: unknown): GridGuidelineSteps {
   return out;
 }
 
+export type GoldenGuideMode =
+  | "spiral"
+  | "subdivisions"
+  | "phi-grid"
+  | "triangles"
+  | "thirds";
+
+export type GoldenGuideOrientation = "auto" | "landscape" | "portrait";
+
+export interface GoldenGuideRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GoldenGuideSettings {
+  enabled: boolean;
+  mode: GoldenGuideMode;
+  fitMode: "auto" | "manual";
+  orientation: GoldenGuideOrientation;
+  flipH: boolean;
+  flipV: boolean;
+  rect: GoldenGuideRect | null;
+  showBoxes: boolean;
+  showFocus: boolean;
+  depth: number;
+  opacity: number;
+  shimmer: boolean;
+}
+
 export interface RulerSettings {
   rulersVisible: boolean;
   guidesVisible: boolean;
@@ -882,6 +931,7 @@ export interface RulerSettings {
   tiledMode?: TiledMode;
   tiledOpacity?: number;
   tiledShowBorder?: boolean;
+  goldenGuide?: GoldenGuideSettings;
 }
 
 export interface PixelPatch {
@@ -1176,12 +1226,14 @@ export interface CoreEventMap {
   "tool:select": { toolId: ToolId };
   "tool:brush-size": { size: number };
   "tool:pressure-size": { size: number | null };
+  "tool:pressure-opacity": { opacity: number | null };
   "tool:brush-shape": { shape: BrushShape };
   "tool:brush-opacity": { opacity: number };
   "tool:airbrush-params": AirbrushParams;
   "tool:brush-resize-preview": BrushResizePreview | null;
   "tool:preview-pixels": ToolPixelPreview | null;
   "tool:lasso-state": { polygonal: boolean; mode: "replace" | "add" | "subtract" };
+  "tool:wand-state": { mode: "replace" | "add" | "subtract" };
   "tool:bucket-contiguous": { contiguous: boolean };
   "tool:eyedropper-mode": { mode: EyedropperSampleMode };
   "tool:move-axis-lock": { axis: "h" | "v" | "nwse" | "nesw" | null };
@@ -1234,6 +1286,13 @@ export interface CoreEventMap {
     color: string;
     style: GuideLineStyle;
     opacity: number;
+  };
+  "golden-guide:changed": {
+    settings: GoldenGuideSettings;
+    committed?: boolean;
+  };
+  "golden-guide:edit-mode": {
+    active: boolean;
   };
   "tabs:will-change": {
     fromTabId: string;

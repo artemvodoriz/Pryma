@@ -1,5 +1,6 @@
 /**
- * Pure pressure-to-brush-size math utilities for stylus/pen input.
+ * Pure pen-pressure math utilities for stylus/pen input
+ * (brush size for Pencil/Eraser, opacity for Airbrush).
  */
 
 export interface PressureToolPrefs {
@@ -15,8 +16,8 @@ const DEFAULT_PREFS: PressureToolPrefs = {
 };
 
 /**
- * Normalizes a raw PointerEvent pressure value for brush sizing.
- * Returns 1.0 when pressure sizing is disabled or when input is not a pen.
+ * Normalizes a raw PointerEvent pressure value for brush dynamics.
+ * Returns 1.0 when pressure dynamics are disabled or when input is not a pen.
  */
 export function normalizePressure(
   rawPressure: number | undefined,
@@ -95,6 +96,20 @@ export function lerpBrushSize(
   }
 
   return Math.max(1, Math.min(maxS, Math.round(raw)));
+}
+
+/**
+ * Computes the effective opacity [0..maxOpacity] for a given maximum opacity
+ * and normalized pressure [0..1]. Used for Airbrush pressure-to-opacity scaling.
+ */
+export function computeEffectiveOpacity(
+  maxOpacity: number,
+  normalizedPressure: number
+): number {
+  const maxO = Math.max(0, Math.min(100, maxOpacity));
+  if (maxO <= 0) return 0;
+  const p = normalizedPressure <= 0 ? 0 : normalizedPressure >= 1 ? 1 : normalizedPressure;
+  return maxO * p;
 }
 
 /**

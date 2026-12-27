@@ -38,6 +38,14 @@ SOFTWARE.
 
 ---
 
+## SVG Repo — Painting Airbrush Icon
+
+- **Source:** https://www.svgrepo.com/svg/48077/painting-airbrush/
+- **License:** SVG Repo License (https://www.svgrepo.com/page/licensing/)
+- **Usage:** Airbrush tool icon and cursor glyph in `src/core/icons.ts` and `src/core/cursors.ts`.
+
+---
+
 ## Direct JavaScript Dependencies
 
 | Package | License | Role |

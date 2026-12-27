@@ -12,6 +12,7 @@ import {
   normalizeColorHistory,
   normalizeExportCropZone,
   normalizeExportZoneSettings,
+  normalizeGoldenGuideSettings,
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
@@ -513,6 +514,7 @@ export async function serializePrymaDocument(
         state.rulers.gridGuideDiag,
         normalizeGridGuidelineMode(state.rulers.gridGuideMode)
       ),
+      goldenGuide: normalizeGoldenGuideSettings(state.rulers.goldenGuide),
     },
     timeline: state.timeline,
     references: state.references.map((r) => ({ ...r })),
@@ -930,6 +932,7 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
     tiledMode: normalizeTiledMode(raw?.tiledMode),
     tiledOpacity: normalizeTiledOpacity(raw?.tiledOpacity),
     tiledShowBorder: raw?.tiledShowBorder ?? true,
+    goldenGuide: normalizeGoldenGuideSettings(raw?.goldenGuide),
   };
 }
 

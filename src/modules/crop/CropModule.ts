@@ -1,5 +1,8 @@
 import {
   attachLabelScrub,
+  buildUnifiedSelectionBuffer,
+  cloneSelectionLayerMasks,
+  cloneSelectionOverscan,
   cloneShapeLayerData,
   createAnchorPicker,
   CURSOR_CROSSHAIR,
@@ -8,6 +11,7 @@ import {
   CURSOR_NESW_RESIZE,
   CURSOR_NS_RESIZE,
   CURSOR_NWSE_RESIZE,
+  extractSelectionWindowFromUnified,
   isInputFocused,
   rasterizeShapeLayerData,
   translateShapeLayerData,
@@ -18,6 +22,7 @@ import {
   type GuideLine,
   type LayerNode,
   type LayerOverscan,
+  type LayerSelectionMask,
   type PrymaHub,
   type PrymaModule,
   type Rect,
@@ -578,39 +583,88 @@ export class CropModule implements PrymaModule {
     this.collectLayerSnapshots(state.nodes, oldW, oldH, crop, layerSnapshots);
 
     const prevMask = new Uint8Array(state.selectionMask);
+    const prevSelectionOverscan = cloneSelectionOverscan(state.selectionOverscan);
+    const prevSelectionLayerMasks = cloneSelectionLayerMasks(
+      state.selectionLayerMasks
+    );
     const prevHasSelection = state.hasSelection;
     const prevSelectionBounds = state.selectionBounds
       ? { ...state.selectionBounds }
       : null;
 
-    const nextMask = new Uint8Array(newW * newH);
+    let nextMask: Uint8Array = new Uint8Array(newW * newH);
+    let nextSelectionOverscan: ReturnType<typeof cloneSelectionOverscan> = undefined;
+    let nextSelectionLayerMasks: Map<string, LayerSelectionMask> | undefined =
+      undefined;
     let nextHasSel = false;
-    let minX = newW;
-    let minY = newH;
-    let maxX = -1;
-    let maxY = -1;
+    let nextSelectionBounds: Rect | null = null;
     if (prevHasSelection) {
-      for (let ny = 0; ny < newH; ny++) {
-        const oy = ny + crop.y;
-        if (oy < 0 || oy >= oldH) continue;
-        for (let nx = 0; nx < newW; nx++) {
-          const ox = nx + crop.x;
-          if (ox < 0 || ox >= oldW) continue;
-          const v = prevMask[oy * oldW + ox];
-          if (v) {
-            nextMask[ny * newW + nx] = v;
-            nextHasSel = true;
-            if (nx < minX) minX = nx;
-            if (ny < minY) minY = ny;
-            if (nx > maxX) maxX = nx;
-            if (ny > maxY) maxY = ny;
+      const selUnified = buildUnifiedSelectionBuffer(
+        prevMask,
+        prevSelectionOverscan,
+        oldW,
+        oldH
+      );
+      const croppedSel = extractSelectionWindowFromUnified(selUnified, crop);
+      nextMask = croppedSel.mask;
+      nextSelectionOverscan = croppedSel.overscan;
+      if (prevSelectionLayerMasks && prevSelectionLayerMasks.size > 0) {
+        nextSelectionLayerMasks = new Map<string, LayerSelectionMask>();
+        for (const [layerId, entry] of prevSelectionLayerMasks) {
+          const entryU = buildUnifiedSelectionBuffer(
+            entry.mask,
+            entry.overscan,
+            oldW,
+            oldH
+          );
+          const croppedEntry = extractSelectionWindowFromUnified(entryU, crop);
+          nextSelectionLayerMasks.set(layerId, {
+            mask: croppedEntry.mask,
+            overscan: croppedEntry.overscan,
+          });
+        }
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let y = 0; y < newH; y++) {
+        const rowOff = y * newW;
+        for (let x = 0; x < newW; x++) {
+          if (nextMask[rowOff + x] !== 0) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
           }
         }
       }
+      if (nextSelectionOverscan) {
+        const ovMinX = -nextSelectionOverscan.offsetX;
+        const ovMinY = -nextSelectionOverscan.offsetY;
+        for (let oy = 0; oy < nextSelectionOverscan.height; oy++) {
+          const wy = ovMinY + oy;
+          const rowOff = oy * nextSelectionOverscan.width;
+          for (let ox = 0; ox < nextSelectionOverscan.width; ox++) {
+            if (nextSelectionOverscan.mask[rowOff + ox] === 0) continue;
+            const wx = ovMinX + ox;
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy;
+            if (wy > maxY) maxY = wy;
+          }
+        }
+      }
+      if (maxX >= minX && maxY >= minY) {
+        nextHasSel = true;
+        nextSelectionBounds = {
+          x: minX,
+          y: minY,
+          w: maxX - minX + 1,
+          h: maxY - minY + 1,
+        };
+      }
     }
-    const nextSelectionBounds: Rect | null = nextHasSel
-      ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
-      : null;
 
     const prevGuides = state.rulers.guides.map((g) => ({ ...g }));
     const nextGuides: GuideLine[] = state.rulers.guides.map((g) => {
@@ -660,6 +714,16 @@ export class CropModule implements PrymaModule {
       }
 
       s.selectionMask = new Uint8Array(forward ? nextMask : prevMask);
+      s.selectionOverscan = cloneSelectionOverscan(
+        forward ? nextSelectionOverscan : prevSelectionOverscan
+      );
+      s.selectionLayerMasks = cloneSelectionLayerMasks(
+        forward
+          ? nextHasSel
+            ? nextSelectionLayerMasks
+            : undefined
+          : prevSelectionLayerMasks
+      );
       s.hasSelection = forward ? nextHasSel : prevHasSelection;
       s.selectionBounds = forward
         ? nextSelectionBounds

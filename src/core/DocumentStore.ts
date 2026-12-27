@@ -3,7 +3,16 @@ import {
   type TimelineNodeOverride,
 } from "./timelineEval";
 import { compositeNodeTree } from "./blendOps";
+import {
+  cloneSelectionLayerMasks,
+  cloneSelectionOverscan,
+  getLayerSelectionMask,
+} from "./layerOverscan";
 import { cloneExportCropZone, cloneExportZoneSettings } from "./exportCropZone";
+import {
+  createDefaultGoldenGuideSettings,
+  normalizeGoldenGuideSettings,
+} from "./goldenGuide";
 import { normalizeTiledMode, normalizeTiledOpacity } from "./tiled";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
@@ -940,7 +949,11 @@ export class DocumentStore {
     return out;
   }
 
-  setSelectionMask(mask: Uint8Array): void {
+  setSelectionMask(
+    mask: Uint8Array,
+    overscan?: import("./types").SelectionOverscan,
+    layerMasks?: Map<string, import("./types").LayerSelectionMask>
+  ): void {
     const expectedLen = this.state.width * this.state.height;
     if (mask.length !== expectedLen) {
       throw new Error(
@@ -948,6 +961,8 @@ export class DocumentStore {
       );
     }
     this.state.selectionMask.set(mask);
+    this.state.selectionOverscan = cloneSelectionOverscan(overscan);
+    this.state.selectionLayerMasks = cloneSelectionLayerMasks(layerMasks);
     this.recomputeSelectionBounds();
     this.events.emit("selection:changed", {
       hasSelection: this.state.hasSelection,
@@ -956,8 +971,16 @@ export class DocumentStore {
   }
 
   clearSelection(): void {
-    if (!this.state.hasSelection) return;
+    if (
+      !this.state.hasSelection &&
+      !this.state.selectionOverscan &&
+      !this.state.selectionLayerMasks
+    ) {
+      return;
+    }
     this.state.selectionMask.fill(0);
+    this.state.selectionOverscan = undefined;
+    this.state.selectionLayerMasks = undefined;
     this.state.hasSelection = false;
     this.state.selectionBounds = null;
     this.events.emit("selection:changed", {
@@ -1051,6 +1074,9 @@ export class DocumentStore {
       ),
       tiledShowBorder:
         patch.tiledShowBorder ?? this.state.rulers.tiledShowBorder ?? true,
+      goldenGuide: patch.goldenGuide
+        ? normalizeGoldenGuideSettings(patch.goldenGuide)
+        : normalizeGoldenGuideSettings(this.state.rulers.goldenGuide),
     };
   }
 
@@ -1153,6 +1179,7 @@ export class DocumentStore {
     this.selectedNodeIds = activeNodeId ? [activeNodeId] : [];
     if (dimChanged) {
       this.state.selectionMask = new Uint8Array(width * height);
+      this.state.selectionOverscan = undefined;
       this.state.hasSelection = false;
       this.state.selectionBounds = null;
       this.events.emit("document:created", {
@@ -1214,6 +1241,7 @@ export class DocumentStore {
         tiledMode: "off",
         tiledOpacity: 100,
         tiledShowBorder: true,
+        goldenGuide: createDefaultGoldenGuideSettings(),
       },
       timeline: {
         version: 1,
@@ -1235,11 +1263,11 @@ export class DocumentStore {
   }
 
   private recomputeSelectionBounds(): void {
-    const { width, height, selectionMask } = this.state;
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
+    const { width, height, selectionMask, selectionOverscan } = this.state;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
 
     for (let y = 0; y < height; y++) {
       const rowOffset = y * width;
@@ -1253,7 +1281,27 @@ export class DocumentStore {
       }
     }
 
-    if (maxX === -1) {
+    if (selectionOverscan) {
+      const ovMinX = -selectionOverscan.offsetX;
+      const ovMinY = -selectionOverscan.offsetY;
+      for (let oy = 0; oy < selectionOverscan.height; oy++) {
+        const wy = ovMinY + oy;
+        const rowOff = oy * selectionOverscan.width;
+        for (let ox = 0; ox < selectionOverscan.width; ox++) {
+          if (selectionOverscan.mask[rowOff + ox] === 0) continue;
+          const wx = ovMinX + ox;
+          if (wx >= 0 && wy >= 0 && wx < width && wy < height) continue;
+          if (wx < minX) minX = wx;
+          if (wx > maxX) maxX = wx;
+          if (wy < minY) minY = wy;
+          if (wy > maxY) maxY = wy;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) {
+      this.state.selectionOverscan = undefined;
+      this.state.selectionLayerMasks = undefined;
       this.state.hasSelection = false;
       this.state.selectionBounds = null;
     } else {
@@ -1325,15 +1373,52 @@ export class DocumentStore {
   }
 
   extractNodeSelectionPixels(node: DocumentNode): Uint32Array {
-    const { width, height, selectionMask } = this.state;
+    const { width, height, selectionMask, selectionOverscan, selectionLayerMasks } =
+      this.state;
     const total = width * height;
     const out = new Uint32Array(total);
     if (node.kind === "layer") {
+      const sel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        node.id
+      );
       for (let idx = 0; idx < total; idx++) {
-        if (selectionMask[idx] !== 0) {
+        if (sel.mask[idx] !== 0) {
           out[idx] = node.pixels[idx];
         }
       }
+      return out;
+    }
+
+    const maskDescendants = (n: DocumentNode): DocumentNode => {
+      if (n.kind === "folder") {
+        return { ...n, children: n.children.map(maskDescendants) };
+      }
+      const sel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        n.id
+      );
+      const masked = new Uint32Array(total);
+      for (let idx = 0; idx < total; idx++) {
+        if (sel.mask[idx] !== 0) {
+          masked[idx] = n.pixels[idx];
+        }
+      }
+      return { ...n, pixels: masked };
+    };
+
+    if (selectionLayerMasks && selectionLayerMasks.size > 0) {
+      compositeNodeTree(
+        node.children.map(maskDescendants),
+        out,
+        width,
+        height,
+        node.opacity / 100
+      );
       return out;
     }
 

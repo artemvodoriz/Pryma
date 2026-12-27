@@ -1,6 +1,7 @@
 import {
   blendPackedPixel,
   isPointInSymmetrySector,
+  isSelectionPixelSet,
   isTiledX,
   isTiledY,
   packRgba,
@@ -9,6 +10,7 @@ import {
   type DocumentNode,
   type PackedColor,
   type Rect,
+  type SelectionOverscan,
   type SymmetrySource,
   type TiledMode,
   type UnifiedLayerBuffer,
@@ -404,7 +406,8 @@ export function floodFillUnified(
   alphaLocked = false,
   contiguous = true,
   sectorClip?: FloodFillSectorClip,
-  tiledMode: TiledMode = "off"
+  tiledMode: TiledMode = "off",
+  selectionOverscan?: SelectionOverscan
 ): boolean {
   const uW = unified.width;
   const uH = unified.height;
@@ -429,8 +432,14 @@ export function floodFillUnified(
       return false;
     }
     if (!hasSelection) return true;
-    if (wx < 0 || wy < 0 || wx >= docW || wy >= docH) return false;
-    return selectionMask[wy * docW + wx] !== 0;
+    return isSelectionPixelSet(
+      selectionMask,
+      selectionOverscan,
+      docW,
+      docH,
+      wx,
+      wy
+    );
   };
 
   if (!isAllowed(ux0, uy0)) {
@@ -695,7 +704,8 @@ export function collectMatchedRgbIndicesUnified(
   selectionMask: Uint8Array,
   contiguous: boolean,
   clippedSectors?: ReadonlyArray<FloodFillSectorClip>,
-  tiledMode: TiledMode = "off"
+  tiledMode: TiledMode = "off",
+  selectionOverscan?: SelectionOverscan
 ): Int32Array | null {
   const uW = unified.width;
   const uH = unified.height;
@@ -710,8 +720,14 @@ export function collectMatchedRgbIndicesUnified(
   };
   const inSelectionWorld = (wx: number, wy: number): boolean => {
     if (!hasSelection) return true;
-    if (wx < 0 || wy < 0 || wx >= docW || wy >= docH) return false;
-    return selectionMask[wy * docW + wx] !== 0;
+    return isSelectionPixelSet(
+      selectionMask,
+      selectionOverscan,
+      docW,
+      docH,
+      wx,
+      wy
+    );
   };
   const inAnyClippedSector = (wx: number, wy: number): boolean => {
     if (!clippedSectors || clippedSectors.length === 0) return true;

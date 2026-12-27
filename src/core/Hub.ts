@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AppShell } from "./AppShell";
+import { ClipboardManager } from "./clipboard";
 import { CommandManager } from "./CommandManager";
 import { showConfirmDialog } from "./confirmDialog";
 import { initCursorCssVars, updateCursorCssVarsForHandedness } from "./cursors";
@@ -31,6 +32,7 @@ export class PrymaHub {
   readonly hotkeys: HotkeysRegistry;
   readonly doc: DocumentStore;
   readonly history: CommandManager;
+  readonly clipboard: ClipboardManager;
   readonly registry: ModuleRegistry;
   readonly shell: AppShell;
   readonly settings: SettingsModal;
@@ -89,6 +91,7 @@ export class PrymaHub {
     this.history.setSerializedHistoryLimit(
       this.saveHistoryInFile ? this.savedHistoryStates : 0
     );
+    this.clipboard = new ClipboardManager();
     this.doc = new DocumentStore(this.events, this.history);
     this.registry = new ModuleRegistry();
     this.shell = new AppShell(root, this.events, this.doc);

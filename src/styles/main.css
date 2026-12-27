@@ -887,7 +887,7 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .pryma-transform-num {
-  width: 48px;
+  width: 44px;
   height: 22px;
   padding: 0 4px;
   border: 1px solid var(--border-subtle);
@@ -901,6 +901,13 @@ input[type="number"]::-webkit-outer-spin-button {
 
 .pryma-transform-num:focus {
   border-color: var(--accent);
+}
+
+.pryma-transform-link-btn {
+  width: 22px;
+  min-width: 22px;
+  padding: 0;
+  flex-shrink: 0;
 }
 
 .pryma-option-btn {
@@ -952,6 +959,7 @@ input[type="number"]::-webkit-outer-spin-button {
   bottom: 12px;
   transform: translateX(-50%);
   z-index: 40;
+  max-width: calc(100% - 16px);
   height: 34px;
   padding: 0 10px;
   display: flex;
@@ -962,6 +970,12 @@ input[type="number"]::-webkit-outer-spin-button {
   background-color: rgba(35, 35, 40, 0.94);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pryma-transform-hud::-webkit-scrollbar {
+  display: none;
 }
 
 .pryma-anchor-trigger {
@@ -1958,6 +1972,23 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #ffffff;
 }
 
+.pryma-btn-compact.is-danger-subtle {
+  color: #f87171;
+}
+
+.pryma-btn-compact.is-danger-subtle:hover:not(:disabled) {
+  background-color: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.pryma-selection-hud-sep {
+  width: 1px;
+  height: 16px;
+  background-color: var(--border-subtle);
+  flex-shrink: 0;
+}
+
 .pryma-levels-modal {
   position: fixed;
   z-index: 950;
@@ -2919,6 +2950,11 @@ input[type="number"]::-webkit-outer-spin-button {
   color: var(--accent);
 }
 
+.pryma-ruler-fab.has-golden:not(.is-active) {
+  border-color: rgba(226, 185, 80, 0.6);
+  color: #e2b950;
+}
+
 .pryma-timeline-fab {
   bottom: 8px;
   left: 8px;
@@ -2957,7 +2993,7 @@ input[type="number"]::-webkit-outer-spin-button {
 
 .pryma-viewport-popover-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1.35fr 0.7fr 0.8fr;
   gap: 2px;
   padding: 2px;
   background-color: var(--bg-app);
@@ -2994,6 +3030,28 @@ input[type="number"]::-webkit-outer-spin-button {
 .pryma-tiled-opacity-row span {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.pryma-golden-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  width: 100%;
+}
+
+.pryma-golden-actions-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  width: 100%;
+}
+
+.pryma-golden-ratio-note {
+  font-size: 11px;
+  color: #e2b950;
+  opacity: 0.9;
+  text-align: center;
+  padding-top: 2px;
 }
 
 .pryma-switch-row {

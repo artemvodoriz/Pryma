@@ -10,12 +10,14 @@ import {
   CURSOR_ROTATE,
   ensureUnifiedBounds,
   extractWindowFromUnified,
+  getLayerSelectionMask,
   getRotatedResizeCursor,
   getShapeItemBounds,
   getSymmetrySectorIndex,
   getSymmetryTransforms,
   isInputFocused,
   isPointInSymmetrySector,
+  isSelectionPixelSet,
   isShapeLayer,
   isTiledX,
   isTiledY,
@@ -112,6 +114,9 @@ interface ActiveTransform {
   flipY: boolean;
   anchorRatioX: number;
   anchorRatioY: number;
+  aspectLocked: boolean;
+  aspectRatio: number;
+  scalePercent: number | null;
   /** True when transforming a single primitive in its own local rotated axes (skew disabled). */
   skewDisabled: boolean;
   /** Set when transforming a single primitive so move/rotate/scale/flip stay lossless. */
@@ -179,6 +184,7 @@ interface TransformSnapshot {
   flipY: boolean;
   anchorRatioX: number;
   anchorRatioY: number;
+  scalePercent: number | null;
 }
 
 /**
@@ -220,7 +226,9 @@ export class TransformModule implements PrymaModule {
   private anchorPopoverEl: HTMLElement | null = null;
   private snapCheckbox!: HTMLInputElement;
   private widthInput!: HTMLInputElement;
+  private aspectLinkBtn!: HTMLButtonElement;
   private heightInput!: HTMLInputElement;
+  private scaleInput!: HTMLInputElement;
   private angleInput!: HTMLInputElement;
   private sxGroupEl!: HTMLElement;
   private syGroupEl!: HTMLElement;
@@ -296,15 +304,29 @@ export class TransformModule implements PrymaModule {
     this.widthInput.min = "1";
     this.widthInput.className = "pryma-transform-num";
     this.widthInput.title = "Width in pixels";
-    this.widthInput.addEventListener("change", () => {
-      if (!this.active) return;
-      const val = Math.max(1, Math.round(Number(this.widthInput.value) || 1));
-      this.setSizeAroundAnchor(this.active, val, this.active.height);
-      this.applyPreview();
-      this.pushLocalSnapshot();
-    });
-    attachLabelScrub(wLbl, this.widthInput, { dispatchChangeLive: true });
+    this.widthInput.addEventListener("input", () =>
+      this.applyDimensionInput("w", false)
+    );
+    this.widthInput.addEventListener("change", () =>
+      this.applyDimensionInput("w", true)
+    );
+    attachLabelScrub(wLbl, this.widthInput, { dispatchChangeLive: false });
     wGroup.append(wLbl, this.widthInput, document.createTextNode("px"));
+
+    this.aspectLinkBtn = document.createElement("button");
+    this.aspectLinkBtn.type = "button";
+    this.aspectLinkBtn.className = "pryma-option-btn pryma-transform-link-btn";
+    this.aspectLinkBtn.title = "Lock current aspect ratio";
+    setIcon(this.aspectLinkBtn, "unlink");
+    this.aspectLinkBtn.addEventListener("click", () => {
+      if (!this.active) return;
+      this.active.aspectLocked = !this.active.aspectLocked;
+      if (this.active.aspectLocked) {
+        this.active.aspectRatio =
+          this.active.width / Math.max(1e-6, this.active.height);
+      }
+      this.syncAspectLinkBtn();
+    });
 
     const hGroup = document.createElement("label");
     hGroup.className = "pryma-option-group";
@@ -315,15 +337,33 @@ export class TransformModule implements PrymaModule {
     this.heightInput.min = "1";
     this.heightInput.className = "pryma-transform-num";
     this.heightInput.title = "Height in pixels";
-    this.heightInput.addEventListener("change", () => {
-      if (!this.active) return;
-      const val = Math.max(1, Math.round(Number(this.heightInput.value) || 1));
-      this.setSizeAroundAnchor(this.active, this.active.width, val);
-      this.applyPreview();
-      this.pushLocalSnapshot();
-    });
-    attachLabelScrub(hLbl, this.heightInput, { dispatchChangeLive: true });
+    this.heightInput.addEventListener("input", () =>
+      this.applyDimensionInput("h", false)
+    );
+    this.heightInput.addEventListener("change", () =>
+      this.applyDimensionInput("h", true)
+    );
+    attachLabelScrub(hLbl, this.heightInput, { dispatchChangeLive: false });
     hGroup.append(hLbl, this.heightInput, document.createTextNode("px"));
+
+    const scaleGroup = document.createElement("label");
+    scaleGroup.className = "pryma-option-group";
+    const scaleLbl = document.createElement("span");
+    scaleLbl.textContent = "Scale:";
+    this.scaleInput = document.createElement("input");
+    this.scaleInput.type = "number";
+    this.scaleInput.min = "1";
+    this.scaleInput.step = "1";
+    this.scaleInput.placeholder = "—";
+    this.scaleInput.className = "pryma-transform-num";
+    this.scaleInput.title = "Scale percentage relative to initial size";
+    this.scaleInput.addEventListener("input", () => this.applyScaleInput(false));
+    this.scaleInput.addEventListener("change", () => this.applyScaleInput(true));
+    attachLabelScrub(scaleLbl, this.scaleInput, {
+      dispatchChangeLive: false,
+      fallbackValue: 100,
+    });
+    scaleGroup.append(scaleLbl, this.scaleInput, document.createTextNode("%"));
 
     const aGroup = document.createElement("label");
     aGroup.className = "pryma-option-group";
@@ -475,7 +515,9 @@ export class TransformModule implements PrymaModule {
       this.anchorTriggerBtn,
       snapLabel,
       wGroup,
+      this.aspectLinkBtn,
       hGroup,
+      scaleGroup,
       aGroup,
       sxGroup,
       syGroup,
@@ -879,11 +921,17 @@ export class TransformModule implements PrymaModule {
         let anyPixel = false;
 
         for (const layer of layers) {
+          const layerSel = getLayerSelectionMask(
+            state.selectionMask,
+            state.selectionOverscan,
+            state.selectionLayerMasks,
+            layer.id
+          );
           for (let y = 0; y < docH; y++) {
             const rowOff = y * docW;
             for (let x = 0; x < docW; x++) {
               const idx = rowOff + x;
-              if (state.selectionMask[idx] !== 0 && layer.pixels[idx] !== 0) {
+              if (layerSel.mask[idx] !== 0 && layer.pixels[idx] !== 0) {
                 anyPixel = true;
                 activeCols[x] = 1;
                 colCounts[x]++;
@@ -941,15 +989,38 @@ export class TransformModule implements PrymaModule {
           maxY = state.selectionBounds.y + state.selectionBounds.h - 1;
         }
       } else {
+        const sb = state.selectionBounds;
+        const bx0 = sb.x;
+        const by0 = sb.y;
+        const bx1 = sb.x + sb.w - 1;
+        const by1 = sb.y + sb.h - 1;
         for (const layer of layers) {
-          for (let y = 0; y < docH; y++) {
-            for (let x = 0; x < docW; x++) {
-              const idx = y * docW + x;
+          const layerSel = getLayerSelectionMask(
+            state.selectionMask,
+            state.selectionOverscan,
+            state.selectionLayerMasks,
+            layer.id
+          );
+          const u = unifiedByLayer.get(layer.id)!;
+          for (let y = by0; y <= by1; y++) {
+            for (let x = bx0; x <= bx1; x++) {
               if (
-                state.selectionMask[idx] !== 0 &&
-                layer.pixels[idx] !== 0 &&
-                inPrimary(x, y)
+                !isSelectionPixelSet(
+                  layerSel.mask,
+                  layerSel.overscan,
+                  docW,
+                  docH,
+                  x,
+                  y
+                ) ||
+                !inPrimary(x, y)
               ) {
+                continue;
+              }
+              const ux = x - u.minX;
+              const uy = y - u.minY;
+              if (ux < 0 || uy < 0 || ux >= u.width || uy >= u.height) continue;
+              if (u.pixels[uy * u.width + ux] !== 0) {
                 if (x < minX) minX = x;
                 if (y < minY) minY = y;
                 if (x > maxX) maxX = x;
@@ -959,10 +1030,19 @@ export class TransformModule implements PrymaModule {
           }
         }
         if (maxX < minX && sym) {
-          for (let y = 0; y < docH; y++) {
-            const rowOff = y * docW;
-            for (let x = 0; x < docW; x++) {
-              if (state.selectionMask[rowOff + x] !== 0 && inPrimary(x, y)) {
+          for (let y = by0; y <= by1; y++) {
+            for (let x = bx0; x <= bx1; x++) {
+              if (
+                isSelectionPixelSet(
+                  state.selectionMask,
+                  state.selectionOverscan,
+                  docW,
+                  docH,
+                  x,
+                  y
+                ) &&
+                inPrimary(x, y)
+              ) {
                 if (x < minX) minX = x;
                 if (y < minY) minY = y;
                 if (x > maxX) maxX = x;
@@ -1080,7 +1160,13 @@ export class TransformModule implements PrymaModule {
       const u = unifiedByLayer.get(layer.id)!;
 
       let baseUnified: UnifiedLayerBuffer;
-      if (state.hasSelection) {
+      const layerSel = getLayerSelectionMask(
+        state.selectionMask,
+        state.selectionOverscan,
+        state.selectionLayerMasks,
+        layer.id
+      );
+      if (state.hasSelection && state.selectionBounds) {
         baseUnified = {
           minX: u.minX,
           minY: u.minY,
@@ -1088,11 +1174,24 @@ export class TransformModule implements PrymaModule {
           height: u.height,
           pixels: new Uint32Array(u.pixels),
         };
-        for (let y = 0; y < docH; y++) {
-          const maskRow = y * docW;
-          const dstRow = (y - baseUnified.minY) * baseUnified.width + -baseUnified.minX;
-          for (let x = 0; x < docW; x++) {
-            if (state.selectionMask[maskRow + x] !== 0) {
+        const sb = state.selectionBounds;
+        const bx0 = Math.max(baseUnified.minX, sb.x);
+        const by0 = Math.max(baseUnified.minY, sb.y);
+        const bx1 = Math.min(baseUnified.minX + baseUnified.width - 1, sb.x + sb.w - 1);
+        const by1 = Math.min(baseUnified.minY + baseUnified.height - 1, sb.y + sb.h - 1);
+        for (let y = by0; y <= by1; y++) {
+          const dstRow = (y - baseUnified.minY) * baseUnified.width - baseUnified.minX;
+          for (let x = bx0; x <= bx1; x++) {
+            if (
+              isSelectionPixelSet(
+                layerSel.mask,
+                layerSel.overscan,
+                docW,
+                docH,
+                x,
+                y
+              )
+            ) {
               baseUnified.pixels[dstRow + x] = 0;
             }
           }
@@ -1121,8 +1220,18 @@ export class TransformModule implements PrymaModule {
             const pwx = tx ? wrapTileCoord(rawX, docW) : rawX;
             if (sym && !inPrimary(pwx, pwy)) continue;
             if (state.hasSelection) {
-              if (pwx < 0 || pwy < 0 || pwx >= docW || pwy >= docH) continue;
-              if (state.selectionMask[pwy * docW + pwx] === 0) continue;
+              if (
+                !isSelectionPixelSet(
+                  layerSel.mask,
+                  layerSel.overscan,
+                  docW,
+                  docH,
+                  pwx,
+                  pwy
+                )
+              ) {
+                continue;
+              }
             }
             const mapped = tf ? tf(pwx, pwy, sym!.cx, sym!.cy) : { x: pwx, y: pwy };
             const ux = mapped.x - u.minX;
@@ -1176,6 +1285,9 @@ export class TransformModule implements PrymaModule {
       flipY: false,
       anchorRatioX: 0.5,
       anchorRatioY: 0.5,
+      aspectLocked: false,
+      aspectRatio: srcW / Math.max(1, srcH),
+      scalePercent: 100,
       skewDisabled: Boolean(singlePrimitive),
       singlePrimitiveItemId: singlePrimitive ? singlePrimitive.id : null,
     };
@@ -1604,8 +1716,10 @@ export class TransformModule implements PrymaModule {
         }
       }
 
-      if (this.isShiftDown) {
-        const aspect = this.drag.origW / Math.max(1, this.drag.origH);
+      if (this.isShiftDown || tr.aspectLocked) {
+        const aspect = tr.aspectLocked
+          ? tr.aspectRatio
+          : this.drag.origW / Math.max(1, this.drag.origH);
         if (h === "n" || h === "s") {
           newW = newH * aspect;
         } else if (h === "e" || h === "w") {
@@ -1623,6 +1737,7 @@ export class TransformModule implements PrymaModule {
       }
 
       this.setSizeAroundAnchor(tr, newW, newH);
+      this.updateScalePercentFromSize(tr);
       this.applyPreview();
       return;
     }
@@ -1641,8 +1756,10 @@ export class TransformModule implements PrymaModule {
     let newW = Math.max(1, maxLX - minLX);
     let newH = Math.max(1, maxLY - minLY);
 
-    if (this.isShiftDown) {
-      const aspect = this.drag.origW / Math.max(1, this.drag.origH);
+    if (this.isShiftDown || tr.aspectLocked) {
+      const aspect = tr.aspectLocked
+        ? tr.aspectRatio
+        : this.drag.origW / Math.max(1, this.drag.origH);
       if (h === "n" || h === "s") {
         newW = newH * aspect;
       } else if (h === "e" || h === "w") {
@@ -1674,6 +1791,7 @@ export class TransformModule implements PrymaModule {
     tr.height = newH;
     tr.x = this.snapEnabled ? Math.round(newCX - newW / 2) : newCX - newW / 2;
     tr.y = this.snapEnabled ? Math.round(newCY - newH / 2) : newCY - newH / 2;
+    this.updateScalePercentFromSize(tr);
     this.applyPreview();
   }
 
@@ -1688,7 +1806,7 @@ export class TransformModule implements PrymaModule {
     this.pushLocalSnapshot();
   }
 
-  private applyPreview(): void {
+  private applyPreview(preserveFocusedInput = false): void {
     if (!this.active) return;
     const tr = this.active;
 
@@ -1772,6 +1890,22 @@ export class TransformModule implements PrymaModule {
     const lx1 = this.worldToLocal(tr, 1, 0);
     const ly1 = this.worldToLocal(tr, 0, 1);
 
+    // For axis-aligned nearest sampling, align half-pixel box origins (e.g. odd size
+    // centered on an even sprite) to integer pixel centers so all four edges are
+    // sampled symmetrically without cropping the right/bottom border.
+    const boxW = maxX - minX;
+    const boxH = maxY - minY;
+    const snapWorldX =
+      isOrthoNoSkew && !tryBicubic && Math.abs(boxW - Math.round(boxW)) < 1e-4;
+    const snapWorldY =
+      isOrthoNoSkew && !tryBicubic && Math.abs(boxH - Math.round(boxH)) < 1e-4;
+    const sampleShiftX = snapWorldX
+      ? minX - Math.floor(minX + 0.5 - 1e-6)
+      : 0;
+    const sampleShiftY = snapWorldY
+      ? minY - Math.floor(minY + 0.5 - 1e-6)
+      : 0;
+
     for (const target of tr.targets) {
       const node = this.hub.doc.findNode(target.layerId);
       if (!node || node.kind !== "layer") continue;
@@ -1825,7 +1959,11 @@ export class TransformModule implements PrymaModule {
             ) {
               continue;
             }
-            const local = this.worldToLocal(tr, px + 0.5, py + 0.5);
+            const local = this.worldToLocal(
+              tr,
+              px + 0.5 + sampleShiftX,
+              py + 0.5 + sampleShiftY
+            );
             if (!local) continue;
 
             const fx = tr.flipX
@@ -1875,7 +2013,7 @@ export class TransformModule implements PrymaModule {
       syncUnifiedToLayer(dst, node, tr.docW, tr.docH);
     }
 
-    this.syncInputs();
+    this.syncInputs(preserveFocusedInput);
     this.hub.events.emit("document:dirty", {});
     this.emitOverlayState();
   }
@@ -2184,15 +2322,127 @@ export class TransformModule implements PrymaModule {
     };
   }
 
-  private syncInputs(): void {
+  private syncInputs(preserveFocusedInput = false): void {
     if (!this.active) return;
-    this.widthInput.value = String(Math.round(this.active.width));
-    this.heightInput.value = String(Math.round(this.active.height));
+    if (!preserveFocusedInput || document.activeElement !== this.widthInput) {
+      this.widthInput.value = String(Math.round(this.active.width));
+    }
+    if (!preserveFocusedInput || document.activeElement !== this.heightInput) {
+      this.heightInput.value = String(Math.round(this.active.height));
+    }
+    if (!preserveFocusedInput || document.activeElement !== this.scaleInput) {
+      this.scaleInput.value =
+        this.active.scalePercent !== null
+          ? String(this.active.scalePercent)
+          : "";
+    }
     this.angleInput.value = String(Math.round(this.active.angleDeg));
     this.skewXInput.value = String(Math.round(this.active.skewXDeg));
     this.skewYInput.value = String(Math.round(this.active.skewYDeg));
     this.flipXBtn.classList.toggle("is-active", this.active.flipX);
     this.flipYBtn.classList.toggle("is-active", this.active.flipY);
+    this.syncAspectLinkBtn();
+  }
+
+  private syncAspectLinkBtn(): void {
+    const linked = Boolean(this.active?.aspectLocked);
+    this.aspectLinkBtn.classList.toggle("is-active", linked);
+    this.aspectLinkBtn.title = linked
+      ? "Unlock aspect ratio"
+      : "Lock current aspect ratio";
+    setIcon(this.aspectLinkBtn, linked ? "link" : "unlink");
+  }
+
+  private applyDimensionInput(axis: "w" | "h", commit: boolean): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const input = axis === "w" ? this.widthInput : this.heightInput;
+    const rawStr = input.value.trim();
+    if (rawStr === "") {
+      if (commit) this.syncInputs(false);
+      return;
+    }
+    const raw = Number(rawStr);
+    if (!Number.isFinite(raw) || raw < 1) {
+      if (commit) this.syncInputs(false);
+      return;
+    }
+
+    const val = Math.max(1, Math.round(raw));
+    let nextW = tr.width;
+    let nextH = tr.height;
+    if (axis === "w") {
+      nextW = val;
+      if (tr.aspectLocked) {
+        nextH = Math.max(1, Math.round(nextW / tr.aspectRatio));
+      }
+    } else {
+      nextH = val;
+      if (tr.aspectLocked) {
+        nextW = Math.max(1, Math.round(nextH * tr.aspectRatio));
+      }
+    }
+
+    this.setSizeAroundAnchor(tr, nextW, nextH);
+    this.updateScalePercentFromSize(tr);
+    this.applyPreview(!commit);
+    if (commit) {
+      this.pushLocalSnapshot();
+    }
+  }
+
+  private applyScaleInput(commit: boolean): void {
+    if (!this.active) return;
+    const tr = this.active;
+    const rawStr = this.scaleInput.value.trim();
+    if (rawStr === "") {
+      if (commit) this.syncInputs(false);
+      return;
+    }
+    const raw = Number(rawStr);
+    if (!Number.isFinite(raw) || raw < 1) {
+      if (commit) this.syncInputs(false);
+      return;
+    }
+
+    const pct = Math.max(1, Math.round(raw * 10) / 10);
+    const nextW = Math.max(1, Math.round((tr.srcW * pct) / 100));
+    const origRatio = tr.srcW / Math.max(1, tr.srcH);
+    const hasCustomLockedRatio =
+      tr.aspectLocked && Math.abs(tr.aspectRatio - origRatio) > 1e-4;
+    const nextH = hasCustomLockedRatio
+      ? Math.max(1, Math.round(nextW / tr.aspectRatio))
+      : Math.max(1, Math.round((tr.srcH * pct) / 100));
+
+    tr.scalePercent = pct;
+    this.setSizeAroundAnchor(tr, nextW, nextH);
+    this.applyPreview(!commit);
+    if (commit) {
+      this.pushLocalSnapshot();
+    }
+  }
+
+  private updateScalePercentFromSize(tr: ActiveTransform): void {
+    const pctX = (tr.width / Math.max(1, tr.srcW)) * 100;
+    const pctY = (tr.height / Math.max(1, tr.srcH)) * 100;
+    const avgPct = (pctX + pctY) / 2;
+    const rounded = Math.max(1, Math.round(avgPct * 10) / 10);
+    const intPct = Math.max(1, Math.round(avgPct));
+    const checkPct =
+      Math.round((tr.srcW * intPct) / 100) === tr.width &&
+      Math.round((tr.srcH * intPct) / 100) === tr.height
+        ? intPct
+        : rounded;
+    const isUniform =
+      Math.round((tr.srcW * checkPct) / 100) === tr.width &&
+      Math.round((tr.srcH * checkPct) / 100) === tr.height;
+    if (isUniform) {
+      tr.scalePercent = checkPct;
+    } else if (Math.abs(pctX - pctY) < 0.5) {
+      tr.scalePercent = rounded;
+    } else {
+      tr.scalePercent = null;
+    }
   }
 
   private getAnchorWorld(tr: ActiveTransform): { x: number; y: number } {
@@ -2582,6 +2832,7 @@ export class TransformModule implements PrymaModule {
       flipY: this.active.flipY,
       anchorRatioX: this.active.anchorRatioX,
       anchorRatioY: this.active.anchorRatioY,
+      scalePercent: this.active.scalePercent,
     };
 
     const current = this.localHistory[this.localHistoryIndex];
@@ -2597,7 +2848,8 @@ export class TransformModule implements PrymaModule {
       current.flipX === snap.flipX &&
       current.flipY === snap.flipY &&
       current.anchorRatioX === snap.anchorRatioX &&
-      current.anchorRatioY === snap.anchorRatioY
+      current.anchorRatioY === snap.anchorRatioY &&
+      current.scalePercent === snap.scalePercent
     ) {
       return;
     }
@@ -2632,6 +2884,7 @@ export class TransformModule implements PrymaModule {
     this.active.flipY = snap.flipY;
     this.active.anchorRatioX = snap.anchorRatioX;
     this.active.anchorRatioY = snap.anchorRatioY;
+    this.active.scalePercent = snap.scalePercent;
     this.applyPreview();
   }
 
