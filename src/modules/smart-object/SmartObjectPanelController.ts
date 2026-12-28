@@ -418,6 +418,14 @@ export class SmartObjectPanelController {
       makeTransformRow("Skew Y (°)", Number(inst.skewYDeg.toFixed(1)), -75, 75, 1, "skewYDeg")
     );
 
+    if (inst.warp) {
+      trCard.append(
+        this.makeInfoRow("Deform", `Warp (${inst.warp.cols}×${inst.warp.rows})`)
+      );
+    } else if (inst.quad) {
+      trCard.append(this.makeInfoRow("Deform", "Distort"));
+    }
+
     const flipRow = document.createElement("div");
     flipRow.className = "pryma-smart-actions";
     const flipH = this.makeBtn("Flip H", () => {

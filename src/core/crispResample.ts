@@ -214,12 +214,24 @@ const SUB2_D2 = [0.125, 0.125, 0.125, 0.125];
 const SUB2_W = [1, 1, 1, 1];
 const SUB2_W_SUM = 4;
 
+export type CrispForwardMap = (
+  srcX: number,
+  srcY: number,
+  out: CrispPoint
+) => boolean;
+
 export interface CrispRegionOptions {
   minX: number;
   maxX: number;
   minY: number;
   maxY: number;
   inverseMap: CrispInverseMap;
+  /**
+   * Optional explicit forward coordinate mapper `(srcX, srcY) -> (worldX, worldY)`.
+   * Recommended for strong nonlinear deformations (e.g. Warp mesh) where local
+   * Newton-Raphson inversion from the region center may fail to converge.
+   */
+  forwardMap?: CrispForwardMap;
   /**
    * When `true`, enables Stage 2 source-verified 1px line-thickness and gap
    * repair (heals broken multi-tone 1px lines, trims 2x2 clumps & L-jaggies
@@ -414,7 +426,8 @@ export function renderCrispRegion(
       st.pixels,
       st.width,
       st.height,
-      inverseMap
+      inverseMap,
+      opts.forwardMap
     );
   }
 
@@ -547,7 +560,8 @@ function refineCrispLines(
   src: Uint32Array,
   sw: number,
   sh: number,
-  inverseMap: CrispInverseMap
+  inverseMap: CrispInverseMap,
+  forwardMap?: CrispForwardMap
 ): void {
   const sTotal = sw * sh;
   const srcThin = new Uint8Array(sTotal);
@@ -1040,7 +1054,8 @@ function refineCrispLines(
     sh,
     srcIn2x2,
     inverseMap,
-    pickBackground
+    pickBackground,
+    forwardMap
   );
 
   // Exterior L-corner fallback: trim any remaining high-contrast exterior
@@ -1401,12 +1416,13 @@ function reconstructSourceLines(
     ref: number,
     blocked?: Set<number>,
     allowZero?: boolean
-  ) => number
+  ) => number,
+  forwardMap?: CrispForwardMap
 ): LineReconstructionResult {
   const inLineSrc = new Set<number>();
   const protectedIdx = new Set<number>();
   const closedOutlineIdx = new Set<number>();
-  const fwd = makeForwardProjector(minX, minY, rw, rh, inverseMap);
+  const fwd = forwardMap ?? makeForwardProjector(minX, minY, rw, rh, inverseMap);
   if (!fwd) {
     return { fwd: null, inLineSrc, protectedIdx, closedOutlineIdx };
   }

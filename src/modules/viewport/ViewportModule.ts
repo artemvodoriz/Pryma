@@ -53,7 +53,9 @@ import {
   DEFAULT_GUIDE_COLOR,
   canCloseShapePath,
   evalCubicBezier,
+  evalWarpPatch,
   evaluateTimelineOverrides,
+  getWarpPatchControlPoints,
   hitTestShapeSegment,
   findGuideAtViewportPoint,
   flattenShapeItem,
@@ -5346,6 +5348,267 @@ export class ViewportModule implements PrymaModule {
     drawY: number,
     tr: TransformOverlayState
   ): void {
+    // Specialized Distort (projective quad) overlay
+    if (tr.mode === "distort" && tr.quad) {
+      const q = tr.quad;
+      const sc = (p: { x: number; y: number }): [number, number] => [
+        drawX + p.x * this.zoom,
+        drawY + p.y * this.zoom,
+      ];
+      const nw = sc(q.nw);
+      const ne = sc(q.ne);
+      const se = sc(q.se);
+      const sw = sc(q.sw);
+      const mid = (a: [number, number], b: [number, number]): [number, number] => [
+        (a[0] + b[0]) * 0.5,
+        (a[1] + b[1]) * 0.5,
+      ];
+      const n = mid(nw, ne);
+      const e = mid(ne, se);
+      const s = mid(se, sw);
+      const wPt = mid(sw, nw);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
+      ctx.moveTo(nw[0], nw[1]);
+      ctx.lineTo(ne[0], ne[1]);
+      ctx.lineTo(se[0], se[1]);
+      ctx.lineTo(sw[0], sw[1]);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+      ctx.fill("evenodd");
+
+      ctx.strokeStyle = "#4f8ff7";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(nw[0], nw[1]);
+      ctx.lineTo(ne[0], ne[1]);
+      ctx.lineTo(se[0], se[1]);
+      ctx.lineTo(sw[0], sw[1]);
+      ctx.closePath();
+      ctx.stroke();
+
+      // Subtle perspective diagonals
+      ctx.save();
+      ctx.strokeStyle = "rgba(79, 143, 247, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(nw[0], nw[1]);
+      ctx.lineTo(se[0], se[1]);
+      ctx.moveTo(ne[0], ne[1]);
+      ctx.lineTo(sw[0], sw[1]);
+      ctx.stroke();
+      ctx.restore();
+
+      // Edge midpoint handles (smaller squares)
+      const es = 6;
+      for (const [hx, hy] of [n, e, s, wPt]) {
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#4f8ff7";
+        ctx.lineWidth = 1.25;
+        ctx.fillRect(hx - es / 2, hy - es / 2, es, es);
+        ctx.strokeRect(hx - es / 2, hy - es / 2, es, es);
+      }
+
+      // Corner distort handles (accent diamonds/squares)
+      const cs = 8;
+      for (const [hx, hy] of [nw, ne, se, sw]) {
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.75;
+        ctx.fillRect(hx - cs / 2, hy - cs / 2, cs, cs);
+        ctx.strokeRect(hx - cs / 2, hy - cs / 2, cs, cs);
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Specialized Warp (bicubic Bezier patch mesh) overlay
+    if (tr.mode === "warp" && tr.warp) {
+      const mesh = tr.warp;
+      const sx = (x: number) => drawX + x * this.zoom;
+      const sy = (y: number) => drawY + y * this.zoom;
+      const cp = new Float64Array(32);
+      const pt = { x: 0, y: 0 };
+      const stride = mesh.cols + 1;
+
+      ctx.save();
+
+      // Dim outside the curved outer boundary of the warp mesh
+      const edgeSteps = 16;
+      ctx.beginPath();
+      ctx.rect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
+      let moved = false;
+      const tracePoint = (x: number, y: number) => {
+        if (!moved) {
+          ctx.moveTo(sx(x), sy(y));
+          moved = true;
+        } else {
+          ctx.lineTo(sx(x), sy(y));
+        }
+      };
+      // Top edge (left -> right)
+      for (let ci = 0; ci < mesh.cols; ci++) {
+        getWarpPatchControlPoints(mesh, ci, 0, cp);
+        for (let k = ci === 0 ? 0 : 1; k <= edgeSteps; k++) {
+          evalWarpPatch(cp, k / edgeSteps, 0, pt);
+          tracePoint(pt.x, pt.y);
+        }
+      }
+      // Right edge (top -> bottom)
+      for (let ri = 0; ri < mesh.rows; ri++) {
+        getWarpPatchControlPoints(mesh, mesh.cols - 1, ri, cp);
+        for (let k = 1; k <= edgeSteps; k++) {
+          evalWarpPatch(cp, 1, k / edgeSteps, pt);
+          tracePoint(pt.x, pt.y);
+        }
+      }
+      // Bottom edge (right -> left)
+      for (let ci = mesh.cols - 1; ci >= 0; ci--) {
+        getWarpPatchControlPoints(mesh, ci, mesh.rows - 1, cp);
+        for (let k = 1; k <= edgeSteps; k++) {
+          evalWarpPatch(cp, 1 - k / edgeSteps, 1, pt);
+          tracePoint(pt.x, pt.y);
+        }
+      }
+      // Left edge (bottom -> top)
+      for (let ri = mesh.rows - 1; ri >= 0; ri--) {
+        getWarpPatchControlPoints(mesh, 0, ri, cp);
+        for (let k = 1; k < edgeSteps; k++) {
+          evalWarpPatch(cp, 0, 1 - k / edgeSteps, pt);
+          tracePoint(pt.x, pt.y);
+        }
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+      ctx.fill("evenodd");
+
+      // Classic Photoshop subtle 3x3 internal guide lines when grid is 1x1
+      if (mesh.cols === 1 && mesh.rows === 1) {
+        getWarpPatchControlPoints(mesh, 0, 0, cp);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.3)";
+        ctx.lineWidth = 1;
+        for (const frac of [1 / 3, 2 / 3]) {
+          ctx.beginPath();
+          for (let k = 0; k <= 20; k++) {
+            evalWarpPatch(cp, frac, k / 20, pt);
+            if (k === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
+            else ctx.lineTo(sx(pt.x), sy(pt.y));
+          }
+          ctx.stroke();
+
+          ctx.beginPath();
+          for (let k = 0; k <= 20; k++) {
+            evalWarpPatch(cp, k / 20, frac, pt);
+            if (k === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
+            else ctx.lineTo(sx(pt.x), sy(pt.y));
+          }
+          ctx.stroke();
+        }
+      }
+
+      // Draw exact cubic Bezier patch edges
+      for (let ri = 0; ri <= mesh.rows; ri++) {
+        const isBorder = ri === 0 || ri === mesh.rows;
+        ctx.strokeStyle = isBorder ? "#4f8ff7" : "rgba(96, 165, 250, 0.72)";
+        ctx.lineWidth = isBorder ? 1.5 : 1.1;
+        for (let ci = 0; ci < mesh.cols; ci++) {
+          const n0 = mesh.nodes[ri * stride + ci];
+          const n1 = mesh.nodes[ri * stride + ci + 1];
+          const c1x = n0.x + (n0.outX ? n0.outX.x : (n1.x - n0.x) / 3);
+          const c1y = n0.y + (n0.outX ? n0.outX.y : (n1.y - n0.y) / 3);
+          const c2x = n1.x + (n1.inX ? n1.inX.x : (n0.x - n1.x) / 3);
+          const c2y = n1.y + (n1.inX ? n1.inX.y : (n0.y - n1.y) / 3);
+          ctx.beginPath();
+          ctx.moveTo(sx(n0.x), sy(n0.y));
+          ctx.bezierCurveTo(
+            sx(c1x), sy(c1y),
+            sx(c2x), sy(c2y),
+            sx(n1.x), sy(n1.y)
+          );
+          ctx.stroke();
+        }
+      }
+
+      for (let ci = 0; ci <= mesh.cols; ci++) {
+        const isBorder = ci === 0 || ci === mesh.cols;
+        ctx.strokeStyle = isBorder ? "#4f8ff7" : "rgba(96, 165, 250, 0.72)";
+        ctx.lineWidth = isBorder ? 1.5 : 1.1;
+        for (let ri = 0; ri < mesh.rows; ri++) {
+          const n0 = mesh.nodes[ri * stride + ci];
+          const n1 = mesh.nodes[(ri + 1) * stride + ci];
+          const c1x = n0.x + (n0.outY ? n0.outY.x : (n1.x - n0.x) / 3);
+          const c1y = n0.y + (n0.outY ? n0.outY.y : (n1.y - n0.y) / 3);
+          const c2x = n1.x + (n1.inY ? n1.inY.x : (n0.x - n1.x) / 3);
+          const c2y = n1.y + (n1.inY ? n1.inY.y : (n0.y - n1.y) / 3);
+          ctx.beginPath();
+          ctx.moveTo(sx(n0.x), sy(n0.y));
+          ctx.bezierCurveTo(
+            sx(c1x), sy(c1y),
+            sx(c2x), sy(c2y),
+            sx(n1.x), sy(n1.y)
+          );
+          ctx.stroke();
+        }
+      }
+
+      // Draw tangent handle stems & dots
+      const hKeys: Array<"inX" | "outX" | "inY" | "outY"> = [
+        "inX",
+        "outX",
+        "inY",
+        "outY",
+      ];
+      for (let i = 0; i < mesh.nodes.length; i++) {
+        const node = mesh.nodes[i];
+        const nx = sx(node.x);
+        const ny = sy(node.y);
+        for (const key of hKeys) {
+          const h = node[key];
+          if (!h) continue;
+          const hx = sx(node.x + h.x);
+          const hy = sy(node.y + h.y);
+          const isActiveHandle =
+            mesh.activeHandle?.nodeIndex === i && mesh.activeHandle.key === key;
+          ctx.strokeStyle = isActiveHandle
+            ? "#38bdf8"
+            : "rgba(147, 197, 253, 0.85)";
+          ctx.lineWidth = isActiveHandle ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(nx, ny);
+          ctx.lineTo(hx, hy);
+          ctx.stroke();
+
+          ctx.fillStyle = isActiveHandle ? "#38bdf8" : "#ffffff";
+          ctx.strokeStyle = isActiveHandle ? "#0284c7" : "#4f8ff7";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(hx, hy, isActiveHandle ? 4.5 : 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Draw Bezier mesh nodes
+      for (let i = 0; i < mesh.nodes.length; i++) {
+        const node = mesh.nodes[i];
+        const nx = sx(node.x);
+        const ny = sy(node.y);
+        const isActive = mesh.activeNodeIndex === i;
+        const ns = isActive ? 9 : 8;
+        ctx.fillStyle = isActive ? "#38bdf8" : "#ffffff";
+        ctx.strokeStyle = isActive ? "#0369a1" : "#2563eb";
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(nx - ns / 2, ny - ns / 2, ns, ns);
+        ctx.strokeRect(nx - ns / 2, ny - ns / 2, ns, ns);
+      }
+
+      ctx.restore();
+      return;
+    }
+
     const rad = (tr.angleDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);

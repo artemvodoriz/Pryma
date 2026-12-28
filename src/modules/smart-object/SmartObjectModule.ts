@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  buildUnifiedLayerBuffer,
   cloneExportCropZone,
   cloneHsb,
   cloneLevels,
@@ -9,15 +10,19 @@ import {
   collectSmartSourceInstanceIds,
   collectUsedSmartSourceIds,
   compositeNodeTree,
+  computeNodeAutoContentBounds,
   computePlaybackEndFrame,
   computeRelativePath,
   countSmartSourceInstances,
   createDefaultSmartObjectInstance,
   evaluateTimelineOverrides,
+  extractWindowFromUnified,
   getIconSvg,
   isSmartObjectLayer,
   MAX_SMART_OBJECT_DEPTH,
   packRgba,
+  rasterizeShapeLayerData,
+  rasterizeTextLayerData,
   resampleSmartBuffer,
   resolveRelativePath,
   resolveSmartObjectFrameBounds,
@@ -26,6 +31,7 @@ import {
   showConfirmDialog,
   SmartObjectFrameCache,
   SmartObjectRenderCache,
+  translateShapeLayerData,
   type Command,
   type DocumentNode,
   type DocumentState,
@@ -34,6 +40,7 @@ import {
   type LayerNode,
   type PrymaHub,
   type PrymaModule,
+  type Rect,
   type SmartObjectFormat,
   type SmartObjectInstance,
   type SmartObjectPlayRangeMeta,
@@ -571,7 +578,7 @@ export class SmartObjectModule implements PrymaModule {
       };
     }
 
-    // Non-smart node(s): offer Convert to Smart Object
+    // Non-smart node(s): offer Make Smart Object (Fit Bounds vs Full Canvas)
     return {
       id: "smart-object-convert",
       label: "Smart Object",
@@ -579,9 +586,16 @@ export class SmartObjectModule implements PrymaModule {
         {
           label:
             targets.length > 1
-              ? `Convert ${targets.length} Items to Smart Object`
-              : "Convert to Smart Object",
-          onClick: () => void this.convertNodesToSmartObject(targets),
+              ? `Make ${targets.length} Items (Fit Bounds)`
+              : "Make Smart Object (Fit Bounds)",
+          onClick: () => void this.convertNodesToSmartObject(targets, "fit"),
+        },
+        {
+          label:
+            targets.length > 1
+              ? `Make ${targets.length} Items (Full Canvas)`
+              : "Make Smart Object (Full Canvas)",
+          onClick: () => void this.convertNodesToSmartObject(targets, "canvas"),
         },
       ],
     };
@@ -1023,7 +1037,10 @@ export class SmartObjectModule implements PrymaModule {
     void this.refreshActiveDocumentSmartObjects(layerId);
   }
 
-  private async convertNodesToSmartObject(nodeIds: string[]): Promise<void> {
+  private async convertNodesToSmartObject(
+    nodeIds: string[],
+    boundsMode: "fit" | "canvas" = "canvas"
+  ): Promise<void> {
     if (!this.hub.serializeDocumentFn || nodeIds.length === 0) return;
     const state = this.hub.doc.getState();
     const idSet = new Set(nodeIds);
@@ -1044,14 +1061,105 @@ export class SmartObjectModule implements PrymaModule {
 
     const innerNodes = chosen.map((n) => cloneNodeDeep(n, null));
     const innerName = chosen.length === 1 ? chosen[0].name : `${chosen[0].name} Group`;
+    const innerTimeline: TimelineData = {
+      version: 1,
+      fps: state.timeline.fps,
+      currentFrame: 0,
+      totalFrames: Math.max(
+        24,
+        computePlaybackEndFrame({ ...state.timeline, tracks: innerTracks })
+      ),
+      panelOpen: innerTracks.length > 0,
+      tracks: innerTracks,
+      playRanges: [],
+      activeRangeId: null,
+    };
+
+    // Compute tight content bounds (including all animation frames & movement offsets)
+    // directly in root-detached inner coordinates so parent folder offsets never leak in.
+    let cropX = 0;
+    let cropY = 0;
+    let innerW = state.width;
+    let innerH = state.height;
+    if (boundsMode === "fit") {
+      const tempDoc: DocumentState = {
+        ...state,
+        nodes: innerNodes,
+        timeline: innerTimeline,
+      };
+      let union: Rect | null = null;
+      for (const n of innerNodes) {
+        const b = computeNodeAutoContentBounds(tempDoc, n);
+        if (!b || b.w <= 0 || b.h <= 0) continue;
+        if (!union) {
+          union = { x: b.x, y: b.y, w: b.w, h: b.h };
+        } else {
+          const minX = Math.min(union.x, b.x);
+          const minY = Math.min(union.y, b.y);
+          const maxX = Math.max(union.x + union.w, b.x + b.w);
+          const maxY = Math.max(union.y + union.h, b.y + b.h);
+          union = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+        }
+      }
+      if (union && union.w > 0 && union.h > 0) {
+        cropX = Math.floor(union.x);
+        cropY = Math.floor(union.y);
+        innerW = Math.max(1, Math.ceil(union.w));
+        innerH = Math.max(1, Math.ceil(union.h));
+      }
+    }
+
+    if (cropX !== 0 || cropY !== 0 || innerW !== state.width || innerH !== state.height) {
+      const cropRect: Rect = { x: cropX, y: cropY, w: innerW, h: innerH };
+      const reframeNode = (node: DocumentNode): void => {
+        if (node.cropZone) {
+          node.cropZone.x -= cropX;
+          node.cropZone.y -= cropY;
+          node.cropZone.anchorX -= cropX;
+          node.cropZone.anchorY -= cropY;
+        }
+        if (node.kind === "folder") {
+          for (const child of node.children) reframeNode(child);
+          return;
+        }
+        if (node.shape) {
+          translateShapeLayerData(node.shape, -cropX, -cropY);
+          node.pixels = rasterizeShapeLayerData(node.shape, innerW, innerH);
+          node.overscan = undefined;
+          return;
+        }
+        if (node.text) {
+          node.text.x -= cropX;
+          node.text.y -= cropY;
+          node.pixels = rasterizeTextLayerData(node.text, innerW, innerH);
+          node.overscan = undefined;
+          return;
+        }
+        const unified = buildUnifiedLayerBuffer(
+          node.pixels,
+          node.overscan,
+          state.width,
+          state.height
+        );
+        const cropped = extractWindowFromUnified(unified, cropRect);
+        node.pixels = cropped.pixels;
+        node.overscan = cropped.overscan;
+        if (node.smart) {
+          node.smart.x -= cropX;
+          node.smart.y -= cropY;
+        }
+      };
+      for (const n of innerNodes) reframeNode(n);
+    }
+
     const innerDoc: DocumentState = {
       id: crypto.randomUUID(),
       name: innerName,
-      width: state.width,
-      height: state.height,
+      width: innerW,
+      height: innerH,
       nodes: innerNodes,
       activeNodeId: innerNodes[0]?.id ?? null,
-      selectionMask: new Uint8Array(state.width * state.height),
+      selectionMask: new Uint8Array(innerW * innerH),
       hasSelection: false,
       selectionBounds: null,
       primaryColor: state.primaryColor,
@@ -1060,16 +1168,7 @@ export class SmartObjectModule implements PrymaModule {
       tabColor: state.tabColor ?? null,
       camera: null,
       rulers: structuredClone(state.rulers),
-      timeline: {
-        version: 1,
-        fps: state.timeline.fps,
-        currentFrame: 0,
-        totalFrames: Math.max(24, computePlaybackEndFrame({ ...state.timeline, tracks: innerTracks })),
-        panelOpen: innerTracks.length > 0,
-        tracks: innerTracks,
-        playRanges: [],
-        activeRangeId: null,
-      },
+      timeline: innerTimeline,
       references: [],
       symmetry: { enabled: false, activeSourceId: null, sources: [] },
       smartSources: state.smartSources
@@ -1116,8 +1215,34 @@ export class SmartObjectModule implements PrymaModule {
       state.height,
       "crisp"
     );
-    inst.x = Math.round(state.width / 2);
-    inst.y = Math.round(state.height / 2);
+    // Exact center placement so `Math.round(inst.x - innerW / 2) === cropX` even for odd sizes
+    inst.x = cropX + innerW / 2;
+    inst.y = cropY + innerH / 2;
+
+    const placed =
+      cropX === 0 && cropY === 0 && innerW === state.width && innerH === state.height
+        ? { pixels: new Uint32Array(initialFrame), overscan: undefined }
+        : resampleSmartBuffer(
+            initialFrame,
+            innerW,
+            innerH,
+            state.width,
+            state.height,
+            {
+              x: inst.x,
+              y: inst.y,
+              scaleX: 1,
+              scaleY: 1,
+              angleDeg: 0,
+              skewXDeg: 0,
+              skewYDeg: 0,
+              flipX: false,
+              flipY: false,
+              anchorX: 0.5,
+              anchorY: 0.5,
+              sampler: inst.sampler,
+            }
+          );
 
     const smartLayer: LayerNode = {
       kind: "layer",
@@ -1130,7 +1255,8 @@ export class SmartObjectModule implements PrymaModule {
       color: chosen[0].color ?? null,
       ...(meta.frameCount > 1 ? { timelineRole: "track" as const } : {}),
       parentId: chosen[0].parentId,
-      pixels: new Uint32Array(initialFrame),
+      pixels: placed.pixels,
+      ...(placed.overscan ? { overscan: placed.overscan } : {}),
       smart: inst,
     };
 
@@ -1140,7 +1266,10 @@ export class SmartObjectModule implements PrymaModule {
 
     const cmd: Command = {
       id: crypto.randomUUID(),
-      label: "Convert to Smart Object",
+      label:
+        boundsMode === "fit"
+          ? "Make Smart Object (Fit Bounds)"
+          : "Make Smart Object (Full Canvas)",
       execute: () => {
         this.hub.doc.setSmartSource(cloneSmartObjectSource(source));
         replaceNodesWithSmartLayer(state.nodes, idSet, cloneNodeDeep(smartLayer, smartLayer.parentId) as LayerNode);
@@ -1891,7 +2020,9 @@ export class SmartObjectModule implements PrymaModule {
       Math.abs(smartInst.skewXDeg) > 1e-4 ||
       Math.abs(smartInst.skewYDeg) > 1e-4 ||
       smartInst.flipX ||
-      smartInst.flipY;
+      smartInst.flipY ||
+      Boolean(smartInst.quad) ||
+      Boolean(smartInst.warp);
     const translateOffsetX = Math.round(
       smartInst.x - smartInst.anchorX * inner.width
     );
@@ -1965,6 +2096,8 @@ export class SmartObjectModule implements PrymaModule {
             anchorX: smartInst.anchorX,
             anchorY: smartInst.anchorY,
             sampler: smartInst.sampler,
+            quad: smartInst.quad,
+            warp: smartInst.warp,
           }
         );
         cloned.pixels = resampled.pixels;
@@ -2152,6 +2285,8 @@ export class SmartObjectModule implements PrymaModule {
         flipY: false,
         anchorX: 0.5,
         anchorY: 0.5,
+        quad: undefined,
+        warp: undefined,
       },
       "Reset Smart Object Transform"
     );

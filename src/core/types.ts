@@ -658,6 +658,35 @@ export interface SmartObjectSource {
   errorMessage?: string;
 }
 
+export interface SmartCornerQuad {
+  /** Normalized corner coordinates in local un-deformed frame space (`[0..1] x [0..1]` for identity). */
+  nw: ShapeVec2;
+  ne: ShapeVec2;
+  se: ShapeVec2;
+  sw: ShapeVec2;
+}
+
+export interface WarpMeshNode {
+  /** Node position in normalized local frame space (`[0..1] x [0..1]` for identity). */
+  x: number;
+  y: number;
+  /** Relative tangent handle vectors from `(x, y)`. */
+  inX?: ShapeVec2;
+  outX?: ShapeVec2;
+  inY?: ShapeVec2;
+  outY?: ShapeVec2;
+  /** When true (default), opposite handles stay angle-locked unless broken with Alt. */
+  smoothX?: boolean;
+  smoothY?: boolean;
+}
+
+export interface WarpMeshData {
+  cols: number;
+  rows: number;
+  /** Row-major array of length `(cols + 1) * (rows + 1)` in local `[0..1]` space. */
+  nodes: WarpMeshNode[];
+}
+
 export interface SmartObjectInstance {
   sourceId: string;
   x: number;
@@ -677,6 +706,10 @@ export interface SmartObjectInstance {
   /** Optional ID of a Play Range inside the source `.pryma` document. */
   sourceRangeId: string | null;
   fpsMode: SmartObjectFpsMode;
+  /** Optional non-destructive corner distortion quad in local `[0..1]` frame space. */
+  quad?: SmartCornerQuad;
+  /** Optional non-destructive bicubic Bezier warp mesh in local `[0..1]` frame space. */
+  warp?: WarpMeshData;
 }
 
 export type TextAlign = "left" | "center" | "right" | "justify";
@@ -1311,6 +1344,24 @@ export interface MoveOverlayState {
   ghostCanvas?: HTMLCanvasElement;
 }
 
+export type TransformMode = "affine" | "distort" | "warp";
+
+export interface TransformWarpHandleOverlay {
+  nodeIndex: number;
+  key: "inX" | "outX" | "inY" | "outY";
+  x: number;
+  y: number;
+}
+
+export interface TransformWarpOverlayState {
+  cols: number;
+  rows: number;
+  /** World-space Bezier mesh nodes. */
+  nodes: WarpMeshNode[];
+  activeNodeIndex: number | null;
+  activeHandle: { nodeIndex: number; key: "inX" | "outX" | "inY" | "outY" } | null;
+}
+
 export interface TransformOverlayState {
   x: number;
   y: number;
@@ -1323,6 +1374,11 @@ export interface TransformOverlayState {
   anchorRatioY: number;
   cursor: string;
   hideSkew?: boolean;
+  mode?: TransformMode;
+  /** Optional world-space corner quad rendered when `mode === "distort"`. */
+  quad?: SmartCornerQuad;
+  /** Optional world-space bicubic Bezier warp mesh rendered when `mode === "warp"`. */
+  warp?: TransformWarpOverlayState;
 }
 
 /**

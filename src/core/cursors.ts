@@ -314,6 +314,8 @@ const CURSOR_PATHS = {
   neswResize: '<path d="M17 7l-10 10"/><path d="M13 7h4v4"/><path d="M11 17h-4v-4"/>',
   crosshair: '<path stroke-linecap="round" stroke-linejoin="round" d="M15.52 12.15h5.85m-18.74 0h5.86M12 8.62V2.78m0 18.44v-5.48"/>',
   rotate: '<path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5"/>',
+  distort: '<path stroke-linecap="round" stroke-linejoin="round" d="M5 4l13 5l-5 2l-2 5z"/>',
+  warpNode: '<path stroke-linecap="round" stroke-linejoin="round" d="M4 12c2 -4 6 -6 8 -6s6 2 8 6"/><circle cx="12" cy="12" r="2.2"/>',
   layerPick: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.5 7V4.5a2 2 0 0 1 2-2H7m6 0h2.5a2 2 0 0 1 2 2V7m-15 6v2.5a2 2 0 0 0 2 2H7m4-6.5l10 3.75l-4.25 2l-2 4.25Z"/>',
   notAllowed: '<path d="M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="M6.5 6.5l11 11"/>',
   tlReorder: '<path d="M12 4v16"/><path d="M8 9l-3 3l3 3"/><path d="M16 9l3 3l-3 3"/>',
@@ -395,6 +397,7 @@ export function getRotatedResizeCursor(angleDeg: number): string {
 }
 export const CURSOR_CROSSHAIR = buildSvgCursor(CURSOR_PATHS.crosshair, { hotX: 12, hotY: 12, fallback: "crosshair" });
 export const CURSOR_ROTATE = buildSvgCursor(CURSOR_PATHS.rotate, { hotX: 12, hotY: 12, fallback: "crosshair", strokeWidth: 2, outlineWidth: 4 });
+export const CURSOR_DISTORT = buildSvgCursor(CURSOR_PATHS.distort, { hotX: 5, hotY: 4, fallback: "crosshair", strokeWidth: 1.8, outlineWidth: 3.8, fill: "#fff", badge: "select", stateBadge: { cx: 18.5, cy: 18.5, r: 2.25, outlineWidth: 1.3, color: "#fff" } });
 export const CURSOR_LAYER_PICK = buildSvgCursor(CURSOR_PATHS.layerPick, { hotX: 10, hotY: 10, fallback: "crosshair", mirrorable: true });
 export const CURSOR_NOT_ALLOWED = buildSvgCursor(CURSOR_PATHS.notAllowed, { hotX: 12, hotY: 12, fallback: "not-allowed" });
 

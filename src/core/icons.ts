@@ -132,6 +132,10 @@ const ICON_DEFS = {
     tabler:
       '<path d="M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M15 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 15c0 -4 2 -8 8 -8" /><path d="M12 7h3" />',
   },
+  warpGrid: {
+    tabler:
+      '<path d="M4 6c5 -2 11 2 16 0v12c-5 2 -11 -2 -16 0z" /><path d="M4 12c5 -2 11 2 16 0" /><path d="M9.5 5.4v12" /><path d="M14.5 6.6v12" />',
+  },
   rasterize: {
     tabler:
       '<path d="M4 4h4v4h-4z" /><path d="M10 4h4v4h-4z" /><path d="M16 4h4v4h-4z" /><path d="M4 10h4v4h-4z" /><path d="M10 10h4v4h-4z" /><path d="M4 16h4v4h-4z" />',

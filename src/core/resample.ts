@@ -1,9 +1,30 @@
 import {
   buildCrispStructure,
   renderCrispRegion,
+  type CrispForwardMap,
+  type CrispInverseMap,
   type CrispStructure,
 } from "./crispResample";
-import type { LayerOverscan, SmartObjectSampler } from "./types";
+import {
+  applyHomography,
+  computeWarpMeshBounds,
+  evalWarpMesh,
+  invertHomography,
+  isIdentityQuad,
+  isIdentityWarpMesh,
+  rasterizeWarpUvField,
+  refineWarpInverse,
+  solveUnitSquareHomography,
+  transformQuadPoints,
+  transformWarpMeshPoints,
+  type WarpEvalJacobian,
+} from "./transformDeform";
+import type {
+  LayerOverscan,
+  SmartCornerQuad,
+  SmartObjectSampler,
+  WarpMeshData,
+} from "./types";
 
 export interface RotSpriteBuffer {
   pixels: Uint32Array;
@@ -337,6 +358,10 @@ export interface AffineResampleParams {
   /** Normalized anchor Y in [0..1] within the source frame. */
   anchorY: number;
   sampler: SmartObjectSampler;
+  /** Optional non-destructive corner distortion quad in local `[0..1] x [0..1]` space. */
+  quad?: SmartCornerQuad;
+  /** Optional non-destructive bicubic Bezier warp mesh in local `[0..1] x [0..1]` space. */
+  warp?: WarpMeshData;
 }
 
 /**
@@ -394,6 +419,252 @@ export function resampleSmartBuffer(
 
   const pivotSrcX = params.anchorX * srcW;
   const pivotSrcY = params.anchorY * srcH;
+
+  // Map normalized local [0..1] coordinates to world coordinates through the affine frame
+  const localNormToWorld = (u: number, v: number): { x: number; y: number } => {
+    const lu = params.flipX ? 1 - u : u;
+    const lv = params.flipY ? 1 - v : v;
+    const lx = lu * srcW - pivotSrcX;
+    const ly = lv * srcH - pivotSrcY;
+    return {
+      x: params.x + m00 * lx + m01 * ly,
+      y: params.y + m10 * lx + m11 * ly,
+    };
+  };
+
+  // Nonlinear paths: Bicubic Bezier Warp Mesh or Projective Quad (Distort)
+  const hasWarp = params.warp && !isIdentityWarpMesh(params.warp);
+  const hasQuad = !hasWarp && params.quad && !isIdentityQuad(params.quad);
+
+  if (hasWarp || hasQuad) {
+    let bx0 = Infinity;
+    let by0 = Infinity;
+    let bx1 = -Infinity;
+    let by1 = -Infinity;
+
+    const worldWarp = hasWarp
+      ? transformWarpMeshPoints(params.warp!, (p) => localNormToWorld(p.x, p.y))
+      : null;
+    const worldQuad = hasQuad
+      ? transformQuadPoints(params.quad!, (p) => localNormToWorld(p.x, p.y))
+      : null;
+
+    if (worldWarp) {
+      const b = computeWarpMeshBounds(worldWarp);
+      bx0 = b.minX;
+      by0 = b.minY;
+      bx1 = b.maxX;
+      by1 = b.maxY;
+    } else if (worldQuad) {
+      for (const c of [worldQuad.nw, worldQuad.ne, worldQuad.se, worldQuad.sw]) {
+        if (c.x < bx0) bx0 = c.x;
+        if (c.y < by0) by0 = c.y;
+        if (c.x > bx1) bx1 = c.x;
+        if (c.y > by1) by1 = c.y;
+      }
+    }
+
+    const pad = 2;
+    const startX = Math.floor(bx0) - pad;
+    const startY = Math.floor(by0) - pad;
+    const endX = Math.ceil(bx1) + pad;
+    const endY = Math.ceil(by1) + pad;
+    const regionW = endX - startX + 1;
+    const regionH = endY - startY + 1;
+    if (regionW <= 0 || regionH <= 0 || regionW * regionH > 4096 * 4096) {
+      return { pixels: out };
+    }
+
+    const hMat = worldQuad ? solveUnitSquareHomography(worldQuad) : null;
+    const hInv = hMat ? invertHomography(hMat) : null;
+    if (worldQuad && (!hMat || !hInv)) {
+      return { pixels: out };
+    }
+
+    const uvField = worldWarp
+      ? rasterizeWarpUvField(
+          worldWarp,
+          startX,
+          startY,
+          endX,
+          endY,
+          refineCrisp ? 14 : 9
+        )
+      : null;
+
+    const uvScratch = { x: 0, y: 0 };
+    const jacScratch: WarpEvalJacobian = {
+      x: 0,
+      y: 0,
+      dxds: 0,
+      dyds: 0,
+      dxdt: 0,
+      dydt: 0,
+    };
+
+    const inverseMap: CrispInverseMap = (wx, wy, pOut) => {
+      if (hInv) {
+        const res = applyHomography(hInv, wx, wy, uvScratch);
+        if (!res) return false;
+        pOut.fx = res.x * srcW;
+        pOut.fy = res.y * srcH;
+        return true;
+      }
+      if (!uvField || !worldWarp) return false;
+      const ix = Math.floor(wx) - uvField.minX;
+      const iy = Math.floor(wy) - uvField.minY;
+      if (ix < 0 || iy < 0 || ix >= uvField.width || iy >= uvField.height) {
+        return false;
+      }
+      const idx = iy * uvField.width + ix;
+      if (uvField.covered[idx] === 0) return false;
+      let u = uvField.uv[idx * 2];
+      let v = uvField.uv[idx * 2 + 1];
+      if (refineCrisp) {
+        if (
+          refineWarpInverse(
+            worldWarp,
+            wx,
+            wy,
+            u,
+            v,
+            3,
+            uvScratch,
+            jacScratch
+          )
+        ) {
+          u = uvScratch.x;
+          v = uvScratch.y;
+        }
+      }
+      pOut.fx = u * srcW;
+      pOut.fy = v * srcH;
+      return true;
+    };
+
+    const forwardMap: CrispForwardMap = (sx, sy, pOut) => {
+      const u = sx / Math.max(1, srcW);
+      const v = sy / Math.max(1, srcH);
+      if (hMat) {
+        const res = applyHomography(hMat, u, v, uvScratch);
+        if (!res) return false;
+        pOut.fx = res.x;
+        pOut.fy = res.y;
+        return true;
+      }
+      if (worldWarp) {
+        evalWarpMesh(worldWarp, u, v, uvScratch);
+        pOut.fx = uvScratch.x;
+        pOut.fy = uvScratch.y;
+        return true;
+      }
+      return false;
+    };
+
+    let hasOutsideOpaque = false;
+    let ovMinX = endX;
+    let ovMinY = endY;
+    let ovMaxX = startX - 1;
+    let ovMaxY = startY - 1;
+    const outsideEntries: Array<[number, number, number]> = [];
+
+    const writeOut = (wx: number, wy: number, col: number): void => {
+      if (wx >= 0 && wx < canvasW && wy >= 0 && wy < canvasH) {
+        out[wy * canvasW + wx] = col;
+      } else {
+        hasOutsideOpaque = true;
+        if (wx < ovMinX) ovMinX = wx;
+        if (wy < ovMinY) ovMinY = wy;
+        if (wx > ovMaxX) ovMaxX = wx;
+        if (wy > ovMaxY) ovMaxY = wy;
+        outsideEntries.push([wx, wy, col]);
+      }
+    };
+
+    if (params.sampler === "crisp") {
+      const cs = crispBuf ?? buildCrispStructure(src, srcW, srcH);
+      renderCrispRegion(cs, {
+        minX: startX,
+        maxX: endX,
+        minY: startY,
+        maxY: endY,
+        inverseMap,
+        forwardMap,
+        refine: refineCrisp,
+        writePixel: writeOut,
+      });
+    } else {
+      const rs =
+        params.sampler === "rotsprite"
+          ? (rotSpriteBuf ?? buildRotSpriteBuffer(src, srcW, srcH))
+          : null;
+      const rsFactor = rs ? rs.factor : 1;
+      const p0 = { fx: 0, fy: 0 };
+      const px = { fx: 0, fy: 0 };
+      const py = { fx: 0, fy: 0 };
+
+      for (let wy = startY; wy <= endY; wy++) {
+        const cy = wy + 0.5;
+        for (let wx = startX; wx <= endX; wx++) {
+          const cx = wx + 0.5;
+          if (!inverseMap(cx, cy, p0)) continue;
+
+          let col: number;
+          if (params.sampler === "rotsprite" && rs) {
+            const okX = inverseMap(cx + 1, cy, px);
+            const okY = inverseMap(cx, cy + 1, py);
+            const stepXx = okX ? (px.fx - p0.fx) * rsFactor : rsFactor;
+            const stepXy = okX ? (px.fy - p0.fy) * rsFactor : 0;
+            const stepYx = okY ? (py.fx - p0.fx) * rsFactor : 0;
+            const stepYy = okY ? (py.fy - p0.fy) * rsFactor : rsFactor;
+            col = sampleRotSpriteMode(
+              rs.pixels,
+              rs.width,
+              rs.height,
+              p0.fx * rsFactor,
+              p0.fy * rsFactor,
+              stepXx,
+              stepXy,
+              stepYx,
+              stepYy
+            );
+          } else if (params.sampler === "bilinear") {
+            col = sampleBilinear(src, srcW, srcH, p0.fx, p0.fy);
+          } else if (params.sampler === "bicubic") {
+            col = sampleBicubic(src, srcW, srcH, p0.fx, p0.fy);
+          } else {
+            col = sampleNearest(src, srcW, srcH, p0.fx, p0.fy);
+          }
+
+          if (col !== 0) writeOut(wx, wy, col);
+        }
+      }
+    }
+
+    if (!hasOutsideOpaque || outsideEntries.length === 0) {
+      return { pixels: out };
+    }
+    const ovW = ovMaxX - ovMinX + 1;
+    const ovH = ovMaxY - ovMinY + 1;
+    if (ovW * ovH > 4096 * 4096) {
+      return { pixels: out };
+    }
+    const ovPixels = new Uint32Array(ovW * ovH);
+    for (let i = 0; i < outsideEntries.length; i++) {
+      const [wx, wy, col] = outsideEntries[i];
+      ovPixels[(wy - ovMinY) * ovW + (wx - ovMinX)] = col;
+    }
+    return {
+      pixels: out,
+      overscan: {
+        offsetX: -ovMinX,
+        offsetY: -ovMinY,
+        width: ovW,
+        height: ovH,
+        pixels: ovPixels,
+      },
+    };
+  }
 
   // Fast path: 1:1 unrotated/unskewed copy (rounded to integer pixels so odd
   // source dimensions never trigger Scale2x / sub-pixel voting distortion).

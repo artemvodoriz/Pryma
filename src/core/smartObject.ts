@@ -7,15 +7,23 @@ import {
   resampleSmartBuffer,
   type RotSpriteBuffer,
 } from "./resample";
+import {
+  cloneSmartCornerQuad,
+  cloneWarpMesh,
+  normalizeSmartCornerQuad,
+  normalizeWarpMeshData,
+} from "./transformDeform";
 import type {
   DocumentNode,
   LayerNode,
   LayerOverscan,
+  SmartCornerQuad,
   SmartObjectInstance,
   SmartObjectPlayRangeMeta,
   SmartObjectSampler,
   SmartObjectSource,
   TimelineCel,
+  WarpMeshData,
 } from "./types";
 
 export const MAX_SMART_OBJECT_DEPTH = 8;
@@ -65,7 +73,7 @@ export function cloneSmartObjectSource(src: SmartObjectSource): SmartObjectSourc
 export function cloneSmartObjectInstance(
   inst: SmartObjectInstance
 ): SmartObjectInstance {
-  return {
+  const out: SmartObjectInstance = {
     sourceId: inst.sourceId,
     x: inst.x,
     y: inst.y,
@@ -84,6 +92,9 @@ export function cloneSmartObjectInstance(
     sourceRangeId: inst.sourceRangeId,
     fpsMode: inst.fpsMode,
   };
+  if (inst.quad) out.quad = cloneSmartCornerQuad(inst.quad);
+  if (inst.warp) out.warp = cloneWarpMesh(inst.warp);
+  return out;
 }
 
 export function normalizeSmartObjectSampler(
@@ -134,7 +145,7 @@ export function createDefaultSmartObjectInstance(
 export function normalizeSmartObjectInstance(
   raw: Partial<SmartObjectInstance> & { sourceId: string }
 ): SmartObjectInstance {
-  return {
+  const out: SmartObjectInstance = {
     sourceId: raw.sourceId,
     x: typeof raw.x === "number" && Number.isFinite(raw.x) ? raw.x : 0,
     y: typeof raw.y === "number" && Number.isFinite(raw.y) ? raw.y : 0,
@@ -177,6 +188,11 @@ export function normalizeSmartObjectInstance(
     sourceRangeId: typeof raw.sourceRangeId === "string" ? raw.sourceRangeId : null,
     fpsMode: raw.fpsMode === "sync-fps" ? "sync-fps" : "match-frames",
   };
+  const quad = normalizeSmartCornerQuad(raw.quad);
+  const warp = normalizeWarpMeshData(raw.warp);
+  if (warp) out.warp = warp;
+  else if (quad) out.quad = quad;
+  return out;
 }
 
 export interface SmartObjectFrameBounds {
@@ -335,6 +351,28 @@ export interface SmartObjectTransformOverride {
   angleDeg?: number;
   skewXDeg?: number;
   skewYDeg?: number;
+  quad?: SmartCornerQuad;
+  warp?: WarpMeshData;
+}
+
+function serializeQuadKey(q?: SmartCornerQuad): string {
+  if (!q) return "";
+  return `${q.nw.x.toFixed(4)},${q.nw.y.toFixed(4)},${q.ne.x.toFixed(4)},${q.ne.y.toFixed(4)},${q.se.x.toFixed(4)},${q.se.y.toFixed(4)},${q.sw.x.toFixed(4)},${q.sw.y.toFixed(4)}`;
+}
+
+function serializeWarpKey(w?: WarpMeshData): string {
+  if (!w) return "";
+  const parts: string[] = [`${w.cols}x${w.rows}`];
+  for (const n of w.nodes) {
+    parts.push(
+      `${n.x.toFixed(4)},${n.y.toFixed(4)}` +
+        (n.inX ? `,iX${n.inX.x.toFixed(3)}:${n.inX.y.toFixed(3)}` : "") +
+        (n.outX ? `,oX${n.outX.x.toFixed(3)}:${n.outX.y.toFixed(3)}` : "") +
+        (n.inY ? `,iY${n.inY.x.toFixed(3)}:${n.inY.y.toFixed(3)}` : "") +
+        (n.outY ? `,oY${n.outY.x.toFixed(3)}:${n.outY.y.toFixed(3)}` : "")
+    );
+  }
+  return parts.join(";");
 }
 
 export function buildSmartTransformCacheKey(
@@ -354,6 +392,8 @@ export function buildSmartTransformCacheKey(
   const ang = override?.angleDeg ?? inst.angleDeg;
   const skx = override?.skewXDeg ?? inst.skewXDeg;
   const sky = override?.skewYDeg ?? inst.skewYDeg;
+  const quad = override?.quad ?? inst.quad;
+  const warp = override?.warp ?? inst.warp;
   return [
     inst.sourceId,
     sourceUpdatedAt,
@@ -374,6 +414,7 @@ export function buildSmartTransformCacheKey(
     inst.anchorX.toFixed(3),
     inst.anchorY.toFixed(3),
     inst.sampler,
+    warp ? `W:${serializeWarpKey(warp)}` : quad ? `Q:${serializeQuadKey(quad)}` : "",
   ].join("|");
 }
 
@@ -534,6 +575,8 @@ export class SmartObjectRenderCache {
         anchorX: inst.anchorX,
         anchorY: inst.anchorY,
         sampler: inst.sampler,
+        quad: override?.quad ?? inst.quad,
+        warp: override?.warp ?? inst.warp,
       },
       rotBuf,
       crispBuf

@@ -1,6 +1,8 @@
 export {
   buildCrispStructure,
   renderCrispRegion,
+  type CrispForwardMap,
+  type CrispInverseMap,
   type CrispStructure,
 } from "../../core/crispResample";
 export {

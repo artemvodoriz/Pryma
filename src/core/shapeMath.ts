@@ -1068,6 +1068,173 @@ export function transformShapeItem(
   return path;
 }
 
+export interface AdaptiveTransformOptions {
+  /** Maximum midpoint deviation in canvas pixels before splitting a segment (default 0.35). */
+  tolerance?: number;
+  /** Maximum recursive subdivision depth per segment (default 4). */
+  maxDepth?: number;
+}
+
+/**
+ * Applies a nonlinear point transformation (Distort homography or Warp Bezier mesh)
+ * to a ShapeItem, adaptively subdividing cubic Bezier segments via `splitCubicBezier`
+ * so curved and straight edges stay faithful to the deformed surface.
+ */
+export function transformShapeItemWithMap(
+  item: ShapeItem,
+  mapPoint: (p: ShapeVec2) => ShapeVec2,
+  opts?: AdaptiveTransformOptions
+): ShapePathItem {
+  const tol = opts?.tolerance ?? 0.35;
+  const tolSq = tol * tol;
+  const maxDepth = opts?.maxDepth ?? 4;
+  const path = primitiveToPathItem(item);
+  const srcAnchors = path.anchors;
+  const n = srcAnchors.length;
+  if (n === 0) return path;
+  if (n === 1) {
+    const p = mapPoint({ x: srcAnchors[0].x, y: srcAnchors[0].y });
+    path.anchors = [
+      {
+        x: p.x,
+        y: p.y,
+        inHandle: srcAnchors[0].inHandle ? mapPoint(srcAnchors[0].inHandle) : null,
+        outHandle: srcAnchors[0].outHandle ? mapPoint(srcAnchors[0].outHandle) : null,
+      },
+    ];
+    return path;
+  }
+
+  const outAnchors: ShapeAnchor[] = [];
+  const segCount = path.closed ? n : n - 1;
+
+  const ensureStart = (a: ShapeAnchor): ShapeAnchor => {
+    const p = mapPoint({ x: a.x, y: a.y });
+    return {
+      x: p.x,
+      y: p.y,
+      inHandle: a.inHandle ? mapPoint(a.inHandle) : null,
+      outHandle: a.outHandle ? mapPoint(a.outHandle) : null,
+    };
+  };
+
+  // Seed first anchor (inHandle updated if closed wrap-around splits final segment)
+  outAnchors.push(ensureStart(srcAnchors[0]));
+
+  const emitSegment = (
+    p0: ShapeVec2,
+    c1: ShapeVec2 | null,
+    c2: ShapeVec2 | null,
+    p3: ShapeVec2,
+    endOrigInHandle: ShapeVec2 | null,
+    endOrigOutHandle: ShapeVec2 | null,
+    isLastClosing: boolean,
+    depth: number
+  ): void => {
+    const effC1 = c1 ?? { x: p0.x + (p3.x - p0.x) / 3, y: p0.y + (p3.y - p0.y) / 3 };
+    const effC2 = c2 ?? { x: p0.x + (p3.x - p0.x) * (2 / 3), y: p0.y + (p3.y - p0.y) * (2 / 3) };
+    const mp0 = mapPoint(p0);
+    const mp3 = mapPoint(p3);
+    const mc1 = c1 ? mapPoint(c1) : null;
+    const mc2 = c2 ? mapPoint(c2) : null;
+
+    let shouldSplit = false;
+    if (depth < maxDepth) {
+      const midSrc = evalCubicBezier(p0, effC1, effC2, p3, 0.5);
+      const midTrue = mapPoint(midSrc);
+      const midApprox = evalCubicBezier(
+        mp0,
+        mc1 ?? { x: mp0.x + (mp3.x - mp0.x) / 3, y: mp0.y + (mp3.y - mp0.y) / 3 },
+        mc2 ?? { x: mp0.x + (mp3.x - mp0.x) * (2 / 3), y: mp0.y + (mp3.y - mp0.y) * (2 / 3) },
+        mp3,
+        0.5
+      );
+      const dx = midTrue.x - midApprox.x;
+      const dy = midTrue.y - midApprox.y;
+      if (dx * dx + dy * dy > tolSq) {
+        shouldSplit = true;
+      } else {
+        // Also check quarter points to catch S-curves under strong warp
+        const q1Src = evalCubicBezier(p0, effC1, effC2, p3, 0.25);
+        const q1True = mapPoint(q1Src);
+        const q1Approx = evalCubicBezier(
+          mp0,
+          mc1 ?? { x: mp0.x + (mp3.x - mp0.x) / 3, y: mp0.y + (mp3.y - mp0.y) / 3 },
+          mc2 ?? { x: mp0.x + (mp3.x - mp0.x) * (2 / 3), y: mp0.y + (mp3.y - mp0.y) * (2 / 3) },
+          mp3,
+          0.25
+        );
+        const d1x = q1True.x - q1Approx.x;
+        const d1y = q1True.y - q1Approx.y;
+        if (d1x * d1x + d1y * d1y > tolSq) shouldSplit = true;
+      }
+    }
+
+    if (shouldSplit) {
+      const split = splitCubicBezier(
+        { x: p0.x, y: p0.y, inHandle: null, outHandle: effC1 },
+        { x: p3.x, y: p3.y, inHandle: effC2, outHandle: null },
+        0.5
+      );
+      const prevAnchor = outAnchors[outAnchors.length - 1];
+      prevAnchor.outHandle = split.aOut ? mapPoint(split.aOut) : null;
+      const midIn = split.mid.inHandle ? mapPoint(split.mid.inHandle) : null;
+      const midOut = split.mid.outHandle ? mapPoint(split.mid.outHandle) : null;
+      const midMapped = mapPoint({ x: split.mid.x, y: split.mid.y });
+      outAnchors.push({
+        x: midMapped.x,
+        y: midMapped.y,
+        inHandle: midIn,
+        outHandle: midOut,
+      });
+      emitSegment(
+        { x: split.mid.x, y: split.mid.y },
+        split.mid.outHandle,
+        split.bIn,
+        p3,
+        split.bIn,
+        endOrigOutHandle,
+        isLastClosing,
+        depth + 1
+      );
+      return;
+    }
+
+    // No further split needed: attach exact mapped handles on previous and end anchors
+    const prevAnchor = outAnchors[outAnchors.length - 1];
+    prevAnchor.outHandle = mc1;
+    if (isLastClosing) {
+      outAnchors[0].inHandle = mc2;
+    } else {
+      outAnchors.push({
+        x: mp3.x,
+        y: mp3.y,
+        inHandle: mc2 ?? (endOrigInHandle ? mapPoint(endOrigInHandle) : null),
+        outHandle: endOrigOutHandle ? mapPoint(endOrigOutHandle) : null,
+      });
+    }
+  };
+
+  for (let s = 0; s < segCount; s++) {
+    const a = srcAnchors[s];
+    const b = srcAnchors[(s + 1) % n];
+    const isLastClosing = path.closed && s === segCount - 1;
+    emitSegment(
+      { x: a.x, y: a.y },
+      a.outHandle,
+      b.inHandle,
+      { x: b.x, y: b.y },
+      b.inHandle,
+      b.outHandle,
+      isLastClosing,
+      0
+    );
+  }
+
+  path.anchors = outAnchors;
+  return path;
+}
+
 /**
  * Generates exact symmetric copies of a ShapeItem using the active SymmetrySource.
  * Index 0 is always the original item; subsequent entries are transformed copies

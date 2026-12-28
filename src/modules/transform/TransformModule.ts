@@ -1,37 +1,61 @@
 import { listen } from "@tauri-apps/api/event";
 import {
+  applyHomography,
   attachLabelScrub,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
   cloneShapeItem,
   cloneShapeLayerData,
+  cloneSmartCornerQuad,
   cloneSmartObjectInstance,
+  cloneWarpMesh,
+  computeWarpMeshBounds,
+  createDefaultWarpMesh,
+  createIdentityQuad,
   createSelectDropdown,
   CURSOR_CROSSHAIR,
+  CURSOR_DISTORT,
   CURSOR_MOVE,
   CURSOR_ROTATE,
   ensureUnifiedBounds,
+  evalWarpMesh,
   extractWindowFromUnified,
   getLayerSelectionMask,
   getRotatedResizeCursor,
   getShapeItemBounds,
   getSymmetrySectorIndex,
   getSymmetryTransforms,
+  invertHomography,
+  isIdentityQuad,
+  isIdentityWarpMesh,
   isInputFocused,
   isPointInSymmetrySector,
+  isQuadStrictlyConvex,
   isSelectionPixelSet,
   isShapeLayer,
   isSmartObjectLayer,
   isTiledX,
   isTiledY,
+  moveWarpNodeHandle,
   normalizeTiledMode,
   packRgba,
+  quadsEqual,
+  quadToWarpMesh,
   rasterizeShapeLayerData,
+  rasterizeWarpUvField,
+  refineWarpInverse,
   setIcon,
   showConfirmDialog,
+  snapHandleVector45,
+  solveUnitSquareHomography,
+  subdivideWarpMesh,
   syncUnifiedToLayer,
+  transformQuadPoints,
   transformShapeItem,
+  transformShapeItemWithMap,
+  transformWarpMeshPoints,
   trimOpaquePixelBuffer,
+  warpMeshesEqual,
   wrapTileCoord,
   wrapTilePoint,
   type Command,
@@ -45,14 +69,19 @@ import {
   type ShapeItem,
   type ShapeLayerData,
   type ShapeVec2,
+  type SmartCornerQuad,
   type SmartObjectInstance,
   type SymmetrySource,
   type TiledMode,
   type ToolId,
+  type TransformMode,
   type TransformOverlayState,
   type UnifiedLayerBuffer,
   type ViewportPointerPayload,
   type ViewportTransform,
+  type WarpEvalJacobian,
+  type WarpHandleKey,
+  type WarpMeshData,
 } from "../../core";
 import {
   buildCrispStructure,
@@ -73,6 +102,7 @@ type TransformSamplingMode =
   | "bilinear"
   | "bicubic";
 
+type CornerId = "nw" | "ne" | "se" | "sw";
 type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type DragMode =
   | { kind: "move"; startX: number; startY: number; origX: number; origY: number }
@@ -85,6 +115,45 @@ type DragMode =
       origH: number;
       anchorLocalX: number;
       anchorLocalY: number;
+    }
+  | {
+      kind: "distortCorner";
+      corner: CornerId;
+      startWorldX: number;
+      startWorldY: number;
+      origQuad: SmartCornerQuad;
+      perspective: boolean;
+      lockedAxis: "x" | "y" | null;
+    }
+  | {
+      kind: "distortEdge";
+      edge: "n" | "e" | "s" | "w";
+      startLocalU: number;
+      startLocalV: number;
+      origQuad: SmartCornerQuad;
+    }
+  | {
+      kind: "warpNode";
+      nodeIndex: number;
+      startWorldX: number;
+      startWorldY: number;
+      origMesh: WarpMeshData;
+    }
+  | {
+      kind: "warpHandle";
+      nodeIndex: number;
+      key: WarpHandleKey;
+      origMesh: WarpMeshData;
+    }
+  | {
+      kind: "warpPatch";
+      cellCol: number;
+      cellRow: number;
+      s: number;
+      t: number;
+      startLocalU: number;
+      startLocalV: number;
+      origMesh: WarpMeshData;
     }
   | { kind: "rotate"; startAngleRad: number; origAngleDeg: number }
   | { kind: "skewX"; startLocalX: number; origSkewXDeg: number; leverY: number }
@@ -155,6 +224,16 @@ interface ActiveTransform {
   commitLabel?: string;
   /** Optional callback fired when the user cancels the active transform (Esc / X). */
   onCancel?: () => void;
+  /** Active editing mode: affine Free Transform, projective Distort quad, or Bezier Warp mesh. */
+  mode: TransformMode;
+  /** Optional corner distortion quad in local normalized `[0..1] x [0..1]` space. */
+  quad: SmartCornerQuad | null;
+  /** Optional bicubic Bezier warp mesh in local normalized `[0..1] x [0..1]` space. */
+  warp: WarpMeshData | null;
+  /** Active selected/hovered warp node index for overlay highlighting. */
+  activeWarpNode: number | null;
+  /** Active selected/hovered warp handle for overlay highlighting. */
+  activeWarpHandle: { nodeIndex: number; key: WarpHandleKey } | null;
 }
 
 function computeCyclicSpan(
@@ -219,6 +298,9 @@ interface TransformSnapshot {
   anchorRatioX: number;
   anchorRatioY: number;
   scalePercent: number | null;
+  mode: TransformMode;
+  quad: SmartCornerQuad | null;
+  warp: WarpMeshData | null;
 }
 
 /**
@@ -239,6 +321,8 @@ export class TransformModule implements PrymaModule {
   private snapEnabled = true;
   private isShiftDown = false;
   private isAltDown = false;
+  private isModDown = false;
+  private warpGridSize = 1;
   private lastInsideClickAt = 0;
   private lastInsideClickClientX = 0;
   private lastInsideClickClientY = 0;
@@ -261,6 +345,10 @@ export class TransformModule implements PrymaModule {
   private contextMenuEl: HTMLElement | null = null;
   private contextMenuCleanup: (() => void) | null = null;
   private snapCheckbox!: HTMLInputElement;
+  private wGroupEl!: HTMLElement;
+  private hGroupEl!: HTMLElement;
+  private scaleGroupEl!: HTMLElement;
+  private aGroupEl!: HTMLElement;
   private widthInput!: HTMLInputElement;
   private aspectLinkBtn!: HTMLButtonElement;
   private heightInput!: HTMLInputElement;
@@ -272,6 +360,10 @@ export class TransformModule implements PrymaModule {
   private skewYInput!: HTMLInputElement;
   private flipXBtn!: HTMLButtonElement;
   private flipYBtn!: HTMLButtonElement;
+  private warpBtn!: HTMLButtonElement;
+  private warpGridGroupEl!: HTMLElement;
+  private warpGridDropdown!: SelectDropdownHandle<string>;
+  private resetWarpBtn!: HTMLButtonElement;
   private samplingMode: TransformSamplingMode = "crisp";
   private samplingDropdown!: SelectDropdownHandle<TransformSamplingMode>;
   private restoreBtn!: HTMLButtonElement;
@@ -335,6 +427,7 @@ export class TransformModule implements PrymaModule {
 
     const wGroup = document.createElement("label");
     wGroup.className = "pryma-option-group";
+    this.wGroupEl = wGroup;
     const wLbl = document.createElement("span");
     wLbl.textContent = "W:";
     this.widthInput = document.createElement("input");
@@ -368,6 +461,7 @@ export class TransformModule implements PrymaModule {
 
     const hGroup = document.createElement("label");
     hGroup.className = "pryma-option-group";
+    this.hGroupEl = hGroup;
     const hLbl = document.createElement("span");
     hLbl.textContent = "H:";
     this.heightInput = document.createElement("input");
@@ -386,6 +480,7 @@ export class TransformModule implements PrymaModule {
 
     const scaleGroup = document.createElement("label");
     scaleGroup.className = "pryma-option-group";
+    this.scaleGroupEl = scaleGroup;
     const scaleLbl = document.createElement("span");
     scaleLbl.textContent = "Scale:";
     this.scaleInput = document.createElement("input");
@@ -405,6 +500,7 @@ export class TransformModule implements PrymaModule {
 
     const aGroup = document.createElement("label");
     aGroup.className = "pryma-option-group";
+    this.aGroupEl = aGroup;
     const aLbl = document.createElement("span");
     aLbl.textContent = "Angle:";
     this.angleInput = document.createElement("input");
@@ -497,6 +593,49 @@ export class TransformModule implements PrymaModule {
 
     flipGroup.append(this.flipXBtn, this.flipYBtn);
 
+    this.warpBtn = document.createElement("button");
+    this.warpBtn.type = "button";
+    this.warpBtn.className = "pryma-option-btn";
+    this.warpBtn.title = "Toggle Bezier Warp mesh mode";
+    setIcon(this.warpBtn, "warpGrid");
+    this.warpBtn.addEventListener("click", () => {
+      this.toggleWarpMode();
+    });
+
+    const warpGridGroup = document.createElement("div");
+    warpGridGroup.className = "pryma-option-group";
+    warpGridGroup.style.display = "none";
+    this.warpGridGroupEl = warpGridGroup;
+    const gridLbl = document.createElement("span");
+    gridLbl.textContent = "Grid:";
+    this.warpGridDropdown = createSelectDropdown<string>({
+      items: [
+        { value: "1", label: "1×1", title: "Single Bezier patch (classic warp)" },
+        { value: "2", label: "2×2", title: "2×2 Bezier patch grid" },
+        { value: "3", label: "3×3", title: "3×3 Bezier patch grid" },
+        { value: "4", label: "4×4", title: "4×4 Bezier patch grid" },
+      ],
+      value: "1",
+      className: "pryma-layers-select",
+      title: "Warp mesh grid density",
+      preferAbove: true,
+      onChange: (next) => {
+        const size = Math.max(1, Math.min(4, Number.parseInt(next, 10) || 1));
+        this.setWarpGridSize(size);
+      },
+    });
+    warpGridGroup.append(gridLbl, this.warpGridDropdown.element);
+
+    this.resetWarpBtn = document.createElement("button");
+    this.resetWarpBtn.type = "button";
+    this.resetWarpBtn.className = "pryma-btn-compact";
+    this.resetWarpBtn.textContent = "Reset";
+    this.resetWarpBtn.title = "Reset corner distortion or warp mesh";
+    this.resetWarpBtn.style.display = "none";
+    this.resetWarpBtn.addEventListener("click", () => {
+      this.resetDeformation();
+    });
+
     const methodGroup = document.createElement("div");
     methodGroup.className = "pryma-option-group";
     const methods: Array<{ mode: TransformSamplingMode; label: string; title: string }> = [
@@ -580,6 +719,9 @@ export class TransformModule implements PrymaModule {
       sxGroup,
       syGroup,
       flipGroup,
+      this.warpBtn,
+      warpGridGroup,
+      this.resetWarpBtn,
       methodGroup,
       this.restoreBtn,
       applyBtn,
@@ -595,6 +737,15 @@ export class TransformModule implements PrymaModule {
       }
       if (e.code === "AltLeft" || e.code === "AltRight") {
         this.isAltDown = true;
+      }
+      if (
+        e.code === "MetaLeft" ||
+        e.code === "MetaRight" ||
+        e.code === "ControlLeft" ||
+        e.code === "ControlRight"
+      ) {
+        this.isModDown = true;
+        this.refreshHoverCursor();
       }
 
       if (!this.hub.doc.hasActiveDocument()) return;
@@ -655,10 +806,27 @@ export class TransformModule implements PrymaModule {
       if (e.code === "AltLeft" || e.code === "AltRight") {
         this.isAltDown = false;
       }
+      if (
+        e.code === "MetaLeft" ||
+        e.code === "MetaRight" ||
+        e.code === "ControlLeft" ||
+        e.code === "ControlRight"
+      ) {
+        this.isModDown = false;
+        this.refreshHoverCursor();
+      }
+    };
+
+    const onBlur = () => {
+      this.isShiftDown = false;
+      this.isAltDown = false;
+      this.isModDown = false;
+      this.refreshHoverCursor();
     };
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
 
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       let unlisten: (() => void) | null = null;
@@ -684,6 +852,7 @@ export class TransformModule implements PrymaModule {
       () => {
         window.removeEventListener("keydown", onKeyDown, true);
         window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
       },
       this.hub.events.on("transform:start", ({ layerId, pasteOverlay, onCancel }) => {
         if (this.active) {
@@ -1364,11 +1533,15 @@ export class TransformModule implements PrymaModule {
       skewDisabled: Boolean(singlePrimitive),
       singlePrimitiveItemId: singlePrimitive ? singlePrimitive.id : null,
       onCancel,
+      mode: "affine",
+      quad: null,
+      warp: null,
+      activeWarpNode: null,
+      activeWarpHandle: null,
     };
 
-    this.sxGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
-    this.syGroupEl.style.display = this.active.skewDisabled ? "none" : "flex";
     this.restoreBtn.style.display = "none";
+    this.syncHudModeControls();
     this.syncSamplingButtons();
     this.localHistory = [];
     this.localHistoryIndex = -1;
@@ -1473,11 +1646,15 @@ export class TransformModule implements PrymaModule {
       singlePrimitiveItemId: null,
       commitLabel: pasteOverlay.label ?? "Paste into Layer",
       onCancel,
+      mode: "affine",
+      quad: null,
+      warp: null,
+      activeWarpNode: null,
+      activeWarpHandle: null,
     };
 
-    this.sxGroupEl.style.display = "flex";
-    this.syGroupEl.style.display = "flex";
     this.restoreBtn.style.display = "none";
+    this.syncHudModeControls();
     this.syncSamplingButtons();
     this.localHistory = [];
     this.localHistoryIndex = -1;
@@ -1490,6 +1667,120 @@ export class TransformModule implements PrymaModule {
 
   private syncSamplingButtons(): void {
     this.samplingDropdown?.setValue(this.samplingMode);
+  }
+
+  private syncHudModeControls(): void {
+    const tr = this.active;
+    const isWarp = tr?.mode === "warp";
+    const hasDeform = Boolean(
+      tr &&
+        ((tr.quad && !isIdentityQuad(tr.quad)) ||
+          (tr.warp && !isIdentityWarpMesh(tr.warp)))
+    );
+
+    if (this.warpBtn) {
+      this.warpBtn.classList.toggle("is-active", isWarp);
+      this.warpBtn.title = isWarp
+        ? "Exit Bezier Warp mode (keep deformation)"
+        : "Switch to Bezier Warp mesh mode";
+    }
+    if (this.warpGridGroupEl) {
+      this.warpGridGroupEl.style.display = isWarp ? "flex" : "none";
+    }
+    if (this.warpGridDropdown) {
+      const gridVal = tr?.warp ? String(tr.warp.cols) : String(this.warpGridSize);
+      this.warpGridDropdown.setValue(gridVal);
+    }
+    if (this.resetWarpBtn) {
+      this.resetWarpBtn.style.display = isWarp || hasDeform ? "inline-flex" : "none";
+    }
+    if (this.wGroupEl) this.wGroupEl.style.display = isWarp ? "none" : "flex";
+    if (this.aspectLinkBtn) this.aspectLinkBtn.style.display = isWarp ? "none" : "inline-flex";
+    if (this.hGroupEl) this.hGroupEl.style.display = isWarp ? "none" : "flex";
+    if (this.scaleGroupEl) this.scaleGroupEl.style.display = isWarp ? "none" : "flex";
+    if (this.aGroupEl) this.aGroupEl.style.display = isWarp ? "none" : "flex";
+    const showSkew = !isWarp && !(tr?.skewDisabled ?? false);
+    if (this.sxGroupEl) this.sxGroupEl.style.display = showSkew ? "flex" : "none";
+    if (this.syGroupEl) this.syGroupEl.style.display = showSkew ? "flex" : "none";
+  }
+
+  private toggleWarpMode(): void {
+    const tr = this.active;
+    if (!tr) return;
+    if (tr.mode === "warp") {
+      if (tr.warp && isIdentityWarpMesh(tr.warp)) {
+        tr.warp = null;
+      }
+      tr.mode = "affine";
+      tr.activeWarpNode = null;
+      tr.activeWarpHandle = null;
+    } else if (tr.mode === "distort") {
+      const quad = tr.quad ?? createIdentityQuad();
+      tr.warp = quadToWarpMesh(quad, this.warpGridSize, this.warpGridSize);
+      tr.quad = null;
+      tr.mode = "warp";
+    } else {
+      if (!tr.warp) {
+        tr.warp = createDefaultWarpMesh(this.warpGridSize, this.warpGridSize);
+      } else {
+        this.warpGridSize = tr.warp.cols;
+      }
+      tr.quad = null;
+      tr.mode = "warp";
+    }
+    this.syncHudModeControls();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private enterDistortMode(): void {
+    const tr = this.active;
+    if (!tr || tr.mode === "distort") return;
+    if (tr.mode === "warp") {
+      // Switching directly from Warp to Distort resets to clean quad
+      tr.warp = null;
+      tr.activeWarpNode = null;
+      tr.activeWarpHandle = null;
+    }
+    tr.quad = tr.quad ? cloneSmartCornerQuad(tr.quad)! : createIdentityQuad();
+    tr.mode = "distort";
+    this.syncHudModeControls();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private setWarpGridSize(size: number): void {
+    const clamped = Math.max(1, Math.min(4, Math.round(size)));
+    this.warpGridSize = clamped;
+    const tr = this.active;
+    if (!tr || tr.mode !== "warp") return;
+    tr.warp = tr.warp
+      ? subdivideWarpMesh(tr.warp, clamped, clamped)
+      : createDefaultWarpMesh(clamped, clamped);
+    tr.activeWarpNode = null;
+    tr.activeWarpHandle = null;
+    this.syncHudModeControls();
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
+  private resetDeformation(): void {
+    const tr = this.active;
+    if (!tr) return;
+    if (tr.mode === "warp") {
+      tr.warp = createDefaultWarpMesh(this.warpGridSize, this.warpGridSize);
+      tr.activeWarpNode = null;
+      tr.activeWarpHandle = null;
+    } else {
+      tr.quad = null;
+      tr.warp = null;
+      tr.mode = "affine";
+      tr.activeWarpNode = null;
+      tr.activeWarpHandle = null;
+    }
+    this.syncHudModeControls();
+    this.applyPreview();
+    this.pushLocalSnapshot();
   }
 
   private restoreSmartTransform(): void {
@@ -1510,8 +1801,14 @@ export class TransformModule implements PrymaModule {
     cur.flipX = false;
     cur.flipY = false;
     cur.scalePercent = 100;
+    cur.mode = "affine";
+    cur.quad = null;
+    cur.warp = null;
+    cur.activeWarpNode = null;
+    cur.activeWarpHandle = null;
     this.samplingMode = "crisp";
     this.syncSamplingButtons();
+    this.syncHudModeControls();
     this.applyPreview();
     this.pushLocalSnapshot();
   }
@@ -1585,16 +1882,27 @@ export class TransformModule implements PrymaModule {
       singlePrimitiveItemId: null,
       prevSamplingMode,
       onCancel,
+      mode: inst.warp && !isIdentityWarpMesh(inst.warp)
+        ? "warp"
+        : inst.quad && !isIdentityQuad(inst.quad)
+          ? "distort"
+          : "affine",
+      quad: inst.quad && !isIdentityQuad(inst.quad) ? cloneSmartCornerQuad(inst.quad)! : null,
+      warp: inst.warp && !isIdentityWarpMesh(inst.warp) ? cloneWarpMesh(inst.warp)! : null,
+      activeWarpNode: null,
+      activeWarpHandle: null,
     };
+    if (this.active.warp) {
+      this.warpGridSize = this.active.warp.cols;
+    }
     this.active.smartOrigCenterW = this.localToWorld(
       this.active,
       width / 2,
       height / 2
     );
 
-    this.sxGroupEl.style.display = "flex";
-    this.syGroupEl.style.display = "flex";
     this.restoreBtn.style.display = "inline-flex";
+    this.syncHudModeControls();
     this.localHistory = [];
     this.localHistoryIndex = -1;
     this.lastInsideClickAt = 0;
@@ -1802,14 +2110,20 @@ export class TransformModule implements PrymaModule {
   private onPointerDown(e: ViewportPointerPayload): void {
     if (!this.active) return;
     if (this.activeTool === "hand" || this.activeTool === "zoom") return;
+    this.isModDown = Boolean(e.metaKey || e.ctrlKey);
+    this.isAltDown = Boolean(e.altKey);
+    this.isShiftDown = Boolean(e.shiftKey);
     this.closeAnchorPopover();
     this.closeContextMenu();
     this.samplingDropdown?.close();
 
-    const hit = this.hitTest(e.x, e.y);
+    const tr = this.active;
+    const hitX = e.exactX ?? e.x + 0.5;
+    const hitY = e.exactY ?? e.y + 0.5;
+    const hit = this.hitTest(hitX, hitY);
     if (e.button === 2) {
       this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
-      if (hit.isAnchor) {
+      if (hit.isAnchor && tr.mode !== "warp") {
         this.openAnchorPopover(e.clientX, e.clientY);
       } else {
         this.openContextMenu(e.clientX, e.clientY);
@@ -1817,6 +2131,72 @@ export class TransformModule implements PrymaModule {
       return;
     }
     if (e.button !== 0) return;
+
+    // Warp mode interactions: tangent handles -> nodes -> patch fabric drag
+    if (tr.mode === "warp" && tr.warp) {
+      if (hit.warpHandle) {
+        tr.activeWarpHandle = hit.warpHandle;
+        tr.activeWarpNode = hit.warpHandle.nodeIndex;
+        this.drag = {
+          kind: "warpHandle",
+          nodeIndex: hit.warpHandle.nodeIndex,
+          key: hit.warpHandle.key,
+          origMesh: cloneWarpMesh(tr.warp)!,
+        };
+        this.emitOverlayState();
+        return;
+      }
+      if (hit.warpNodeIndex !== null) {
+        tr.activeWarpNode = hit.warpNodeIndex;
+        tr.activeWarpHandle = null;
+        this.drag = {
+          kind: "warpNode",
+          nodeIndex: hit.warpNodeIndex,
+          startWorldX: e.x,
+          startWorldY: e.y,
+          origMesh: cloneWarpMesh(tr.warp)!,
+        };
+        this.emitOverlayState();
+        return;
+      }
+      const patchHit = this.hitTestWarpPatch(tr, e.exactX ?? e.x + 0.5, e.exactY ?? e.y + 0.5);
+      if (patchHit) {
+        const localStart = this.worldToLocalNorm(tr, e.exactX ?? e.x + 0.5, e.exactY ?? e.y + 0.5);
+        if (localStart) {
+          tr.activeWarpNode = null;
+          tr.activeWarpHandle = null;
+          this.drag = {
+            kind: "warpPatch",
+            cellCol: patchHit.cellCol,
+            cellRow: patchHit.cellRow,
+            s: patchHit.s,
+            t: patchHit.t,
+            startLocalU: localStart.x,
+            startLocalV: localStart.y,
+            origMesh: cloneWarpMesh(tr.warp)!,
+          };
+          this.emitOverlayState();
+          return;
+        }
+      }
+      // Outside warp patch: double-click commits
+      const now = performance.now();
+      if (
+        now - this.lastInsideClickAt <= 350 &&
+        Math.hypot(
+          e.clientX - this.lastInsideClickClientX,
+          e.clientY - this.lastInsideClickClientY
+        ) <= 6
+      ) {
+        this.lastInsideClickAt = 0;
+        this.commitTransform();
+        return;
+      }
+      this.lastInsideClickAt = now;
+      this.lastInsideClickClientX = e.clientX;
+      this.lastInsideClickClientY = e.clientY;
+      return;
+    }
 
     if (hit.isAnchor) {
       this.drag = {
@@ -1826,6 +2206,67 @@ export class TransformModule implements PrymaModule {
         moved: false,
       };
       return;
+    }
+
+    // Corner distort (Cmd/Ctrl + Drag on corner in affine mode, or any drag on corner in distort mode)
+    const isCorner =
+      hit.handle === "nw" ||
+      hit.handle === "ne" ||
+      hit.handle === "se" ||
+      hit.handle === "sw";
+    if (
+      hit.handle &&
+      isCorner &&
+      ((tr.mode === "affine" && (e.metaKey || e.ctrlKey)) || tr.mode === "distort")
+    ) {
+      const corner = hit.handle as CornerId;
+      if (tr.mode === "affine") {
+        // Clear any lingering warp mesh when switching directly into quad distort
+        tr.warp = null;
+        tr.quad = createIdentityQuad();
+        tr.mode = "distort";
+        this.syncHudModeControls();
+        this.emitOverlayState();
+      }
+      const origQuad = tr.quad
+        ? cloneSmartCornerQuad(tr.quad)!
+        : createIdentityQuad();
+      this.drag = {
+        kind: "distortCorner",
+        corner,
+        startWorldX: e.exactX ?? e.x + 0.5,
+        startWorldY: e.exactY ?? e.y + 0.5,
+        origQuad,
+        perspective: Boolean(e.metaKey || e.ctrlKey) && e.altKey && e.shiftKey,
+        lockedAxis: null,
+      };
+      return;
+    }
+
+    // Edge drag in distort mode moves both adjacent corners together
+    if (
+      tr.mode === "distort" &&
+      tr.quad &&
+      (hit.handle === "n" ||
+        hit.handle === "e" ||
+        hit.handle === "s" ||
+        hit.handle === "w")
+    ) {
+      const startLocal = this.worldToLocalNorm(
+        tr,
+        e.exactX ?? e.x + 0.5,
+        e.exactY ?? e.y + 0.5
+      );
+      if (startLocal) {
+        this.drag = {
+          kind: "distortEdge",
+          edge: hit.handle,
+          startLocalU: startLocal.x,
+          startLocalV: startLocal.y,
+          origQuad: cloneSmartCornerQuad(tr.quad)!,
+        };
+        return;
+      }
     }
 
     if (hit.isRotateHandle) {
@@ -1869,7 +2310,6 @@ export class TransformModule implements PrymaModule {
     }
 
     if (hit.handle) {
-      const tr = this.active;
       const anchor = this.getOppositeAnchor(hit.handle, tr.width, tr.height);
       this.drag = {
         kind: "resize",
@@ -1922,14 +2362,35 @@ export class TransformModule implements PrymaModule {
     };
   }
 
+  private lastPointerDocX = 0;
+  private lastPointerDocY = 0;
+
+  private refreshHoverCursor(): void {
+    if (!this.active || this.drag) return;
+    if (this.activeTool === "hand" || this.activeTool === "zoom") return;
+    const hit = this.hitTest(this.lastPointerDocX, this.lastPointerDocY);
+    if (hit.cursor !== this.currentCursor) {
+      this.currentCursor = hit.cursor;
+      this.emitOverlayState();
+    }
+  }
+
   private onPointerMove(e: ViewportPointerPayload): void {
     if (!this.active) return;
     if ((this.activeTool === "hand" || this.activeTool === "zoom") && !this.drag) {
       return;
     }
 
+    const wx = e.exactX ?? e.x + 0.5;
+    const wy = e.exactY ?? e.y + 0.5;
+    this.lastPointerDocX = wx;
+    this.lastPointerDocY = wy;
+    this.isModDown = Boolean(e.metaKey || e.ctrlKey);
+    this.isAltDown = Boolean(e.altKey);
+    this.isShiftDown = Boolean(e.shiftKey);
+
     if (!this.drag) {
-      const hit = this.hitTest(e.x, e.y);
+      const hit = this.hitTest(wx, wy);
       if (hit.cursor !== this.currentCursor) {
         this.currentCursor = hit.cursor;
         this.emitOverlayState();
@@ -1938,6 +2399,199 @@ export class TransformModule implements PrymaModule {
     }
 
     const tr = this.active;
+
+    if (this.drag.kind === "distortCorner") {
+      const d = this.drag;
+      const startL = this.worldToLocalNorm(tr, d.startWorldX, d.startWorldY);
+      const curL = this.worldToLocalNorm(tr, wx, wy);
+      if (!startL || !curL) return;
+
+      let du = curL.x - startL.x;
+      let dv = curL.y - startL.y;
+
+      // Optional snap in world space before converting delta back to local norm
+      if (this.snapEnabled && !d.perspective) {
+        const origCorner = d.origQuad[d.corner];
+        const targetW = this.localNormToWorld(tr, origCorner.x + du, origCorner.y + dv);
+        const snappedW = this.snapWorldPoint(targetW.x, targetW.y);
+        const snappedL = this.worldToLocalNorm(tr, snappedW.x, snappedW.y);
+        if (snappedL) {
+          du = snappedL.x - origCorner.x;
+          dv = snappedL.y - origCorner.y;
+        }
+      }
+
+      if (d.perspective || this.isShiftDown) {
+        if (!d.lockedAxis) {
+          if (Math.hypot(du * tr.width, dv * tr.height) < 1.5) return;
+          d.lockedAxis =
+            Math.abs(du * tr.width) >= Math.abs(dv * tr.height) ? "x" : "y";
+        }
+        if (d.lockedAxis === "x") dv = 0;
+        else du = 0;
+      }
+
+      const nextQuad = cloneSmartCornerQuad(d.origQuad)!;
+      const corner = d.corner;
+      nextQuad[corner].x += du;
+      nextQuad[corner].y += dv;
+
+      // Symmetric Perspective (Cmd/Ctrl + Opt/Alt + Shift): mirror opposite delta along paired corner
+      if (d.perspective) {
+        if (d.lockedAxis === "x") {
+          const pair: CornerId =
+            corner === "nw" ? "ne" : corner === "ne" ? "nw" : corner === "sw" ? "se" : "sw";
+          nextQuad[pair].x -= du;
+        } else {
+          const pair: CornerId =
+            corner === "nw" ? "sw" : corner === "sw" ? "nw" : corner === "ne" ? "se" : "ne";
+          nextQuad[pair].y -= dv;
+        }
+      }
+
+      if (isQuadStrictlyConvex(nextQuad) && solveUnitSquareHomography(nextQuad)) {
+        tr.quad = nextQuad;
+        this.applyPreview();
+      }
+      return;
+    }
+
+    if (this.drag.kind === "distortEdge") {
+      const d = this.drag;
+      const curL = this.worldToLocalNorm(tr, wx, wy);
+      if (!curL) return;
+      const du = curL.x - d.startLocalU;
+      const dv = curL.y - d.startLocalV;
+      const nextQuad = cloneSmartCornerQuad(d.origQuad)!;
+      const pair: [CornerId, CornerId] =
+        d.edge === "n"
+          ? ["nw", "ne"]
+          : d.edge === "s"
+            ? ["sw", "se"]
+            : d.edge === "w"
+              ? ["nw", "sw"]
+              : ["ne", "se"];
+      for (const c of pair) {
+        nextQuad[c].x += du;
+        nextQuad[c].y += dv;
+      }
+      if (isQuadStrictlyConvex(nextQuad) && solveUnitSquareHomography(nextQuad)) {
+        tr.quad = nextQuad;
+        this.applyPreview();
+      }
+      return;
+    }
+
+    if (this.drag.kind === "warpNode" && tr.warp) {
+      const d = this.drag;
+      const origNode = d.origMesh.nodes[d.nodeIndex];
+      const origWorld = this.localNormToWorld(tr, origNode.x, origNode.y);
+      let nextWX = origWorld.x + (e.x - d.startWorldX);
+      let nextWY = origWorld.y + (e.y - d.startWorldY);
+      if (this.snapEnabled) {
+        const sn = this.snapWorldPoint(nextWX, nextWY);
+        nextWX = sn.x;
+        nextWY = sn.y;
+      }
+      if (this.isShiftDown) {
+        if (Math.abs(nextWX - origWorld.x) >= Math.abs(nextWY - origWorld.y)) {
+          nextWY = origWorld.y;
+        } else {
+          nextWX = origWorld.x;
+        }
+      }
+      const nextL = this.worldToLocalNorm(tr, nextWX, nextWY);
+      if (!nextL) return;
+      const mesh = cloneWarpMesh(d.origMesh)!;
+      mesh.nodes[d.nodeIndex].x = nextL.x;
+      mesh.nodes[d.nodeIndex].y = nextL.y;
+      tr.warp = mesh;
+      this.applyPreview();
+      return;
+    }
+
+    if (this.drag.kind === "warpHandle" && tr.warp) {
+      const d = this.drag;
+      const mesh = cloneWarpMesh(d.origMesh)!;
+      const node = mesh.nodes[d.nodeIndex];
+      let targetW = { x: wx, y: wy };
+      if (this.snapEnabled) {
+        targetW = this.snapWorldPoint(targetW.x, targetW.y);
+      }
+      if (this.isShiftDown) {
+        const nodeW = this.localNormToWorld(tr, node.x, node.y);
+        const snappedRel = snapHandleVector45({
+          x: targetW.x - nodeW.x,
+          y: targetW.y - nodeW.y,
+        });
+        targetW = { x: nodeW.x + snappedRel.x, y: nodeW.y + snappedRel.y };
+      }
+      const localH = this.worldToLocalNorm(tr, targetW.x, targetW.y);
+      if (!localH) return;
+      moveWarpNodeHandle(
+        node,
+        d.key,
+        { x: localH.x - node.x, y: localH.y - node.y },
+        this.isAltDown
+      );
+      tr.warp = mesh;
+      this.applyPreview();
+      return;
+    }
+
+    if (this.drag.kind === "warpPatch" && tr.warp) {
+      const d = this.drag;
+      const curL = this.worldToLocalNorm(tr, wx, wy);
+      if (!curL) return;
+      const du = curL.x - d.startLocalU;
+      const dv = curL.y - d.startLocalV;
+      const mesh = cloneWarpMesh(d.origMesh)!;
+      const stride = mesh.cols + 1;
+      const s = d.s;
+      const t = d.t;
+      const w00 = (1 - s) * (1 - t);
+      const w10 = s * (1 - t);
+      const w01 = (1 - s) * t;
+      const w11 = s * t;
+      const n00 = mesh.nodes[d.cellRow * stride + d.cellCol];
+      const n10 = mesh.nodes[d.cellRow * stride + d.cellCol + 1];
+      const n01 = mesh.nodes[(d.cellRow + 1) * stride + d.cellCol];
+      const n11 = mesh.nodes[(d.cellRow + 1) * stride + d.cellCol + 1];
+
+      // Blend gently between node shift and boundary handle bow for natural fabric dragging
+      const bendScale = 1.65;
+      const hW = Math.sin(Math.PI * s);
+      const vW = Math.sin(Math.PI * t);
+      const bow = hW * vW;
+
+      n00.x += du * w00 * (1 - bow * 0.45);
+      n00.y += dv * w00 * (1 - bow * 0.45);
+      n10.x += du * w10 * (1 - bow * 0.45);
+      n10.y += dv * w10 * (1 - bow * 0.45);
+      n01.x += du * w01 * (1 - bow * 0.45);
+      n01.y += dv * w01 * (1 - bow * 0.45);
+      n11.x += du * w11 * (1 - bow * 0.45);
+      n11.y += dv * w11 * (1 - bow * 0.45);
+
+      const addH = (h: ShapeVec2 | undefined, weight: number) => {
+        if (!h) return;
+        h.x += du * weight;
+        h.y += dv * weight;
+      };
+      addH(n00.outX, bow * bendScale * (1 - t) * (1 - s));
+      addH(n10.inX, bow * bendScale * (1 - t) * s);
+      addH(n01.outX, bow * bendScale * t * (1 - s));
+      addH(n11.inX, bow * bendScale * t * s);
+      addH(n00.outY, bow * bendScale * (1 - s) * (1 - t));
+      addH(n01.inY, bow * bendScale * (1 - s) * t);
+      addH(n10.outY, bow * bendScale * s * (1 - t));
+      addH(n11.inY, bow * bendScale * s * t);
+
+      tr.warp = mesh;
+      this.applyPreview();
+      return;
+    }
+
     if (this.drag.kind === "anchor") {
       if (!this.drag.moved) {
         if (Math.hypot(e.clientX - this.drag.startClientX, e.clientY - this.drag.startClientY) < 4) {
@@ -2032,6 +2686,8 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       return;
     }
+
+    if (this.drag.kind !== "resize") return;
 
     // Resize in local rotated space
     const rad = (tr.angleDeg * Math.PI) / 180;
@@ -2154,9 +2810,15 @@ export class TransformModule implements PrymaModule {
       this.openAnchorPopover(e.clientX, e.clientY);
       return;
     }
-    if (this.samplingMode === "crisp") {
+    if (
+      this.samplingMode === "crisp" ||
+      drag.kind === "warpNode" ||
+      drag.kind === "warpHandle" ||
+      drag.kind === "warpPatch"
+    ) {
       this.applyPreview(false, true);
     }
+    this.syncHudModeControls();
     this.pushLocalSnapshot();
   }
 
@@ -2190,6 +2852,24 @@ export class TransformModule implements PrymaModule {
         node.smart.anchorX = tr.anchorRatioX;
         node.smart.anchorY = tr.anchorRatioY;
         node.smart.sampler = this.samplingMode;
+        const activeQuad =
+          tr.quad && !isIdentityQuad(tr.quad)
+            ? cloneSmartCornerQuad(tr.quad)
+            : undefined;
+        const activeWarp =
+          tr.warp && !isIdentityWarpMesh(tr.warp)
+            ? cloneWarpMesh(tr.warp)
+            : undefined;
+        if (activeWarp) {
+          node.smart.warp = activeWarp;
+          delete node.smart.quad;
+        } else if (activeQuad) {
+          node.smart.quad = activeQuad;
+          delete node.smart.warp;
+        } else {
+          delete node.smart.quad;
+          delete node.smart.warp;
+        }
 
         if (this.samplingMode === "rotsprite" && !target.smartRotCache) {
           target.smartRotCache = buildRotSpriteBuffer(
@@ -2225,6 +2905,8 @@ export class TransformModule implements PrymaModule {
             anchorX: tr.anchorRatioX,
             anchorY: tr.anchorRatioY,
             sampler: this.samplingMode,
+            quad: activeQuad,
+            warp: activeWarp,
           },
           this.samplingMode === "rotsprite" ? target.smartRotCache ?? undefined : undefined,
           this.samplingMode === "crisp" ? target.smartCrispCache ?? undefined : undefined,
@@ -2240,21 +2922,45 @@ export class TransformModule implements PrymaModule {
       return;
     }
 
-    const corners = [
-      this.localToWorld(tr, 0, 0),
-      this.localToWorld(tr, tr.width, 0),
-      this.localToWorld(tr, tr.width, tr.height),
-      this.localToWorld(tr, 0, tr.height),
-    ];
+    const hasWarp = Boolean(tr.warp && !isIdentityWarpMesh(tr.warp));
+    const hasQuad = !hasWarp && Boolean(tr.quad && !isIdentityQuad(tr.quad));
+    const worldWarp = hasWarp
+      ? transformWarpMeshPoints(tr.warp!, (p) => this.localNormToWorld(tr, p.x, p.y))
+      : null;
+    const worldQuad = hasQuad
+      ? transformQuadPoints(tr.quad!, (p) => this.localNormToWorld(tr, p.x, p.y))
+      : null;
+
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (const c of corners) {
-      if (c.x < minX) minX = c.x;
-      if (c.x > maxX) maxX = c.x;
-      if (c.y < minY) minY = c.y;
-      if (c.y > maxY) maxY = c.y;
+    if (worldWarp) {
+      const wb = computeWarpMeshBounds(worldWarp);
+      minX = wb.minX;
+      minY = wb.minY;
+      maxX = wb.maxX;
+      maxY = wb.maxY;
+    } else if (worldQuad) {
+      for (const c of [worldQuad.nw, worldQuad.ne, worldQuad.se, worldQuad.sw]) {
+        if (c.x < minX) minX = c.x;
+        if (c.x > maxX) maxX = c.x;
+        if (c.y < minY) minY = c.y;
+        if (c.y > maxY) maxY = c.y;
+      }
+    } else {
+      const corners = [
+        this.localToWorld(tr, 0, 0),
+        this.localToWorld(tr, tr.width, 0),
+        this.localToWorld(tr, tr.width, tr.height),
+        this.localToWorld(tr, 0, tr.height),
+      ];
+      for (const c of corners) {
+        if (c.x < minX) minX = c.x;
+        if (c.x > maxX) maxX = c.x;
+        if (c.y < minY) minY = c.y;
+        if (c.y > maxY) maxY = c.y;
+      }
     }
 
     const minPX = Math.floor(minX) - 1;
@@ -2302,6 +3008,91 @@ export class TransformModule implements PrymaModule {
       reqMaxY = tr.docH;
     }
 
+    const isNonlinear = hasWarp || hasQuad;
+    const hMat = worldQuad ? solveUnitSquareHomography(worldQuad) : null;
+    const hInv = hMat ? invertHomography(hMat) : null;
+    const regionW = maxPX - minPX + 1;
+    const regionH = maxPY - minPY + 1;
+    const nonlinearValid =
+      (!isNonlinear || (regionW > 0 && regionH > 0 && regionW * regionH <= 4096 * 4096)) &&
+      (!worldQuad || (hMat !== null && hInv !== null));
+    const uvField =
+      worldWarp && nonlinearValid
+        ? rasterizeWarpUvField(
+            worldWarp,
+            minPX,
+            minPY,
+            maxPX,
+            maxPY,
+            refine ? 14 : 9
+          )
+        : null;
+    const nlScratch: ShapeVec2 = { x: 0, y: 0 };
+    const jacScratch: WarpEvalJacobian = {
+      x: 0,
+      y: 0,
+      dxds: 0,
+      dyds: 0,
+      dxdt: 0,
+      dydt: 0,
+    };
+
+    const mapInverseNonlinear = (
+      wx: number,
+      wy: number,
+      out: { fx: number; fy: number }
+    ): boolean => {
+      if (hInv) {
+        const res = applyHomography(hInv, wx, wy, nlScratch);
+        if (!res) return false;
+        out.fx = res.x * tr.srcW;
+        out.fy = res.y * tr.srcH;
+        return true;
+      }
+      if (!uvField || !worldWarp) return false;
+      const ix = Math.floor(wx) - uvField.minX;
+      const iy = Math.floor(wy) - uvField.minY;
+      if (ix < 0 || iy < 0 || ix >= uvField.width || iy >= uvField.height) {
+        return false;
+      }
+      const idx = iy * uvField.width + ix;
+      if (uvField.covered[idx] === 0) return false;
+      let u = uvField.uv[idx * 2];
+      let v = uvField.uv[idx * 2 + 1];
+      if (refine) {
+        if (refineWarpInverse(worldWarp, wx, wy, u, v, 3, nlScratch, jacScratch)) {
+          u = nlScratch.x;
+          v = nlScratch.y;
+        }
+      }
+      out.fx = u * tr.srcW;
+      out.fy = v * tr.srcH;
+      return true;
+    };
+
+    const mapForwardNonlinear = (
+      sx: number,
+      sy: number,
+      out: { fx: number; fy: number }
+    ): boolean => {
+      const u = sx / Math.max(1, tr.srcW);
+      const v = sy / Math.max(1, tr.srcH);
+      if (hMat) {
+        const res = applyHomography(hMat, u, v, nlScratch);
+        if (!res) return false;
+        out.fx = res.x;
+        out.fy = res.y;
+        return true;
+      }
+      if (worldWarp) {
+        evalWarpMesh(worldWarp, u, v, nlScratch);
+        out.fx = nlScratch.x;
+        out.fy = nlScratch.y;
+        return true;
+      }
+      return false;
+    };
+
     const normalizedAngle = ((tr.angleDeg % 360) + 360) % 360;
     const isOrthoAngle =
       normalizedAngle === 0 ||
@@ -2309,15 +3100,15 @@ export class TransformModule implements PrymaModule {
       normalizedAngle === 180 ||
       normalizedAngle === 270;
     const isOrthoNoSkew =
-      tr.skewXDeg === 0 && tr.skewYDeg === 0 && isOrthoAngle;
+      !isNonlinear && tr.skewXDeg === 0 && tr.skewYDeg === 0 && isOrthoAngle;
     const isPureMoveOrOrtho1x =
       isOrthoNoSkew && tr.width === tr.srcW && tr.height === tr.srcH;
-    const tryCrisp = this.samplingMode === "crisp" && !isOrthoNoSkew;
-    const tryRotSprite = this.samplingMode === "rotsprite" && !isOrthoNoSkew;
+    const tryCrisp = this.samplingMode === "crisp" && (!isOrthoNoSkew || isNonlinear);
+    const tryRotSprite = this.samplingMode === "rotsprite" && (!isOrthoNoSkew || isNonlinear);
     const tryBilinear =
-      this.samplingMode === "bilinear" && !isPureMoveOrOrtho1x;
+      this.samplingMode === "bilinear" && (!isPureMoveOrOrtho1x || isNonlinear);
     const tryBicubic =
-      this.samplingMode === "bicubic" && !isPureMoveOrOrtho1x;
+      this.samplingMode === "bicubic" && (!isPureMoveOrOrtho1x || isNonlinear);
 
     const l0 = this.worldToLocal(tr, 0, 0);
     const lx1 = this.worldToLocal(tr, 1, 0);
@@ -2362,6 +3153,11 @@ export class TransformModule implements PrymaModule {
       };
       ensureUnifiedBounds(dst, reqMinX, reqMinY, reqMaxX, reqMaxY, 0);
 
+      if (!nonlinearValid && isNonlinear) {
+        syncUnifiedToLayer(dst, node, tr.docW, tr.docH);
+        continue;
+      }
+
       for (let bi = 0; bi < target.branches.length; bi++) {
         const branch = target.branches[bi];
         const tf = symTransforms ? symTransforms[bi] : null;
@@ -2378,21 +3174,24 @@ export class TransformModule implements PrymaModule {
             acceptPixel: clipToSector
               ? (px, py) => isPointInSymmetrySector(px, py, tr.primarySector, sym!)
               : undefined,
-            inverseMap: (wx, wy, out) => {
-              const local = this.worldToLocal(
-                tr,
-                wx + sampleShiftX,
-                wy + sampleShiftY
-              );
-              if (!local) return false;
-              out.fx = tr.flipX
-                ? ((tr.width - local.x) / tr.width) * tr.srcW
-                : (local.x / tr.width) * tr.srcW;
-              out.fy = tr.flipY
-                ? ((tr.height - local.y) / tr.height) * tr.srcH
-                : (local.y / tr.height) * tr.srcH;
-              return true;
-            },
+            inverseMap: isNonlinear
+              ? mapInverseNonlinear
+              : (wx, wy, out) => {
+                  const local = this.worldToLocal(
+                    tr,
+                    wx + sampleShiftX,
+                    wy + sampleShiftY
+                  );
+                  if (!local) return false;
+                  out.fx = tr.flipX
+                    ? ((tr.width - local.x) / tr.width) * tr.srcW
+                    : (local.x / tr.width) * tr.srcW;
+                  out.fy = tr.flipY
+                    ? ((tr.height - local.y) / tr.height) * tr.srcH
+                    : (local.y / tr.height) * tr.srcH;
+                  return true;
+                },
+            forwardMap: isNonlinear ? mapForwardNonlinear : undefined,
             refine,
             writePixel: (px, py, src) => {
               const rawDp = tf ? tf(px, py, sym!.cx, sym!.cy) : { x: px, y: py };
@@ -2416,10 +3215,11 @@ export class TransformModule implements PrymaModule {
         }
 
         const rot = tryRotSprite ? branch.rotCache : null;
-        const useRot = Boolean(rot && rot.factor > 1 && l0 && lx1 && ly1);
+        const useRot = Boolean(rot && rot.factor > 1 && (isNonlinear || (l0 && lx1 && ly1)));
         const samplePixels = useRot ? rot!.pixels : branch.srcPixels;
         const sampleW = useRot ? rot!.width : tr.srcW;
         const sampleH = useRot ? rot!.height : tr.srcH;
+        const rsFactor = useRot ? rot!.factor : 1;
 
         const rawStepXx = l0 && lx1 ? ((lx1.x - l0.x) / tr.width) * sampleW : 0;
         const rawStepXy = l0 && lx1 ? ((lx1.y - l0.y) / tr.height) * sampleH : 0;
@@ -2429,6 +3229,9 @@ export class TransformModule implements PrymaModule {
         const stepXy = tr.flipY ? -rawStepXy : rawStepXy;
         const stepYx = tr.flipX ? -rawStepYx : rawStepYx;
         const stepYy = tr.flipY ? -rawStepYy : rawStepYy;
+        const nlP0 = { fx: 0, fy: 0 };
+        const nlPx = { fx: 0, fy: 0 };
+        const nlPy = { fx: 0, fy: 0 };
 
         for (let py = minPY; py <= maxPY; py++) {
           for (let px = minPX; px <= maxPX; px++) {
@@ -2438,19 +3241,41 @@ export class TransformModule implements PrymaModule {
             ) {
               continue;
             }
-            const local = this.worldToLocal(
-              tr,
-              px + 0.5 + sampleShiftX,
-              py + 0.5 + sampleShiftY
-            );
-            if (!local) continue;
 
-            const fx = tr.flipX
-              ? ((tr.width - local.x) / tr.width) * sampleW
-              : (local.x / tr.width) * sampleW;
-            const fy = tr.flipY
-              ? ((tr.height - local.y) / tr.height) * sampleH
-              : (local.y / tr.height) * sampleH;
+            let fx: number;
+            let fy: number;
+            let sxx = stepXx;
+            let sxy = stepXy;
+            let syx = stepYx;
+            let syy = stepYy;
+
+            if (isNonlinear) {
+              if (!mapInverseNonlinear(px + 0.5, py + 0.5, nlP0)) continue;
+              fx = nlP0.fx * rsFactor;
+              fy = nlP0.fy * rsFactor;
+              if (useRot) {
+                const okX = mapInverseNonlinear(px + 1.5, py + 0.5, nlPx);
+                const okY = mapInverseNonlinear(px + 0.5, py + 1.5, nlPy);
+                sxx = okX ? (nlPx.fx - nlP0.fx) * rsFactor : rsFactor;
+                sxy = okX ? (nlPx.fy - nlP0.fy) * rsFactor : 0;
+                syx = okY ? (nlPy.fx - nlP0.fx) * rsFactor : 0;
+                syy = okY ? (nlPy.fy - nlP0.fy) * rsFactor : rsFactor;
+              }
+            } else {
+              const local = this.worldToLocal(
+                tr,
+                px + 0.5 + sampleShiftX,
+                py + 0.5 + sampleShiftY
+              );
+              if (!local) continue;
+
+              fx = tr.flipX
+                ? ((tr.width - local.x) / tr.width) * sampleW
+                : (local.x / tr.width) * sampleW;
+              fy = tr.flipY
+                ? ((tr.height - local.y) / tr.height) * sampleH
+                : (local.y / tr.height) * sampleH;
+            }
 
             let src: number;
             if (useRot) {
@@ -2461,10 +3286,10 @@ export class TransformModule implements PrymaModule {
                 sampleH,
                 fx,
                 fy,
-                stepXx,
-                stepXy,
-                stepYx,
-                stepYy
+                sxx,
+                sxy,
+                syx,
+                syy
               );
             } else if (tryBilinear) {
               if (fx < -1 || fy < -1 || fx > sampleW + 1 || fy > sampleH + 1) continue;
@@ -2580,6 +3405,92 @@ export class TransformModule implements PrymaModule {
     return { x: bestX, y: bestY };
   }
 
+  private snapWorldPoint(wx: number, wy: number): ShapeVec2 {
+    const rx = Math.round(wx);
+    const ry = Math.round(wy);
+    const threshold = Math.max(0.5, 6 / Math.max(1, this.transform.zoom));
+    const docW = this.active?.docW ?? 0;
+    const docH = this.active?.docH ?? 0;
+
+    let bestX = rx;
+    let bestDX = threshold;
+    const xTargets = [0, docW];
+    const yTargets = [0, docH];
+    if (this.guidesVisible) {
+      for (const g of this.guides) {
+        if (g.angleDeg !== undefined && g.angleDeg !== 0 && g.angleDeg !== 90) continue;
+        if (g.axis === "x") xTargets.push(g.pos);
+        else yTargets.push(g.pos);
+      }
+    }
+    for (const t of xTargets) {
+      if (Math.abs(rx - t) < bestDX) {
+        bestDX = Math.abs(rx - t);
+        bestX = t;
+      }
+    }
+    let bestY = ry;
+    let bestDY = threshold;
+    for (const t of yTargets) {
+      if (Math.abs(ry - t) < bestDY) {
+        bestDY = Math.abs(ry - t);
+        bestY = t;
+      }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  private hitTestWarpPatch(
+    tr: ActiveTransform,
+    wx: number,
+    wy: number
+  ): { cellCol: number; cellRow: number; s: number; t: number } | null {
+    if (!tr.warp) return null;
+    const worldMesh = transformWarpMeshPoints(tr.warp, (p) =>
+      this.localNormToWorld(tr, p.x, p.y)
+    );
+    const b = computeWarpMeshBounds(worldMesh);
+    if (wx < b.minX - 2 || wx > b.maxX + 2 || wy < b.minY - 2 || wy > b.maxY + 2) {
+      return null;
+    }
+    // Sample a fast grid to find the closest `(u, v)` seed and verify inside with Newton-Raphson
+    let bestDistSq = Infinity;
+    let bestU = 0.5;
+    let bestV = 0.5;
+    const pt: ShapeVec2 = { x: 0, y: 0 };
+    const samplesX = worldMesh.cols * 5;
+    const samplesY = worldMesh.rows * 5;
+    for (let iy = 0; iy <= samplesY; iy++) {
+      const v = iy / samplesY;
+      for (let ix = 0; ix <= samplesX; ix++) {
+        const u = ix / samplesX;
+        evalWarpMesh(worldMesh, u, v, pt);
+        const dx = pt.x - wx;
+        const dy = pt.y - wy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestU = u;
+          bestV = v;
+        }
+      }
+    }
+    const refined: ShapeVec2 = { x: 0, y: 0 };
+    if (!refineWarpInverse(worldMesh, wx, wy, bestU, bestV, 4, refined)) {
+      return null;
+    }
+    const u = Math.max(0, Math.min(1, refined.x));
+    const v = Math.max(0, Math.min(1, refined.y));
+    const cellCol = Math.max(0, Math.min(tr.warp.cols - 1, Math.floor(u * tr.warp.cols)));
+    const cellRow = Math.max(0, Math.min(tr.warp.rows - 1, Math.floor(v * tr.warp.rows)));
+    return {
+      cellCol,
+      cellRow,
+      s: u * tr.warp.cols - cellCol,
+      t: v * tr.warp.rows - cellRow,
+    };
+  }
+
   private hitTest(
     rawX: number,
     rawY: number
@@ -2590,6 +3501,8 @@ export class TransformModule implements PrymaModule {
     isAnchor: boolean;
     inside: boolean;
     cursor: string;
+    warpNodeIndex: number | null;
+    warpHandle: { nodeIndex: number; key: WarpHandleKey } | null;
   } {
     if (!this.active) {
       return {
@@ -2599,11 +3512,132 @@ export class TransformModule implements PrymaModule {
         isAnchor: false,
         inside: false,
         cursor: "default",
+        warpNodeIndex: null,
+        warpHandle: null,
       };
     }
     const tr = this.active;
     const zoom = Math.max(1, this.transform.zoom);
     const tol = 7 / zoom;
+
+    // Warp mode hit-testing: tangent handles -> mesh nodes -> patch interior
+    if (tr.mode === "warp" && tr.warp) {
+      const handleKeys: WarpHandleKey[] = ["inX", "outX", "inY", "outY"];
+      for (let i = 0; i < tr.warp.nodes.length; i++) {
+        const node = tr.warp.nodes[i];
+        for (const key of handleKeys) {
+          const h = node[key];
+          if (!h) continue;
+          const hw = this.localNormToWorld(tr, node.x + h.x, node.y + h.y);
+          if (Math.hypot(rawX - hw.x, rawY - hw.y) <= tol + 2 / zoom) {
+            return {
+              handle: null,
+              skewAxis: null,
+              isRotateHandle: false,
+              isAnchor: false,
+              inside: true,
+              cursor: CURSOR_CROSSHAIR,
+              warpNodeIndex: i,
+              warpHandle: { nodeIndex: i, key },
+            };
+          }
+        }
+      }
+      for (let i = 0; i < tr.warp.nodes.length; i++) {
+        const node = tr.warp.nodes[i];
+        const nw = this.localNormToWorld(tr, node.x, node.y);
+        if (Math.hypot(rawX - nw.x, rawY - nw.y) <= tol + 2 / zoom) {
+          return {
+            handle: null,
+            skewAxis: null,
+            isRotateHandle: false,
+            isAnchor: false,
+            inside: true,
+            cursor: CURSOR_DISTORT,
+            warpNodeIndex: i,
+            warpHandle: null,
+          };
+        }
+      }
+      const inPatch = this.hitTestWarpPatch(tr, rawX, rawY) !== null;
+      return {
+        handle: null,
+        skewAxis: null,
+        isRotateHandle: false,
+        isAnchor: false,
+        inside: inPatch,
+        cursor: inPatch ? CURSOR_MOVE : "default",
+        warpNodeIndex: null,
+        warpHandle: null,
+      };
+    }
+
+    // Distort mode hit-testing: 4 corners -> 4 edge midpoints -> interior
+    if (tr.mode === "distort" && tr.quad) {
+      const q = tr.quad;
+      const wNW = this.localNormToWorld(tr, q.nw.x, q.nw.y);
+      const wNE = this.localNormToWorld(tr, q.ne.x, q.ne.y);
+      const wSE = this.localNormToWorld(tr, q.se.x, q.se.y);
+      const wSW = this.localNormToWorld(tr, q.sw.x, q.sw.y);
+      const corners: Array<{ id: HandleId; p: ShapeVec2 }> = [
+        { id: "nw", p: wNW },
+        { id: "ne", p: wNE },
+        { id: "se", p: wSE },
+        { id: "sw", p: wSW },
+      ];
+      for (const c of corners) {
+        if (Math.hypot(rawX - c.p.x, rawY - c.p.y) <= tol + 2 / zoom) {
+          return {
+            handle: c.id,
+            skewAxis: null,
+            isRotateHandle: false,
+            isAnchor: false,
+            inside: true,
+            cursor: CURSOR_DISTORT,
+            warpNodeIndex: null,
+            warpHandle: null,
+          };
+        }
+      }
+      const edges: Array<{ id: HandleId; a: ShapeVec2; b: ShapeVec2 }> = [
+        { id: "n", a: wNW, b: wNE },
+        { id: "e", a: wNE, b: wSE },
+        { id: "s", a: wSE, b: wSW },
+        { id: "w", a: wSW, b: wNW },
+      ];
+      for (const ed of edges) {
+        const mx = (ed.a.x + ed.b.x) * 0.5;
+        const my = (ed.a.y + ed.b.y) * 0.5;
+        if (Math.hypot(rawX - mx, rawY - my) <= tol + 1 / zoom) {
+          const deg = (Math.atan2(ed.b.y - ed.a.y, ed.b.x - ed.a.x) * 180) / Math.PI + 90;
+          return {
+            handle: ed.id,
+            skewAxis: null,
+            isRotateHandle: false,
+            isAnchor: false,
+            inside: true,
+            cursor: getRotatedResizeCursor(deg),
+            warpNodeIndex: null,
+            warpHandle: null,
+          };
+        }
+      }
+      const hMat = solveUnitSquareHomography({ nw: wNW, ne: wNE, se: wSE, sw: wSW });
+      const hInv = hMat ? invertHomography(hMat) : null;
+      const uv = hInv ? applyHomography(hInv, rawX, rawY) : null;
+      const inside =
+        uv !== null && uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1;
+      return {
+        handle: null,
+        skewAxis: null,
+        isRotateHandle: false,
+        isAnchor: false,
+        inside,
+        cursor: inside ? CURSOR_MOVE : CURSOR_ROTATE,
+        warpNodeIndex: null,
+        warpHandle: null,
+      };
+    }
 
     const anchorW = this.getAnchorWorld(tr);
     if (Math.hypot(rawX - anchorW.x, rawY - anchorW.y) <= tol + 1 / zoom) {
@@ -2614,6 +3648,8 @@ export class TransformModule implements PrymaModule {
         isAnchor: true,
         inside: true,
         cursor: CURSOR_CROSSHAIR,
+        warpNodeIndex: null,
+        warpHandle: null,
       };
     }
 
@@ -2637,6 +3673,8 @@ export class TransformModule implements PrymaModule {
           isAnchor: false,
           inside: false,
           cursor: getRotatedResizeCursor(bDeg),
+          warpNodeIndex: null,
+          warpHandle: null,
         };
       }
 
@@ -2656,6 +3694,8 @@ export class TransformModule implements PrymaModule {
           isAnchor: false,
           inside: false,
           cursor: getRotatedResizeCursor(rDeg),
+          warpNodeIndex: null,
+          warpHandle: null,
         };
       }
     }
@@ -2673,6 +3713,8 @@ export class TransformModule implements PrymaModule {
         isAnchor: false,
         inside: false,
         cursor: CURSOR_ROTATE,
+        warpNodeIndex: null,
+        warpHandle: null,
       };
     }
 
@@ -2707,6 +3749,10 @@ export class TransformModule implements PrymaModule {
         const normalDeg = (Math.atan2(tx, -ty) * 180) / Math.PI;
         return getRotatedResizeCursor(normalDeg);
       }
+      // Show distort cursor when holding Cmd/Ctrl over a corner handle
+      if (this.isModDown) {
+        return CURSOR_DISTORT;
+      }
       // Corner handle: orient along the diagonal from box center to corner in screen space.
       const diagDeg = (Math.atan2(hw.y - centerW.y, hw.x - centerW.x) * 180) / Math.PI;
       return getRotatedResizeCursor(diagDeg);
@@ -2722,6 +3768,8 @@ export class TransformModule implements PrymaModule {
           isAnchor: false,
           inside: true,
           cursor: getHandleCursor(h, hw),
+          warpNodeIndex: null,
+          warpHandle: null,
         };
       }
     }
@@ -2740,7 +3788,31 @@ export class TransformModule implements PrymaModule {
       isAnchor: false,
       inside,
       cursor: inside ? CURSOR_MOVE : CURSOR_ROTATE,
+      warpNodeIndex: null,
+      warpHandle: null,
     };
+  }
+
+  private localNormToWorld(
+    tr: ActiveTransform,
+    u: number,
+    v: number
+  ): ShapeVec2 {
+    const lx = (tr.flipX ? 1 - u : u) * tr.width;
+    const ly = (tr.flipY ? 1 - v : v) * tr.height;
+    return this.localToWorld(tr, lx, ly);
+  }
+
+  private worldToLocalNorm(
+    tr: ActiveTransform,
+    wx: number,
+    wy: number
+  ): ShapeVec2 | null {
+    const local = this.worldToLocal(tr, wx, wy);
+    if (!local) return null;
+    const u = local.x / Math.max(1e-6, tr.width);
+    const v = local.y / Math.max(1e-6, tr.height);
+    return { x: tr.flipX ? 1 - u : u, y: tr.flipY ? 1 - v : v };
   }
 
   private localToWorld(
@@ -3087,6 +4159,26 @@ export class TransformModule implements PrymaModule {
       this.pushLocalSnapshot();
     });
 
+    const modeDiv = document.createElement("div");
+    modeDiv.className = "pryma-context-divider";
+    menu.appendChild(modeDiv);
+
+    if (tr.mode !== "distort") {
+      addItem("Distort", () => this.enterDistortMode(), "Drag corners freely (or hold Cmd/Ctrl)");
+    }
+    addItem(
+      tr.mode === "warp" ? "Exit Warp" : "Warp",
+      () => this.toggleWarpMode(),
+      "Deform with a Bezier patch mesh"
+    );
+    if (
+      tr.mode === "warp" ||
+      (tr.quad && !isIdentityQuad(tr.quad)) ||
+      (tr.warp && !isIdentityWarpMesh(tr.warp))
+    ) {
+      addItem("Reset Deformation", () => this.resetDeformation());
+    }
+
     const isSmart =
       tr.targets.length === 1 && Boolean(tr.targets[0].beforeSmart);
     if (isSmart) {
@@ -3211,20 +4303,37 @@ export class TransformModule implements PrymaModule {
 
   private emitOverlayState(): void {
     if (!this.active) return;
+    const tr = this.active;
     this.syncAnchorTrigger();
     const overlay: TransformOverlayState = {
-      x: this.active.x,
-      y: this.active.y,
-      width: this.active.width,
-      height: this.active.height,
-      angleDeg: this.active.angleDeg,
-      skewXDeg: this.active.skewXDeg,
-      skewYDeg: this.active.skewYDeg,
-      anchorRatioX: this.active.anchorRatioX,
-      anchorRatioY: this.active.anchorRatioY,
+      x: tr.x,
+      y: tr.y,
+      width: tr.width,
+      height: tr.height,
+      angleDeg: tr.angleDeg,
+      skewXDeg: tr.skewXDeg,
+      skewYDeg: tr.skewYDeg,
+      anchorRatioX: tr.anchorRatioX,
+      anchorRatioY: tr.anchorRatioY,
       cursor: this.currentCursor,
-      hideSkew: this.active.skewDisabled,
+      hideSkew: tr.skewDisabled,
+      mode: tr.mode,
     };
+    if (tr.mode === "distort" && tr.quad) {
+      overlay.quad = transformQuadPoints(tr.quad, (p) =>
+        this.localNormToWorld(tr, p.x, p.y)
+      );
+    } else if (tr.mode === "warp" && tr.warp) {
+      overlay.warp = {
+        cols: tr.warp.cols,
+        rows: tr.warp.rows,
+        nodes: transformWarpMeshPoints(tr.warp, (p) =>
+          this.localNormToWorld(tr, p.x, p.y)
+        ).nodes,
+        activeNodeIndex: tr.activeWarpNode,
+        activeHandle: tr.activeWarpHandle,
+      };
+    }
     this.hub.events.emit("transform:state", { active: true, overlay });
   }
 
@@ -3272,14 +4381,28 @@ export class TransformModule implements PrymaModule {
     const scaleY = tr.height / safeSrcH;
     const hasSkew =
       Math.abs(tr.skewXDeg) > 1e-4 || Math.abs(tr.skewYDeg) > 1e-4;
+    const hasWarp = Boolean(tr.warp && !isIdentityWarpMesh(tr.warp));
+    const hasQuad = !hasWarp && Boolean(tr.quad && !isIdentityQuad(tr.quad));
+    const isNonlinear = hasWarp || hasQuad;
+    const worldWarp = hasWarp
+      ? transformWarpMeshPoints(tr.warp!, (p) => this.localNormToWorld(tr, p.x, p.y))
+      : null;
+    const worldQuad = hasQuad
+      ? transformQuadPoints(tr.quad!, (p) => this.localNormToWorld(tr, p.x, p.y))
+      : null;
+    const hMat = worldQuad ? solveUnitSquareHomography(worldQuad) : null;
     const isUniformScale =
       Math.abs(scaleX - scaleY) <= 1e-3 * Math.max(1, scaleX, scaleY);
     const mapPoint = (p: ShapeVec2): ShapeVec2 => {
       const u = (p.x - tr.origMinX) / safeSrcW;
       const v = (p.y - tr.origMinY) / safeSrcH;
-      const lx = (tr.flipX ? 1 - u : u) * tr.width;
-      const ly = (tr.flipY ? 1 - v : v) * tr.height;
-      return this.localToWorld(tr, lx, ly);
+      if (worldWarp) {
+        return evalWarpMesh(worldWarp, u, v);
+      }
+      if (hMat) {
+        return applyHomography(hMat, u, v) ?? this.localNormToWorld(tr, u, v);
+      }
+      return this.localNormToWorld(tr, u, v);
     };
 
     let convertedCount = 0;
@@ -3287,8 +4410,9 @@ export class TransformModule implements PrymaModule {
     nextShape.items = nextShape.items.map((item): ShapeItem => {
       if (selectedSet && !selectedSet.has(item.id)) return item;
 
-      // Single-primitive local-axis transform is always 100% lossless.
+      // Single-primitive local-axis transform is always 100% lossless when affine.
       if (
+        !isNonlinear &&
         tr.singlePrimitiveItemId &&
         item.id === tr.singlePrimitiveItemId &&
         item.kind !== "path"
@@ -3337,17 +4461,21 @@ export class TransformModule implements PrymaModule {
       }
 
       if (item.kind === "path") {
-        return transformShapeItem(item, mapPoint);
+        return isNonlinear
+          ? transformShapeItemWithMap(item, mapPoint, { tolerance: 0.35, maxDepth: 4 })
+          : transformShapeItem(item, mapPoint);
       }
 
       const itemRot = item.rotationDeg ?? 0;
       const snappedRight = Math.round(itemRot / 90) * 90;
       const isAxisAligned = Math.abs(itemRot - snappedRight) < 1e-3;
-      const canKeep = !hasSkew && (isUniformScale || isAxisAligned);
+      const canKeep = !isNonlinear && !hasSkew && (isUniformScale || isAxisAligned);
 
       if (!canKeep) {
         convertedCount += 1;
-        return transformShapeItem(item, mapPoint);
+        return isNonlinear
+          ? transformShapeItemWithMap(item, mapPoint, { tolerance: 0.35, maxDepth: 4 })
+          : transformShapeItem(item, mapPoint);
       }
 
       const normRight = ((snappedRight % 360) + 360) % 360;
@@ -3421,6 +4549,9 @@ export class TransformModule implements PrymaModule {
       anchorRatioX: this.active.anchorRatioX,
       anchorRatioY: this.active.anchorRatioY,
       scalePercent: this.active.scalePercent,
+      mode: this.active.mode,
+      quad: this.active.quad ? cloneSmartCornerQuad(this.active.quad)! : null,
+      warp: this.active.warp ? cloneWarpMesh(this.active.warp)! : null,
     };
 
     const current = this.localHistory[this.localHistoryIndex];
@@ -3437,7 +4568,10 @@ export class TransformModule implements PrymaModule {
       current.flipY === snap.flipY &&
       current.anchorRatioX === snap.anchorRatioX &&
       current.anchorRatioY === snap.anchorRatioY &&
-      current.scalePercent === snap.scalePercent
+      current.scalePercent === snap.scalePercent &&
+      current.mode === snap.mode &&
+      quadsEqual(current.quad ?? undefined, snap.quad ?? undefined) &&
+      warpMeshesEqual(current.warp ?? undefined, snap.warp ?? undefined)
     ) {
       return;
     }
@@ -3473,6 +4607,12 @@ export class TransformModule implements PrymaModule {
     this.active.anchorRatioX = snap.anchorRatioX;
     this.active.anchorRatioY = snap.anchorRatioY;
     this.active.scalePercent = snap.scalePercent;
+    this.active.mode = snap.mode;
+    this.active.quad = snap.quad ? cloneSmartCornerQuad(snap.quad)! : null;
+    this.active.warp = snap.warp ? cloneWarpMesh(snap.warp)! : null;
+    this.active.activeWarpNode = null;
+    this.active.activeWarpHandle = null;
+    this.syncHudModeControls();
     this.applyPreview();
   }
 
