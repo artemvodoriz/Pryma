@@ -5,16 +5,29 @@ import {
   attachBlockingModalGuards,
   attachFloatingWindowDrag,
   attachLabelScrub,
+  computeOptimalTimelineTiming,
+  decodeRasterMediaBytes,
   deleteRecovery,
+  detectRasterMediaFormat,
+  extractFileNameBase,
   formatHotkeyCombo,
   hasBlockingModalOpen,
+  loadExternalRasterMedia,
   loadRecovery,
+  MIN_TIMELINE_FRAMES,
   packRgba,
+  PRYMA_BASE_FPS_PRESETS,
   setIcon,
   showConfirmDialog,
+  type DecodedMedia,
+  type FolderNode,
+  type LayerNode,
   type MenuDropdownController,
   type PrymaHub,
   type PrymaModule,
+  type TimelineCel,
+  type TimelineData,
+  type TimelineTrack,
 } from "../../core";
 import {
   deserializePrymaDocument,
@@ -613,9 +626,19 @@ export class FileModule implements PrymaModule {
       let selected: string | string[] | null = null;
       try {
         selected = await openDialog({
-          title: "Open Pryma Project",
+          title: "Open File",
           multiple: false,
-          filters: [{ name: "Pryma Project", extensions: ["pryma"] }],
+          filters: [
+            {
+              name: "Supported Files",
+              extensions: ["pryma", "png", "jpg", "jpeg", "webp", "gif"],
+            },
+            { name: "Pryma Project", extensions: ["pryma"] },
+            {
+              name: "Images & Animations",
+              extensions: ["png", "jpg", "jpeg", "webp", "gif"],
+            },
+          ],
         });
       } finally {
         this.isOpeningFile = false;
@@ -629,24 +652,159 @@ export class FileModule implements PrymaModule {
     // Web fallback
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".pryma";
+    input.accept = ".pryma,.png,.jpg,.jpeg,.webp,.gif";
     input.addEventListener("change", async () => {
       const file = input.files?.[0];
       if (!file) return;
-      const buf = await file.arrayBuffer();
-      const docState = await deserializePrymaDocument(new Uint8Array(buf));
-      const baseName = file.name.replace(/\.pryma$/i, "");
-      if (baseName) {
-        docState.name = baseName;
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const rasterFmt = detectRasterMediaFormat(file.name);
+        if (rasterFmt) {
+          const media = await decodeRasterMediaBytes(bytes, rasterFmt);
+          this.openDecodedMediaAsDocument(extractFileNameBase(file.name), media);
+          return;
+        }
+        const docState = await deserializePrymaDocument(bytes);
+        const baseName = file.name.replace(/\.pryma$/i, "");
+        if (baseName) {
+          docState.name = baseName;
+        }
+        this.hub.doc.loadDocument(docState, null);
+      } catch (err) {
+        await showConfirmDialog({
+          title: "Failed to Open File",
+          message: err instanceof Error ? err.message : String(err),
+          buttons: [{ id: "ok", label: "OK", variant: "primary" }],
+          cancelId: "ok",
+          focusId: "ok",
+        });
       }
-      this.hub.doc.loadDocument(docState, null);
     });
     input.click();
+  }
+
+  private openDecodedMediaAsDocument(baseName: string, media: DecodedMedia): void {
+    const safeName = baseName.trim() || "Untitled";
+    this.hub.doc.createDocument(media.width, media.height, safeName);
+
+    if (media.frames.length <= 1) {
+      const layer = this.hub.doc.getActiveNode();
+      if (layer && layer.kind === "layer") {
+        layer.pixels = new Uint32Array(media.frames[0].pixels);
+        layer.name = safeName;
+        this.hub.events.emit("layer:updated", { nodeId: layer.id });
+      }
+      return;
+    }
+
+    // Animated GIF / WebP: sequential frame-by-frame animation without
+    // duplicate merging or clone detection, using Pryma's base FPS matching.
+    const timing = computeOptimalTimelineTiming(
+      media.frames.map((f) => f.delayMs),
+      undefined,
+      PRYMA_BASE_FPS_PRESETS
+    );
+
+    const starterNodes = [...this.hub.doc.getState().nodes];
+    for (const n of starterNodes) {
+      this.hub.doc.removeNode(n.id);
+    }
+
+    const folderId = crypto.randomUUID();
+    const children: LayerNode[] = [];
+    const cels: TimelineCel[] = [];
+    let cursorFrame = 0;
+
+    for (let i = 0; i < media.frames.length; i++) {
+      const dur = Math.max(1, timing.durations[i] ?? 1);
+      const layerId = crypto.randomUUID();
+      children.push({
+        kind: "layer",
+        id: layerId,
+        name: `${safeName}_${i + 1}`,
+        visible: true,
+        opacity: 100,
+        blendMode: "normal",
+        maskMode: "normal",
+        parentId: folderId,
+        pixels: new Uint32Array(media.frames[i].pixels),
+      });
+      cels.push({
+        id: crypto.randomUUID(),
+        layerId,
+        startFrame: cursorFrame,
+        duration: dur,
+        isClone: false,
+      });
+      cursorFrame += dur;
+    }
+
+    const folder: FolderNode = {
+      kind: "folder",
+      id: folderId,
+      name: safeName,
+      visible: true,
+      opacity: 100,
+      blendMode: "pass-through",
+      maskMode: "normal",
+      parentId: null,
+      children,
+      expanded: true,
+      isAnimated: true,
+    };
+
+    const track: TimelineTrack = {
+      id: crypto.randomUUID(),
+      nodeId: folderId,
+      collapsed: false,
+      cels,
+      keyframes: [],
+      opacityKeyframes: [],
+    };
+
+    this.hub.doc.insertNode(folder, null, 0);
+    const tl: TimelineData = {
+      version: 1,
+      fps: timing.fps,
+      currentFrame: 0,
+      totalFrames: Math.max(MIN_TIMELINE_FRAMES, cursorFrame + 5),
+      panelOpen: true,
+      tracks: [track],
+      playRanges: [],
+      activeRangeId: null,
+    };
+    this.hub.doc.setTimelineData(tl, true);
+    if (children[0]) {
+      this.hub.doc.setSelectedNodeIds([children[0].id]);
+      this.hub.doc.setActiveNode(children[0].id);
+    }
   }
 
   private async openFileByPath(path: string): Promise<void> {
     if (!this.isTauriRuntime()) return;
     if (this.isOpeningFile || hasBlockingModalOpen()) return;
+
+    const rasterFmt = detectRasterMediaFormat(path);
+    if (rasterFmt) {
+      this.isOpeningFile = true;
+      try {
+        const media = await loadExternalRasterMedia(path, rasterFmt);
+        this.openDecodedMediaAsDocument(extractFileNameBase(path), media);
+      } catch (err) {
+        await showConfirmDialog({
+          title: "Failed to Open File",
+          message: err instanceof Error ? err.message : String(err),
+          buttons: [{ id: "ok", label: "OK", variant: "primary" }],
+          cancelId: "ok",
+          focusId: "ok",
+        });
+      } finally {
+        this.isOpeningFile = false;
+      }
+      return;
+    }
+
     const existingTabId = this.hub.doc.findTabByFilePath(path);
     if (existingTabId) {
       this.hub.doc.switchTab(existingTabId);
