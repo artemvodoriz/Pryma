@@ -2405,6 +2405,11 @@ export class TimelineModule implements PrymaModule {
       return;
     }
     const state = this.hub.doc.getState();
+    const wantCollapsed = !Boolean(state.timeline.panelOpen);
+    if (this.collapsed !== wantCollapsed) {
+      this.collapsed = wantCollapsed;
+      this.syncDockLayout();
+    }
     this.ensureNestedAnimatedFolders(state.nodes, false);
     const res = syncTimelineWithDocument(state.timeline, state.nodes, (id) =>
       this.hub.doc.findNode(id)

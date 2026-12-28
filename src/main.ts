@@ -10,6 +10,7 @@ import { ExportModule } from "./modules/export";
 import { FileModule } from "./modules/file";
 import { GalleryModule } from "./modules/gallery";
 import { HistoryModule } from "./modules/history";
+import { ImportModule } from "./modules/import";
 import { LayersModule } from "./modules/layers";
 import { PreviewModule } from "./modules/preview";
 import { RefBoardModule } from "./modules/refboard";
@@ -31,6 +32,7 @@ async function bootstrap(): Promise<void> {
 
   const hub = new PrymaHub(appRoot);
   hub.registry.register(new FileModule());
+  hub.registry.register(new ImportModule());
   hub.registry.register(new GalleryModule());
   hub.registry.register(new ViewportModule());
   hub.registry.register(new RulersModule());

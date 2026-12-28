@@ -392,6 +392,33 @@ const ICON_DEFS = {
       '<path d="M4 8v-2a2 2 0 0 1 2 -2h2" /><path d="M4 16v2a2 2 0 0 0 2 2h2" /><path d="M16 4h2a2 2 0 0 1 2 2v2" /><path d="M16 20h2a2 2 0 0 0 2 -2v-2" /><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" />',
     tablerStroke: 1.75,
   },
+  fileImport: {
+    tabler:
+      '<path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M5 13v-8a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2h-5.5m-9.5 -2h7m-3 -3l3 3l-3 3" />',
+    tablerStroke: 1.75,
+  },
+  gridSlice: {
+    tabler:
+      '<path d="M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z" /><path d="M3 10h18" /><path d="M3 15h18" /><path d="M10 3v18" /><path d="M15 3v18" />',
+    tablerStroke: 1.75,
+  },
+  close: {
+    tabler: '<path d="M18 6l-12 12" /><path d="M6 6l12 12" />',
+    tablerStroke: 2,
+  },
+  arrowUp: {
+    tabler: '<path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" />',
+    tablerStroke: 2,
+  },
+  arrowDown: {
+    tabler: '<path d="M12 5l0 14" /><path d="M18 13l-6 6" /><path d="M6 13l6 6" />',
+    tablerStroke: 2,
+  },
+  refresh: {
+    tabler:
+      '<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />',
+    tablerStroke: 1.8,
+  },
 } satisfies Record<string, IconEntry>;
 
 export type IconId = keyof typeof ICON_DEFS;
