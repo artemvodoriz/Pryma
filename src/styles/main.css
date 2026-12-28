@@ -1328,6 +1328,8 @@ input[type="number"]::-webkit-outer-spin-button {
   padding: 3px;
   gap: 1px;
   border-radius: 4px;
+  max-height: min(320px, calc(100vh - 24px));
+  overflow-y: auto;
 }
 
 .pryma-select-option {
@@ -8182,4 +8184,184 @@ body.pryma-preview-resizing * {
   border-radius: 4px;
   background-color: rgba(20, 20, 25, 0.88);
   color: #f59e0b;
+}
+
+/* --- Text Module (mod-text) & Settings Fonts Tab --- */
+.pryma-text-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pryma-text-options.is-inline-layer {
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pryma-option-group:first-child[style*="display: none"] ~ .pryma-text-options.is-inline-layer {
+  padding-left: 0;
+  border-left: none;
+}
+
+.pryma-text-font-select {
+  min-width: 158px;
+  max-width: 210px;
+}
+
+.pryma-text-size-select {
+  min-width: 90px;
+  max-width: 112px;
+}
+
+.pryma-text-spacing-select {
+  min-width: 60px;
+  max-width: 72px;
+}
+
+.pryma-text-align-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pryma-text-align-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.pryma-text-color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: var(--cursor-pointer);
+  flex-shrink: 0;
+}
+
+.pryma-text-color-swatch:hover {
+  border-color: var(--accent);
+}
+
+.pryma-text-action-btn {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pryma-text-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.pryma-text-draft-box {
+  position: absolute;
+  border: 1px dashed rgba(56, 189, 248, 0.9);
+  background-color: rgba(56, 189, 248, 0.08);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.pryma-text-edit-frame {
+  position: absolute;
+  border: 1px dashed rgba(56, 189, 248, 0.78);
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+
+.pryma-text-edit-frame.is-box {
+  border-style: solid;
+  border-color: rgba(56, 189, 248, 0.72);
+}
+
+.pryma-text-textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: #38bdf8;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+
+.pryma-text-resize-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid #09090b;
+  background-color: #38bdf8;
+  cursor: var(--cursor-nwse-resize);
+  pointer-events: auto;
+}
+
+.pryma-layer-role-badge.is-text {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.35);
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
+.pryma-fonts-action-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pryma-fonts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pryma-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+.pryma-font-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pryma-font-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pryma-font-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

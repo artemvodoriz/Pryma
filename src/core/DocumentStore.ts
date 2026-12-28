@@ -30,6 +30,12 @@ import {
 import { isSmartObjectLayer } from "./smartObject";
 import { rasterizeShapeLayerData } from "./shapeRasterizer";
 import {
+  cloneTextLayerData,
+  createDefaultTextLayerData,
+  isTextLayer,
+} from "./textMath";
+import { rasterizeTextLayerData } from "./textRasterizer";
+import {
   DEFAULT_GUIDE_COLOR,
   MAX_COLOR_HISTORY,
   normalizeColorHistory,
@@ -725,7 +731,12 @@ export class DocumentStore {
     for (const id of selectedIds) {
       const node = this.findNode(id);
       if (!node) continue;
-      if (node.kind === "folder" || isShapeLayer(node) || isSmartObjectLayer(node)) {
+      if (
+        node.kind === "folder" ||
+        isShapeLayer(node) ||
+        isTextLayer(node) ||
+        isSmartObjectLayer(node)
+      ) {
         hasBlockedSelection = true;
       } else {
         selectedLayers.push(node);
@@ -753,6 +764,7 @@ export class DocumentStore {
         active &&
         active.kind === "layer" &&
         !isShapeLayer(active) &&
+        !isTextLayer(active) &&
         !isSmartObjectLayer(active) &&
         this.isLayerDrawableAtFrame(active, overrides)
       ) {
@@ -766,6 +778,7 @@ export class DocumentStore {
       active &&
       active.kind === "layer" &&
       !isShapeLayer(active) &&
+      !isTextLayer(active) &&
       !isSmartObjectLayer(active) &&
       this.isLayerDrawableAtFrame(active, overrides)
     ) {
@@ -861,6 +874,77 @@ export class DocumentStore {
       this.state.width,
       this.state.height
     );
+    this.events.emit("document:dirty", {});
+  }
+
+  /**
+   * Creates a new non-destructive text layer and rasterizes its initial pixel cache.
+   */
+  createTextLayerNode(
+    text?: Partial<import("./types").TextLayerData>,
+    name?: string,
+    parentId: string | null = null
+  ): LayerNode {
+    const label = name ?? `Text ${this.layerCounter++}`;
+    const data = createDefaultTextLayerData(text);
+    const pixels = rasterizeTextLayerData(
+      data,
+      this.state.width,
+      this.state.height
+    );
+    return {
+      kind: "layer",
+      id: crypto.randomUUID(),
+      name: label,
+      visible: true,
+      opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
+      parentId,
+      pixels,
+      text: data,
+    };
+  }
+
+  /**
+   * Replaces a layer's text definition and updates its rasterized pixel cache.
+   */
+  setLayerText(
+    layerId: string,
+    text: import("./types").TextLayerData | undefined,
+    emitLayerUpdated = false
+  ): void {
+    const node = this.findNode(layerId);
+    if (!node || node.kind !== "layer") return;
+    if (text) {
+      node.text = cloneTextLayerData(text);
+      node.pixels = rasterizeTextLayerData(
+        node.text!,
+        this.state.width,
+        this.state.height
+      );
+    } else {
+      node.text = undefined;
+    }
+    this.events.emit("text:changed", { layerId });
+    if (emitLayerUpdated) {
+      this.events.emit("layer:updated", { nodeId: layerId });
+    }
+    this.events.emit("document:dirty", {});
+  }
+
+  /**
+   * Re-rasterizes a text layer's pixel buffer from its text metadata (e.g. after font load or crop).
+   */
+  rerasterizeTextLayer(layerId: string): void {
+    const node = this.findNode(layerId);
+    if (!node || node.kind !== "layer" || !node.text) return;
+    node.pixels = rasterizeTextLayerData(
+      node.text,
+      this.state.width,
+      this.state.height
+    );
+    this.events.emit("text:changed", { layerId });
     this.events.emit("document:dirty", {});
   }
 

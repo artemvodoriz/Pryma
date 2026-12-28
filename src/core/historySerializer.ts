@@ -8,6 +8,7 @@ import { cloneExportCropZone } from "./exportCropZone";
 import { cloneLayerOverscan } from "./layerOverscan";
 import { cloneShapeLayerData } from "./shapeMath";
 import { cloneSmartObjectInstance } from "./smartObject";
+import { cloneTextLayerData } from "./textMath";
 import type {
   Command,
   DocumentNode,
@@ -137,6 +138,7 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
       hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
       cropZone: n.cropZone ? cloneExportCropZone(n.cropZone) : undefined,
       shape: n.shape ? cloneShapeLayerData(n.shape) : undefined,
+      text: n.text ? cloneTextLayerData(n.text) : undefined,
       smart: n.smart ? cloneSmartObjectInstance(n.smart) : undefined,
       color: n.color ?? null,
       isAnimated: n.isAnimated,
@@ -288,6 +290,7 @@ function rebuildNodesFromMeta(
       hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
       cropZone: meta.cropZone ? cloneExportCropZone(meta.cropZone) : undefined,
       shape: meta.shape ? cloneShapeLayerData(meta.shape) : undefined,
+      text: meta.text ? cloneTextLayerData(meta.text) : undefined,
       smart: meta.smart ? cloneSmartObjectInstance(meta.smart) : undefined,
       color: meta.color,
       isAnimated: meta.isAnimated,

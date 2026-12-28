@@ -23,6 +23,7 @@ const TOOL_LABELS: Record<ToolId, string> = {
   wand: "Magic Wand (W)",
   shapes: "Shapes (U)",
   pen: "Pen (P)",
+  text: "Text (T)",
   crop: "Crop (C)",
   zoom: "Zoom (Z)",
   hand: "Hand (Space)",

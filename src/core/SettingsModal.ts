@@ -15,6 +15,7 @@ import {
   STORAGE_ENABLED_MODULES_KEY,
 } from "./ModuleRegistry";
 import { STORAGE_RIGHT_DOCK_KEY } from "./RightDockManager";
+import { STORAGE_SHOW_SYSTEM_FONTS_KEY } from "./fontRegistry";
 import {
   getOnionSkinPrefs,
   getUiColors,
@@ -38,7 +39,7 @@ import {
   hasBlockingModalOpen,
 } from "./uiWidgets";
 
-export type SettingsTabId = "general" | "animation" | "hotkeys" | "modules" | "about";
+export type SettingsTabId = "general" | "animation" | "fonts" | "hotkeys" | "modules" | "about";
 
 const STORAGE_LANG_KEY = "pryma:language";
 
@@ -59,6 +60,7 @@ const EXPORTABLE_SETTINGS_KEYS = [
   STORAGE_ONION_SKIN_KEY,
   STORAGE_PRESSURE_PREFS_KEY,
   STORAGE_PREVIEW_PREFS_KEY,
+  STORAGE_SHOW_SYSTEM_FONTS_KEY,
 ] as const;
 
 const CATEGORY_ORDER: HotkeyCategory[] = [
@@ -116,6 +118,7 @@ export class SettingsModal {
     const tabs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "General" },
       { id: "animation", label: "Animation" },
+      { id: "fonts", label: "Fonts" },
       { id: "hotkeys", label: "Hotkeys" },
       { id: "modules", label: "Modules" },
       { id: "about", label: "About" },
@@ -163,6 +166,9 @@ export class SettingsModal {
       }),
       this.hub.events.on("modules:changed", () => {
         if (this.activeTab === "modules") this.renderActiveTab();
+      }),
+      this.hub.events.on("fonts:changed", () => {
+        if (this.activeTab === "fonts") this.renderActiveTab();
       })
     );
 
@@ -205,6 +211,8 @@ export class SettingsModal {
       this.renderGeneralTab();
     } else if (this.activeTab === "animation") {
       this.renderAnimationTab();
+    } else if (this.activeTab === "fonts") {
+      this.renderFontsTab();
     } else if (this.activeTab === "hotkeys") {
       this.renderHotkeysTab();
     } else if (this.activeTab === "modules") {
@@ -212,6 +220,192 @@ export class SettingsModal {
     } else {
       this.renderAboutTab();
     }
+  }
+
+  private renderFontsTab(): void {
+    const customBlock = document.createElement("div");
+    customBlock.className = "pryma-modal-field is-stacked";
+    const customHeader = document.createElement("span");
+    customHeader.textContent = "Custom Fonts";
+
+    const customDesc = document.createElement("div");
+    customDesc.className = "pryma-settings-desc";
+    customDesc.textContent =
+      "Import your own .ttf, .otf, .woff, or .woff2 fonts. Imported fonts appear separately from built-in pixel fonts and system fonts.";
+
+    const actionRow = document.createElement("div");
+    actionRow.className = "pryma-fonts-action-row";
+
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "pryma-btn-compact is-active";
+    importBtn.textContent = "Import Font…";
+
+    const statusEl = document.createElement("span");
+    statusEl.className = "pryma-settings-desc";
+
+    const handleImport = async () => {
+      statusEl.textContent = "";
+      try {
+        const isTauri =
+          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+        if (isTauri) {
+          const picked = await openDialog({
+            multiple: true,
+            filters: [
+              { name: "Fonts", extensions: ["ttf", "otf", "woff", "woff2"] },
+            ],
+          });
+          if (!picked) return;
+          const paths = Array.isArray(picked) ? picked : [picked];
+          let count = 0;
+          for (const filePath of paths) {
+            const bytes = await invoke<ArrayBuffer>("read_pryma_file", {
+              path: filePath,
+            });
+            const fileName =
+              filePath.split(/[/\\]/).pop() ?? "custom-font.ttf";
+            await this.hub.fonts.importUserFont(
+              fileName,
+              new Uint8Array(bytes)
+            );
+            count++;
+          }
+          if (count > 0) {
+            statusEl.textContent = `Imported ${count} font${count > 1 ? "s" : ""}.`;
+          }
+          return;
+        }
+
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".ttf,.otf,.woff,.woff2";
+        input.multiple = true;
+        input.addEventListener("change", async () => {
+          const files = Array.from(input.files ?? []);
+          if (files.length === 0) return;
+          try {
+            for (const file of files) {
+              const buf = await file.arrayBuffer();
+              await this.hub.fonts.importUserFont(
+                file.name,
+                new Uint8Array(buf)
+              );
+            }
+            statusEl.textContent = `Imported ${files.length} font${files.length > 1 ? "s" : ""}.`;
+          } catch (err) {
+            statusEl.textContent =
+              err instanceof Error ? err.message : "Failed to import font.";
+          }
+        });
+        input.click();
+      } catch (err) {
+        statusEl.textContent =
+          err instanceof Error ? err.message : "Failed to import font.";
+      }
+    };
+
+    importBtn.addEventListener("click", () => {
+      void handleImport();
+    });
+
+    actionRow.append(importBtn, statusEl);
+
+    const userList = document.createElement("div");
+    userList.className = "pryma-fonts-list";
+    const userFonts = this.hub.fonts.getUserFonts();
+    if (userFonts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "pryma-settings-desc";
+      empty.textContent = "No custom fonts imported yet.";
+      userList.appendChild(empty);
+    } else {
+      for (const f of userFonts) {
+        const row = document.createElement("div");
+        row.className = "pryma-font-row";
+        const info = document.createElement("div");
+        info.className = "pryma-font-info";
+        const nameEl = document.createElement("span");
+        nameEl.className = "pryma-font-name";
+        nameEl.textContent = f.name;
+        const metaEl = document.createElement("span");
+        metaEl.className = "pryma-font-meta";
+        const kb = f.sizeBytes ? `${Math.max(1, Math.round(f.sizeBytes / 1024))} KB` : "";
+        metaEl.textContent = [f.fileName ?? "", kb].filter(Boolean).join(" • ");
+        info.append(nameEl, metaEl);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "pryma-btn-compact";
+        removeBtn.textContent = "Remove";
+        removeBtn.addEventListener("click", () => {
+          void this.hub.fonts.removeUserFont(f.id);
+        });
+        row.append(info, removeBtn);
+        userList.appendChild(row);
+      }
+    }
+
+    customBlock.append(customHeader, customDesc, actionRow, userList);
+
+    const builtinBlock = document.createElement("div");
+    builtinBlock.className = "pryma-modal-field is-stacked";
+    const builtinHeader = document.createElement("span");
+    builtinHeader.textContent = "Built-in Pixel Fonts (Open License)";
+
+    const builtinList = document.createElement("div");
+    builtinList.className = "pryma-fonts-list";
+    for (const f of this.hub.fonts.getBuiltinFonts()) {
+      const row = document.createElement("div");
+      row.className = "pryma-font-row";
+      const info = document.createElement("div");
+      info.className = "pryma-font-info";
+      const nameEl = document.createElement("span");
+      nameEl.className = "pryma-font-name";
+      nameEl.textContent = `${f.name} (${f.nativeSize}px)`;
+      const metaEl = document.createElement("span");
+      metaEl.className = "pryma-font-meta";
+      metaEl.textContent = f.scripts;
+      info.append(nameEl, metaEl);
+
+      const badge = document.createElement("span");
+      badge.className = "pryma-module-lock";
+      badge.textContent = f.license;
+
+      row.append(info, badge);
+      builtinList.appendChild(row);
+    }
+
+    builtinBlock.append(builtinHeader, builtinList);
+
+    const systemBlock = document.createElement("div");
+    systemBlock.className = "pryma-modal-field is-stacked";
+    const systemHeader = document.createElement("span");
+    systemHeader.textContent = "System Fonts";
+
+    const showSysRow = document.createElement("div");
+    showSysRow.className = "pryma-modal-field";
+    const showSysLbl = document.createElement("span");
+    showSysLbl.textContent = "Show System Fonts";
+    const showSysToggle = createToggleSwitch({
+      label: "",
+      checked: this.hub.fonts.getShowSystemFonts(),
+      title: "Include OS-installed fonts in a separate System Fonts group",
+      onChange: (checked) => {
+        void this.hub.fonts.setShowSystemFonts(checked);
+      },
+    });
+    showSysRow.append(showSysLbl, showSysToggle.row);
+
+    const systemDesc = document.createElement("div");
+    systemDesc.className = "pryma-settings-desc";
+    const sysCount = this.hub.fonts.getSystemFonts().length;
+    systemDesc.textContent = this.hub.fonts.getShowSystemFonts()
+      ? `Shown separately in the Text font picker (${sysCount} OS font${sysCount === 1 ? "" : "s"} found). Non-pixel fonts may look rough at small sizes and may not match on other devices.`
+      : "Disabled by default. Most OS fonts are not pixel-optimized and reduce .pryma portability across computers.";
+
+    systemBlock.append(systemHeader, showSysRow, systemDesc);
+    this.contentEl.append(customBlock, builtinBlock, systemBlock);
   }
 
   private renderGeneralTab(): void {
@@ -1050,6 +1244,11 @@ export class SettingsModal {
         name: "Tabler Icons (Paweł Kuna)",
         license: "MIT",
         url: "https://github.com/tabler/tabler-icons",
+      },
+      {
+        name: "Bundled Pixel Fonts (Fusion Pixel, Press Start 2P, Tiny5)",
+        license: "SIL OFL 1.1",
+        url: "https://github.com/artemvodoriz/Pryma/blob/main/THIRD_PARTY_NOTICES.md",
       },
       {
         name: "Tauri v2 & Plugins",

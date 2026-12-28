@@ -176,6 +176,7 @@ const TOOL_CURSORS: Partial<Record<ToolId, string>> = {
   wand: CURSOR_WAND,
   shapes: CURSOR_CROSSHAIR,
   pen: CURSOR_PEN,
+  text: CURSOR_CROSSHAIR,
   zoom: CURSOR_ZOOM,
 };
 
@@ -937,6 +938,12 @@ export class ViewportModule implements PrymaModule {
         this.needsEraseBgComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
+        this.scheduleRender();
+      }),
+      this.hub.events.on("text:changed", () => {
+        this.needsComposite = true;
+        this.needsEraseBgComposite = true;
+        this.cropZoneCacheDirty = true;
         this.scheduleRender();
       }),
       this.hub.events.on("layer:added", () => {

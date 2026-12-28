@@ -4,6 +4,7 @@ import {
   cloneSelectionLayerMasks,
   cloneSelectionOverscan,
   cloneShapeLayerData,
+  cloneTextLayerData,
   createAnchorPicker,
   CURSOR_CROSSHAIR,
   CURSOR_EW_RESIZE,
@@ -14,7 +15,9 @@ import {
   extractSelectionWindowFromUnified,
   isInputFocused,
   rasterizeShapeLayerData,
+  rasterizeTextLayerData,
   translateShapeLayerData,
+  translateTextLayerData,
   type AnchorPickerHandle,
   type Command,
   type CropOverlayState,
@@ -27,6 +30,7 @@ import {
   type PrymaModule,
   type Rect,
   type ShapeLayerData,
+  type TextLayerData,
   type ToolId,
   type ViewportPointerPayload,
   type ViewportTransform,
@@ -44,9 +48,11 @@ interface LayerCropSnapshot {
   prevPixels: Uint32Array;
   prevOverscan: LayerOverscan | undefined;
   prevShape?: ShapeLayerData;
+  prevText?: TextLayerData;
   nextPixels: Uint32Array;
   nextOverscan: LayerOverscan | undefined;
   nextShape?: ShapeLayerData;
+  nextText?: TextLayerData;
 }
 
 interface CropHistoryEntry {
@@ -704,6 +710,19 @@ export class CropModule implements PrymaModule {
           this.hub.events.emit("shapes:changed", { layerId: snap.layer.id });
           continue;
         }
+        if (snap.prevText && snap.nextText) {
+          snap.layer.text = cloneTextLayerData(
+            forward ? snap.nextText : snap.prevText
+          );
+          snap.layer.pixels = rasterizeTextLayerData(
+            snap.layer.text!,
+            targetW,
+            targetH
+          );
+          snap.layer.overscan = undefined;
+          this.hub.events.emit("text:changed", { layerId: snap.layer.id });
+          continue;
+        }
         snap.layer.pixels = new Uint32Array(
           forward ? snap.nextPixels : snap.prevPixels
         );
@@ -828,6 +847,22 @@ export class CropModule implements PrymaModule {
           nextPixels: rasterizeShapeLayerData(nextShape, crop.w, crop.h),
           nextOverscan: undefined,
           nextShape,
+        });
+        continue;
+      }
+
+      if (node.text) {
+        const prevText = cloneTextLayerData(node.text)!;
+        const nextText = cloneTextLayerData(node.text)!;
+        translateTextLayerData(nextText, -crop.x, -crop.y);
+        out.push({
+          layer: node,
+          prevPixels: new Uint32Array(node.pixels),
+          prevOverscan: undefined,
+          prevText,
+          nextPixels: rasterizeTextLayerData(nextText, crop.w, crop.h),
+          nextOverscan: undefined,
+          nextText,
         });
         continue;
       }

@@ -18,6 +18,7 @@ import {
   normalizeGridGuidelineSteps,
   normalizeShapeLayerData,
   normalizeSmartObjectInstance,
+  normalizeTextLayerData,
   normalizeTiledMode,
   normalizeTiledOpacity,
   rasterizeShapeLayerData,
@@ -48,6 +49,7 @@ import type {
   SymmetryPreset,
   SymmetrySource,
   SymmetryState,
+  TextLayerData,
   TimelineData,
   TimelineLayerRole,
   TimelinePlayRange,
@@ -89,6 +91,7 @@ interface SerializedLayer {
   hsb?: HsbEffect;
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
+  text?: TextLayerData;
   smart?: SmartObjectInstance;
   color?: string | null;
   isAnimated?: boolean;
@@ -1121,6 +1124,7 @@ function serializeNodeV2(
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
       ...(node.shape ? { shape: node.shape } : {}),
+      ...(node.text ? { text: node.text } : {}),
       ...(node.smart ? { smart: { ...node.smart } } : {}),
       color: node.color ?? null,
       isAnimated: node.isAnimated ?? false,
@@ -1186,6 +1190,9 @@ function deserializeNode(
   if (node.kind === "layer") {
     const normalizedShape = node.shape
       ? normalizeShapeLayerData(node.shape)
+      : undefined;
+    const normalizedText = node.text
+      ? normalizeTextLayerData(node.text)
       : undefined;
     const normalizedSmart =
       node.smart && typeof node.smart.sourceId === "string"
@@ -1257,6 +1264,7 @@ function deserializeNode(
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       ...(cropZone ? { cropZone } : {}),
       ...(normalizedShape ? { shape: normalizedShape } : {}),
+      ...(normalizedText ? { text: normalizedText } : {}),
       ...(normalizedSmart ? { smart: normalizedSmart } : {}),
       color,
       isAnimated,

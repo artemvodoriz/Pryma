@@ -7,6 +7,7 @@ import { showConfirmDialog } from "./confirmDialog";
 import { initCursorCssVars, updateCursorCssVarsForHandedness } from "./cursors";
 import { DocumentStore } from "./DocumentStore";
 import { EventBus } from "./EventBus";
+import { fontRegistry, type FontRegistry } from "./fontRegistry";
 import { HotkeysRegistry, formatHotkeyCombo } from "./HotkeysRegistry";
 import { ModuleRegistry, type ModuleConfig } from "./ModuleRegistry";
 import { deleteRecovery } from "./recoveryStore";
@@ -33,6 +34,7 @@ import {
 export class PrymaHub {
   readonly events: EventBus;
   readonly hotkeys: HotkeysRegistry;
+  readonly fonts: FontRegistry;
   readonly doc: DocumentStore;
   readonly history: CommandManager;
   readonly clipboard: ClipboardManager;
@@ -126,6 +128,8 @@ export class PrymaHub {
     initBlockingModalKeyGuard();
     this.events = new EventBus();
     this.hotkeys = new HotkeysRegistry(this.events);
+    this.fonts = fontRegistry;
+    this.fonts.attachEvents(this.events);
     this.history = new CommandManager(this.events, this.maxHistorySteps);
     this.history.setSerializedHistoryLimit(
       this.saveHistoryInFile ? this.savedHistoryStates : 0
@@ -534,6 +538,7 @@ export class PrymaHub {
   }
 
   async start(config: ModuleConfig): Promise<void> {
+    void this.fonts.init();
     await this.registry.initAll(this, config);
   }
 

@@ -8,6 +8,7 @@ import {
   cloneSelectionOverscan,
   cloneShapeLayerData,
   cloneSmartObjectInstance,
+  cloneTextLayerData,
   compositeNodeTree,
   createDefaultEaseSide,
   createToggleSwitch,
@@ -25,6 +26,7 @@ import {
   isSelectionPixelSet,
   isShapeLayer,
   isSmartObjectLayer,
+  isTextLayer,
   isTiledX,
   isTiledY,
   mapSymmetryPoints,
@@ -32,6 +34,7 @@ import {
   normalizeTiledMode,
   packRgba,
   rasterizeShapeLayerData,
+  rasterizeTextLayerData,
   sampleRawLayerPixel,
   sampleReferenceColorAt,
   selectionLayerMasksEqual,
@@ -43,6 +46,7 @@ import {
   syncUnifiedToLayer,
   translateShapeItem,
   translateShapeLayerData,
+  translateTextLayerData,
   trimOpaquePixelBuffer,
   unpackRgba,
   wrapTileCoord,
@@ -132,6 +136,7 @@ const TOOL_BUTTONS: ToolButtonDef[] = [
   { id: "wand", badge: "W", title: "Magic Wand (W)" },
   { id: "shapes", badge: "U", title: "Shapes (U)" },
   { id: "pen", badge: "P", title: "Pen (P)" },
+  { id: "text", badge: "T", title: "Text (T)" },
   { id: "crop", badge: "C", title: "Crop (C)" },
   { id: "zoom", badge: "Z", title: "Zoom (Z)" },
 ];
@@ -338,6 +343,7 @@ export class ToolsModule implements PrymaModule {
     before: Uint32Array;
     beforeOverscan?: LayerOverscan;
     beforeShape?: ShapeLayerData;
+    beforeText?: import("../../core").TextLayerData;
     beforeSmart?: import("../../core").SmartObjectInstance;
     selectedItemIds?: string[];
     staticBaseUnified?: UnifiedLayerBuffer;
@@ -1248,6 +1254,7 @@ export class ToolsModule implements PrymaModule {
         this.updateShiftLinePreview();
         this.syncSelectionHud();
         this.syncMoveCropZoneOption();
+        this.syncOptionsWrapVisibility();
       }),
       this.hub.events.on("layers:selection-changed", () => {
         this.syncMoveCropZoneOption();
@@ -1362,6 +1369,7 @@ export class ToolsModule implements PrymaModule {
     }
 
     const optionsTool = temporary ? this.primaryTool : toolId;
+    this.syncOptionsWrapVisibility(optionsTool);
     const showSolidBrush = optionsTool === "pencil" || optionsTool === "eraser";
     const showAirbrush = optionsTool === "airbrush";
     const showAnyBrush = showSolidBrush || showAirbrush;
@@ -1441,6 +1449,21 @@ export class ToolsModule implements PrymaModule {
     this.hub.events.emit("tool:changed", { toolId, temporary });
     this.syncSelectionHud();
     this.updateShiftLinePreview();
+  }
+
+  private syncOptionsWrapVisibility(optionsTool: ToolId = this.primaryTool): void {
+    const active = this.hub.doc.hasActiveDocument()
+      ? this.hub.doc.getActiveLayer()
+      : null;
+    const isDrawingTool =
+      optionsTool === "pencil" ||
+      optionsTool === "eraser" ||
+      optionsTool === "airbrush" ||
+      optionsTool === "bucket";
+    const hideForText =
+      optionsTool === "text" ||
+      (isDrawingTool && active !== null && isTextLayer(active));
+    this.optionsWrap.style.display = hideForText ? "none" : "";
   }
 
   private getBrushSizeForTool(toolId: ToolId = this.activeTool): number {
@@ -4896,6 +4919,7 @@ export class ToolsModule implements PrymaModule {
         ? { ...layer.overscan, pixels: new Uint32Array(layer.overscan.pixels) }
         : undefined,
       beforeShape: layer.shape ? cloneShapeLayerData(layer.shape) : undefined,
+      beforeText: layer.text ? cloneTextLayerData(layer.text) : undefined,
       beforeSmart: layer.smart ? cloneSmartObjectInstance(layer.smart) : undefined,
       selectedItemIds: selectedShapeIds,
     }));
@@ -5072,6 +5096,13 @@ export class ToolsModule implements PrymaModule {
         item.layer.pixels = rasterizeShapeLayerData(nextShape, width, height);
         continue;
       }
+      if (item.beforeText) {
+        const nextText = cloneTextLayerData(item.beforeText)!;
+        translateTextLayerData(nextText, dx, dy);
+        item.layer.text = nextText;
+        item.layer.pixels = rasterizeTextLayerData(nextText, width, height);
+        continue;
+      }
       const shifted =
         tiledMode !== "off"
           ? shiftLayerTiled(
@@ -5162,10 +5193,12 @@ export class ToolsModule implements PrymaModule {
           beforePixels: item.before,
           beforeOverscan: item.beforeOverscan,
           beforeShape: item.beforeShape ? cloneShapeLayerData(item.beforeShape) : undefined,
+          beforeText: item.beforeText ? cloneTextLayerData(item.beforeText) : undefined,
           beforeSmart: item.beforeSmart ? cloneSmartObjectInstance(item.beforeSmart) : undefined,
           afterPixels: new Uint32Array(item.layer.pixels),
           afterOverscan: cloneLayerOverscan(item.layer.overscan),
           afterShape: item.layer.shape ? cloneShapeLayerData(item.layer.shape) : undefined,
+          afterText: item.layer.text ? cloneTextLayerData(item.layer.text) : undefined,
           afterSmart: item.layer.smart ? cloneSmartObjectInstance(item.layer.smart) : undefined,
         }));
         const hasSmart = snaps.some((s) => s.afterSmart);
@@ -5179,6 +5212,10 @@ export class ToolsModule implements PrymaModule {
               if (s.afterShape) {
                 s.layer.shape = cloneShapeLayerData(s.afterShape);
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
+              }
+              if (s.afterText) {
+                s.layer.text = cloneTextLayerData(s.afterText);
+                this.hub.events.emit("text:changed", { layerId: s.layer.id });
               }
               if (s.afterSmart) {
                 s.layer.smart = cloneSmartObjectInstance(s.afterSmart);
@@ -5199,6 +5236,10 @@ export class ToolsModule implements PrymaModule {
               if (s.beforeShape) {
                 s.layer.shape = cloneShapeLayerData(s.beforeShape);
                 this.hub.events.emit("shapes:changed", { layerId: s.layer.id });
+              }
+              if (s.beforeText) {
+                s.layer.text = cloneTextLayerData(s.beforeText);
+                this.hub.events.emit("text:changed", { layerId: s.layer.id });
               }
               if (s.beforeSmart) {
                 s.layer.smart = cloneSmartObjectInstance(s.beforeSmart);
@@ -5476,6 +5517,7 @@ export class ToolsModule implements PrymaModule {
       !layer ||
       this.hub.doc.isNodeLocked(layer) ||
       isShapeLayer(layer) ||
+      isTextLayer(layer) ||
       isSmartObjectLayer(layer);
     this.copyToLayerBtn.disabled = !hasLayerContent;
     this.cropToLayerBtn.disabled = lockedOrShape || !hasLayerContent;
@@ -5497,6 +5539,7 @@ export class ToolsModule implements PrymaModule {
       mode === "cut" &&
       (this.hub.doc.isNodeLocked(layer) ||
         isShapeLayer(layer) ||
+        isTextLayer(layer) ||
         isSmartObjectLayer(layer))
     ) {
       return;

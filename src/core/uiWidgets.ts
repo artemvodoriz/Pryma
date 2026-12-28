@@ -644,6 +644,8 @@ export interface SelectDropdownOption<T extends string = string> {
   label: string;
   title?: string;
   disabled?: boolean;
+  /** Optional section header rendered above the first consecutive item sharing this group name. */
+  group?: string;
 }
 
 export interface SelectDropdownHandle<T extends string = string> {
@@ -733,7 +735,20 @@ export function createSelectDropdown<T extends string>(options: {
     menu.addEventListener("wheel", (ev) => ev.stopPropagation());
     menu.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
+    let lastGroup: string | undefined;
     for (const item of currentItems) {
+      if (item.group && item.group !== lastGroup) {
+        if (lastGroup !== undefined) {
+          const divider = document.createElement("div");
+          divider.className = "pryma-context-divider";
+          menu.appendChild(divider);
+        }
+        const sectionTitle = document.createElement("div");
+        sectionTitle.className = "pryma-context-section-title";
+        sectionTitle.textContent = item.group;
+        menu.appendChild(sectionTitle);
+        lastGroup = item.group;
+      }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "pryma-context-item pryma-select-option";

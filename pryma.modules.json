@@ -7,6 +7,7 @@
     "mod-smart-object": true,
     "mod-refboard": true,
     "mod-symmetry": true,
+    "mod-text": true,
     "mod-crop-zones": true,
     "mod-export": true,
     "mod-preview": true,

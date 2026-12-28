@@ -25,6 +25,7 @@ export type ToolId =
   | "wand"
   | "shapes"
   | "pen"
+  | "text"
   | "crop"
   | "zoom"
   | "hand";
@@ -678,14 +679,49 @@ export interface SmartObjectInstance {
   fpsMode: SmartObjectFpsMode;
 }
 
+export type TextAlign = "left" | "center" | "right" | "justify";
+export type TextMode = "point" | "box";
+
+export interface TextLayerData {
+  version: 1;
+  /** Raw text string (paragraphs separated by `\n`). */
+  content: string;
+  /** Font ID referencing a built-in pixel font or user-imported font in FontRegistry. */
+  fontId: string;
+  /** Font size in canvas pixels. */
+  fontSize: number;
+  /** Packed ABGR uint32 (alpha channel ignored; opacity controls alpha). */
+  color: PackedColor;
+  /** Paragraph horizontal alignment. */
+  align: TextAlign;
+  /** Line height multiplier (legacy fallback when `lineGap` is unset). */
+  lineHeight: number;
+  /** Extra spacing between characters in native 1× logical pixels. */
+  letterSpacing?: number;
+  /** Extra spacing between lines in native 1× logical pixels (added on top of font height). */
+  lineGap?: number;
+  /** Anchor / box top-left X coordinate in canvas pixels. */
+  x: number;
+  /** Anchor / box top-left Y coordinate in canvas pixels. */
+  y: number;
+  /** Point text (wraps only on Enter) vs box text (word-wraps inside boxWidth). */
+  mode: TextMode;
+  /** Box width in canvas pixels (used when `mode === "box"`). */
+  boxWidth: number;
+  /** Box height in canvas pixels (used when `mode === "box"`). */
+  boxHeight: number;
+}
+
 export interface LayerNode extends BaseNode {
   kind: "layer";
-  /** Pixel buffer of size width * height (packed ABGR uint32). Serves as raster cache for shape and smart object layers. */
+  /** Pixel buffer of size width * height (packed ABGR uint32). Serves as raster cache for shape, text, and smart object layers. */
   pixels: Uint32Array;
   /** Non-destructive off-canvas pixel storage preserved across crops */
   overscan?: LayerOverscan;
   /** Optional non-destructive vector shape definition for this layer */
   shape?: ShapeLayerData;
+  /** Optional non-destructive text definition for this layer */
+  text?: TextLayerData;
   /** Optional non-destructive Smart Object instance definition for this layer */
   smart?: SmartObjectInstance;
 }
@@ -848,6 +884,7 @@ export interface SerializedNodeMeta {
   hsb?: HsbEffect;
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
+  text?: TextLayerData;
   smart?: SmartObjectInstance;
   color: string | null;
   isAnimated?: boolean;
@@ -1403,6 +1440,8 @@ export interface CoreEventMap {
   "symmetry:changed": { state: SymmetryState };
   "symmetry:edit-mode": { active: boolean };
   "shapes:changed": { layerId: string | null };
+  "text:changed": { layerId: string | null };
+  "fonts:changed": Record<string, never>;
   "shapes:select-items": { layerId: string | null; itemIds: string[] };
   "shapes:tool-settings": {
     primitive: ShapePrimitiveKind;

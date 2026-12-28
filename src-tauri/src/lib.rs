@@ -1,13 +1,17 @@
 mod tablet_pressure;
+mod user_fonts;
 mod webp_decoder;
 mod webp_encoder;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+use user_fonts::{
+  delete_user_font, list_system_fonts, list_user_fonts, read_user_font, save_user_font,
+};
 
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 
-fn decode_percent(input: &str) -> Result<String, String> {
+pub(crate) fn decode_percent(input: &str) -> Result<String, String> {
   let bytes = input.as_bytes();
   let mut out = Vec::with_capacity(bytes.len());
   let mut i = 0;
@@ -300,6 +304,11 @@ pub fn run() {
       stat_file,
       open_file_externally,
       read_clipboard_image,
+      list_user_fonts,
+      list_system_fonts,
+      save_user_font,
+      read_user_font,
+      delete_user_font,
       path_exists,
       reveal_in_file_manager,
       quit_app,

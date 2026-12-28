@@ -46,6 +46,18 @@ SOFTWARE.
 
 ---
 
+## Bundled Pixel Fonts (`public/fonts/`)
+
+All bundled pixel fonts are licensed under the **SIL Open Font License 1.1 (`OFL-1.1`)**, with full license texts preserved under `public/fonts/licenses/`.
+
+| Font | Author / Upstream | Scripts | License |
+| --- | --- | --- | --- |
+| **Fusion Pixel 10 & 12 Proportional** | TakWolf ([fusion-pixel-font](https://github.com/TakWolf/fusion-pixel-font)) — includes Ark Pixel, Cubic 11, Galmuri, Boutique Bitmap 9x9 | Latin, Cyrillic, Greek, Hiragana, Katakana, Hangul, CJK | `SIL OFL 1.1` |
+| **Press Start 2P** | CodeMan38 ([google/fonts](https://github.com/google/fonts/tree/main/ofl/pressstart2p)) | Latin, Cyrillic, Ukrainian, Greek | `SIL OFL 1.1` |
+| **Tiny5** | Stefan Schmidt / Gissio ([Gissio/font_Tiny5](https://github.com/Gissio/font_Tiny5)) | Latin, Cyrillic, Ukrainian, Greek | `SIL OFL 1.1` |
+
+---
+
 ## Direct JavaScript Dependencies
 
 | Package | License | Role |

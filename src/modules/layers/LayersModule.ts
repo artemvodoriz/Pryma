@@ -22,6 +22,7 @@ import {
   isInputFocused,
   isShapeLayer,
   isSmartObjectLayer,
+  isTextLayer,
   cloneSmartObjectInstance,
   MASK_MODE_LABELS,
   nextShapeItemId,
@@ -3197,6 +3198,7 @@ export class LayersModule implements PrymaModule {
         node.kind === "layer" &&
         (this.hub.doc.isNodeLocked(node) ||
           isShapeLayer(node) ||
+          isTextLayer(node) ||
           isSmartObjectLayer(node) ||
           (this.hub.clipboard.preferInternal &&
             internalClip !== null &&
@@ -3536,7 +3538,11 @@ export class LayersModule implements PrymaModule {
   ): boolean {
     if (clip.kind !== "node") return false;
     if (clip.node.kind === "folder") return true;
-    return isShapeLayer(clip.node) || isSmartObjectLayer(clip.node);
+    return (
+      isShapeLayer(clip.node) ||
+      isTextLayer(clip.node) ||
+      isSmartObjectLayer(clip.node)
+    );
   }
 
   private async handlePasteIntoLayer(targetLayerId: string): Promise<void> {
@@ -3550,6 +3556,7 @@ export class LayersModule implements PrymaModule {
     if (
       this.hub.doc.isNodeLocked(target) ||
       isShapeLayer(target) ||
+      isTextLayer(target) ||
       isSmartObjectLayer(target)
     ) {
       await this.handlePaste(undefined, undefined, target.id);
