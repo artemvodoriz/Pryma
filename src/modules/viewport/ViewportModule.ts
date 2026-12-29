@@ -70,6 +70,7 @@ import {
   getSurroundingTileOffsets,
   getSymmetryAxesFlags,
   getTiledRangeBounds,
+  getViewportPrefs,
   GOLDEN_GUIDE_COLOR_BASE,
   GOLDEN_GUIDE_COLOR_GLINT,
   GOLDEN_GUIDE_HANDLE_RADIUS,
@@ -325,6 +326,22 @@ export class ViewportModule implements PrymaModule {
   private goldenShimmerProgress = -1;
   private goldenShimmerTimerId: number | null = null;
   private goldenShimmerRafId = 0;
+  private highlightPickedLayer = getViewportPrefs().highlightPickedLayer;
+  private layerPickFlash: {
+    maskCanvas: HTMLCanvasElement;
+    bboxX: number;
+    bboxY: number;
+    bboxW: number;
+    bboxH: number;
+    originX: number;
+    originY: number;
+    baseRgb: [number, number, number];
+    edgeRgb: [number, number, number];
+    coreRgb: [number, number, number];
+    progress: number;
+  } | null = null;
+  private layerPickFlashRafId = 0;
+  private layerPickScratchCanvas: HTMLCanvasElement | null = null;
   private selectedCropZoneNodeId: string | null = null;
   private editingCropZoneNodeId: string | null = null;
   private cropZoneHoverCursor: string | null = null;
@@ -418,6 +435,7 @@ export class ViewportModule implements PrymaModule {
     }
     this.stopAntTimer();
     this.stopGoldenShimmer();
+    this.stopLayerPickFlash();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
@@ -651,6 +669,8 @@ export class ViewportModule implements PrymaModule {
       const prefs = getOnionSkinPrefs();
       this.onionRange = prefs.range;
       this.onionColors = prefs.colors;
+      this.highlightPickedLayer = getViewportPrefs().highlightPickedLayer;
+      this.stopLayerPickFlash();
       this.onionEnabledTrackIds = docState.timeline.tracks
         .filter((t) => t.onionSkin)
         .map((t) => t.id);
@@ -708,6 +728,15 @@ export class ViewportModule implements PrymaModule {
         this.needsOnionComposite = true;
         this.scheduleRender();
       }),
+      this.hub.events.on(
+        "settings:viewport-changed",
+        ({ highlightPickedLayer }) => {
+          this.highlightPickedLayer = highlightPickedLayer;
+          if (!highlightPickedLayer) {
+            this.stopLayerPickFlash();
+          }
+        }
+      ),
       this.hub.events.on("timeline:playback-changed", ({ playing }) => {
         this.isTimelinePlaying = playing;
         this.scheduleRender();
@@ -1082,6 +1111,13 @@ export class ViewportModule implements PrymaModule {
         const hitLayerId = this.findTopLayerAtPixel(px, py);
         if (hitLayerId) {
           this.hub.doc.setActiveNode(hitLayerId);
+          if (this.highlightPickedLayer) {
+            const { exactX, exactY } = this.clientToDocCoords(
+              e.clientX,
+              e.clientY
+            );
+            this.triggerLayerPickFlash(hitLayerId, exactX, exactY);
+          }
         }
         return;
       }
@@ -2247,6 +2283,19 @@ export class ViewportModule implements PrymaModule {
       ctx.restore();
     }
 
+    // 3.05. Brief diagonal sheen highlight for layer selected via Opt+Cmd+Click
+    if (this.layerPickFlash) {
+      this.renderLayerPickFlash(
+        ctx,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        surroundingTiles,
+        tileAlpha
+      );
+    }
+
     // 3.1. Onion Skin overlay (previous = warm red, next = cool blue)
     if (
       this.onionEnabledTrackIds.length > 0 &&
@@ -2691,6 +2740,374 @@ export class ViewportModule implements PrymaModule {
       this.goldenShimmerRafId = requestAnimationFrame(step);
     };
     this.goldenShimmerRafId = requestAnimationFrame(step);
+  }
+
+  private findLayerWithOffset(
+    nodes: DocumentNode[],
+    targetId: string,
+    overrides: Map<string, TimelineNodeOverride>,
+    accDx: number,
+    accDy: number
+  ): { node: LayerNode; dx: number; dy: number } | null {
+    for (const node of nodes) {
+      const ov = overrides.get(node.id);
+      const dx = accDx + (ov?.dx ?? 0);
+      const dy = accDy + (ov?.dy ?? 0);
+      if (node.kind === "folder") {
+        const found = this.findLayerWithOffset(
+          node.children,
+          targetId,
+          overrides,
+          dx,
+          dy
+        );
+        if (found) return found;
+      } else if (node.id === targetId) {
+        return { node, dx, dy };
+      }
+    }
+    return null;
+  }
+
+  private extractLayerDominantRgb(
+    pixels: Uint32Array,
+    docW: number,
+    minX: number,
+    minY: number,
+    bboxW: number,
+    bboxH: number,
+    dx: number,
+    dy: number
+  ): [number, number, number] {
+    // Subsample strictly <= ~4096 pixels so lookup stays O(1) even on large canvases
+    const area = bboxW * bboxH;
+    const stride = Math.max(1, Math.floor(Math.sqrt(area / 4096)));
+    const buckets = new Uint32Array(4096); // 4 bits per RGB channel (16^3)
+    let bestIdx = -1;
+    let bestWeight = 0;
+
+    for (let y = 0; y < bboxH; y += stride) {
+      const rowOff = (minY + y - dy) * docW + (minX - dx);
+      for (let x = 0; x < bboxW; x += stride) {
+        const p = pixels[rowOff + x];
+        const a = (p >>> 24) & 0xff;
+        if (a < 24) continue;
+        const r = p & 0xff;
+        const g = (p >>> 8) & 0xff;
+        const b = (p >>> 16) & 0xff;
+
+        const max = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+        const sat = max - min;
+
+        // Slightly favor vivid hues over dark outlines so the glint feels styled
+        let weight = a;
+        if (max < 35) {
+          weight = Math.max(1, weight >> 2);
+        } else if (sat > 30) {
+          weight = Math.round(weight * (1 + (sat / 255) * 2.5));
+        }
+
+        const idx = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        const nextW = buckets[idx] + weight;
+        buckets[idx] = nextW;
+        if (nextW > bestWeight) {
+          bestWeight = nextW;
+          bestIdx = idx;
+        }
+      }
+    }
+
+    if (bestIdx < 0) {
+      return [200, 232, 255];
+    }
+
+    let r = ((bestIdx >> 8) & 0xf) * 17;
+    let g = ((bestIdx >> 4) & 0xf) * 17;
+    let b = (bestIdx & 0xf) * 17;
+
+    // Lift very dark dominant colors so the outline stays readable on dark canvases
+    const maxCh = Math.max(r, g, b);
+    if (maxCh < 160) {
+      if (maxCh === 0) {
+        r = 180;
+        g = 180;
+        b = 180;
+      } else {
+        const scale = 160 / maxCh;
+        r = Math.min(255, Math.round(r * scale));
+        g = Math.min(255, Math.round(g * scale));
+        b = Math.min(255, Math.round(b * scale));
+      }
+    }
+
+    return [r, g, b];
+  }
+
+  private triggerLayerPickFlash(
+    nodeId: string,
+    clickX: number,
+    clickY: number
+  ): void {
+    this.stopLayerPickFlash();
+    if (!this.hub.doc.hasActiveDocument()) return;
+
+    const state = this.hub.doc.getState();
+    const { width: docW, height: docH } = state;
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const match = this.findLayerWithOffset(state.nodes, nodeId, overrides, 0, 0);
+    if (!match) return;
+
+    const { node, dx, dy } = match;
+    const startX = Math.max(0, dx);
+    const endX = Math.min(docW, docW + dx);
+    const startY = Math.max(0, dy);
+    const endY = Math.min(docH, docH + dy);
+    if (startX >= endX || startY >= endY) return;
+
+    let minX = endX;
+    let minY = endY;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let ty = startY; ty < endY; ty++) {
+      const rowOff = (ty - dy) * docW;
+      for (let tx = startX; tx < endX; tx++) {
+        const alpha = (node.pixels[rowOff + (tx - dx)] >>> 24) & 0xff;
+        if (alpha > 0) {
+          if (tx < minX) minX = tx;
+          if (tx > maxX) maxX = tx;
+          if (ty < minY) minY = ty;
+          if (ty > maxY) maxY = ty;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return;
+
+    const bboxW = maxX - minX + 1;
+    const bboxH = maxY - minY + 1;
+
+    // Sample dominant color strictly in O(1) time (<= ~4096 pixels)
+    const dom = this.extractLayerDominantRgb(
+      node.pixels,
+      docW,
+      minX,
+      minY,
+      bboxW,
+      bboxH,
+      dx,
+      dy
+    );
+    const lift = (amt: number): [number, number, number] => [
+      Math.round(dom[0] + (255 - dom[0]) * amt),
+      Math.round(dom[1] + (255 - dom[1]) * amt),
+      Math.round(dom[2] + (255 - dom[2]) * amt),
+    ];
+
+    // Single-pass padded mask: 1 real canvas-pixel outer contour (alpha 255)
+    // and whisper-light interior pixels (~24% of pixel alpha) baked together.
+    const maskW = bboxW + 2;
+    const maskH = bboxH + 2;
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = maskW;
+    maskCanvas.height = maskH;
+    const mctx = maskCanvas.getContext("2d");
+    if (!mctx) return;
+
+    const img = mctx.createImageData(maskW, maskH);
+    const out32 = new Uint32Array(img.data.buffer);
+    const BORDER_PIXEL = 0xffffffff;
+
+    for (let y = 0; y < bboxH; y++) {
+      const srcRowOff = (minY + y - dy) * docW + (minX - dx);
+      const dstRowOff = (y + 1) * maskW + 1;
+      for (let x = 0; x < bboxW; x++) {
+        const alpha = (node.pixels[srcRowOff + x] >>> 24) & 0xff;
+        if (alpha > 0) {
+          const dst = dstRowOff + x;
+          const innerAlpha = Math.max(1, Math.round(alpha * 0.24));
+          out32[dst] = ((innerAlpha << 24) | 0x00ffffff) >>> 0;
+          if (out32[dst - 1] === 0) out32[dst - 1] = BORDER_PIXEL;
+          if (out32[dst + 1] === 0) out32[dst + 1] = BORDER_PIXEL;
+          if (out32[dst - maskW] === 0) out32[dst - maskW] = BORDER_PIXEL;
+          if (out32[dst + maskW] === 0) out32[dst + maskW] = BORDER_PIXEL;
+        }
+      }
+    }
+    mctx.putImageData(img, 0, 0);
+
+    let originX = clickX;
+    let originY = clickY;
+    if (this.tiledMode !== "off") {
+      const wrapped = wrapTilePoint(
+        Math.floor(clickX),
+        Math.floor(clickY),
+        docW,
+        docH,
+        this.tiledMode
+      );
+      originX = wrapped.x + 0.5;
+      originY = wrapped.y + 0.5;
+    }
+
+    this.layerPickFlash = {
+      maskCanvas,
+      bboxX: minX - 1,
+      bboxY: minY - 1,
+      bboxW: maskW,
+      bboxH: maskH,
+      originX,
+      originY,
+      baseRgb: lift(0.32),
+      edgeRgb: lift(0.54),
+      coreRgb: lift(0.84),
+      progress: 0,
+    };
+
+    const durationMs = 480;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = (now - start) / durationMs;
+      if (t >= 1 || !this.layerPickFlash) {
+        this.stopLayerPickFlash();
+        this.scheduleRender();
+        return;
+      }
+      this.layerPickFlash.progress = t;
+      this.scheduleRender();
+      this.layerPickFlashRafId = requestAnimationFrame(step);
+    };
+    this.scheduleRender();
+    this.layerPickFlashRafId = requestAnimationFrame(step);
+  }
+
+  private stopLayerPickFlash(): void {
+    if (this.layerPickFlashRafId !== 0) {
+      cancelAnimationFrame(this.layerPickFlashRafId);
+      this.layerPickFlashRafId = 0;
+    }
+    this.layerPickFlash = null;
+    this.layerPickScratchCanvas = null;
+  }
+
+  private renderLayerPickFlash(
+    ctx: CanvasRenderingContext2D,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number,
+    surroundingTiles: ReadonlyArray<{ tx: number; ty: number }>,
+    tileAlpha: number
+  ): void {
+    const flash = this.layerPickFlash;
+    if (!flash) return;
+
+    const t = flash.progress;
+    // Quick soft attack with silky smooth ease-out fade
+    const attack = Math.min(1, t / 0.16);
+    const release = 1 - Math.max(0, (t - 0.16) / 0.84);
+    const env = attack * (release * release * (3 - 2 * release));
+    if (env <= 0.002) return;
+
+    // Smooth radial bloom expanding outward from the click point
+    const expand = 1 - Math.pow(1 - t, 2.4);
+
+    // Alpha is applied on top of maskCanvas (contour = 1.0, interior = 0.24)
+    const baseA = 0.24 * env;
+    const edgeA = 0.36 * env;
+    const coreA = 0.66 * env;
+    const [br, bg, bb] = flash.baseRgb;
+    const [er, eg, eb] = flash.edgeRgb;
+    const [cr, cg, cb] = flash.coreRgb;
+
+    const drawOne = (ox: number, oy: number, tileOpacity: number) => {
+      const sx = ox + flash.bboxX * this.zoom;
+      const sy = oy + flash.bboxY * this.zoom;
+      const sw = flash.bboxW * this.zoom;
+      const sh = flash.bboxH * this.zoom;
+
+      const vx = Math.max(0, Math.floor(sx));
+      const vy = Math.max(0, Math.floor(sy));
+      const vx2 = Math.min(this.viewWidth, Math.ceil(sx + sw));
+      const vy2 = Math.min(this.viewHeight, Math.ceil(sy + sh));
+      const vw = vx2 - vx;
+      const vh = vy2 - vy;
+      if (vw <= 0 || vh <= 0) return;
+
+      const needW = Math.max(1, Math.ceil(vw * this.dpr));
+      const needH = Math.max(1, Math.ceil(vh * this.dpr));
+      if (!this.layerPickScratchCanvas) {
+        this.layerPickScratchCanvas = document.createElement("canvas");
+      }
+      const scratch = this.layerPickScratchCanvas;
+      if (scratch.width < needW) scratch.width = needW;
+      if (scratch.height < needH) scratch.height = needH;
+      const sctx = scratch.getContext("2d");
+      if (!sctx) return;
+
+      sctx.save();
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.globalCompositeOperation = "source-over";
+      sctx.globalAlpha = 1;
+      sctx.clearRect(0, 0, needW, needH);
+      sctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      sctx.imageSmoothingEnabled = false;
+      sctx.drawImage(flash.maskCanvas, sx - vx, sy - vy, sw, sh);
+
+      // Single-pass source-in shades both the 1-canvas-px outer contour and faint interior
+      // with a soft radial bloom expanding from the exact click position
+      sctx.globalCompositeOperation = "source-in";
+      const cx = sx + (flash.originX - flash.bboxX) * this.zoom;
+      const cy = sy + (flash.originY - flash.bboxY) * this.zoom;
+      const dxMax = Math.max(Math.abs(cx - sx), Math.abs(sx + sw - cx));
+      const dyMax = Math.max(Math.abs(cy - sy), Math.abs(sy + sh - cy));
+      const maxR = Math.max(18, Math.hypot(dxMax, dyMax));
+      const crestR = expand * maxR * 1.15;
+      const outerR = Math.max(20, crestR + Math.max(22, maxR * 0.42));
+
+      const peakPos = Math.max(0.05, Math.min(0.85, crestR / outerR));
+      const innerPos = Math.max(0, peakPos - 0.34);
+      const outerPos = Math.min(1, peakPos + 0.32);
+
+      const lcx = cx - vx;
+      const lcy = cy - vy;
+      const grad = sctx.createRadialGradient(lcx, lcy, 0, lcx, lcy, outerR);
+      grad.addColorStop(0, `rgba(${br}, ${bg}, ${bb}, ${baseA.toFixed(4)})`);
+      if (innerPos > 0.001) {
+        grad.addColorStop(innerPos, `rgba(${br}, ${bg}, ${bb}, ${baseA.toFixed(4)})`);
+      }
+      grad.addColorStop(peakPos, `rgba(${cr}, ${cg}, ${cb}, ${coreA.toFixed(4)})`);
+      if (outerPos < 0.999) {
+        grad.addColorStop(outerPos, `rgba(${er}, ${eg}, ${eb}, ${edgeA.toFixed(4)})`);
+      }
+      grad.addColorStop(1, `rgba(${br}, ${bg}, ${bb}, ${baseA.toFixed(4)})`);
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, vw, vh);
+      sctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = tileOpacity;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        scratch,
+        0,
+        0,
+        needW,
+        needH,
+        vx,
+        vy,
+        needW / this.dpr,
+        needH / this.dpr
+      );
+      ctx.restore();
+    };
+
+    drawOne(drawX, drawY, 1);
+    if (surroundingTiles.length > 0 && tileAlpha > 0) {
+      for (const tile of surroundingTiles) {
+        drawOne(drawX + tile.tx * drawW, drawY + tile.ty * drawH, tileAlpha);
+      }
+    }
   }
 
   private stopGoldenShimmer(): void {

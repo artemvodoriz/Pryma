@@ -383,7 +383,8 @@ pub fn run() {
       diagnostics::log_client_event,
       diagnostics::record_heartbeat,
       diagnostics::get_pending_crash_report,
-      diagnostics::dismiss_pending_crash_report
+      diagnostics::dismiss_pending_crash_report,
+      diagnostics::create_issue_report
     ])
     .on_window_event(|window, event| {
       if let tauri::WindowEvent::CloseRequested { api, .. } = event {

@@ -20,7 +20,7 @@ import {
   type FxPadding,
 } from "./fxFilters";
 import { applyNodeStyles, hasEnabledStyles } from "./fxStyles";
-import { hashUint32Array } from "./pixelBlobCodec";
+import { uint32ArraysEqual } from "./pixelBlobCodec";
 import {
   getEffectiveNodeGradientMaps,
   getEffectiveNodeHsb,
@@ -351,11 +351,39 @@ function applyNodeAdjustments(
 
 interface FxFilterCacheEntry {
   key: string;
-  srcHash: number;
+  srcSnapshot: Uint32Array;
   output: Uint32Array;
+  bytes: number;
 }
 
+const MAX_FX_FILTER_CACHE_ENTRIES = 64;
+const MAX_FX_FILTER_CACHE_BYTES = 128 * 1024 * 1024;
 const fxFilterCache = new Map<string, FxFilterCacheEntry>();
+let fxFilterCacheBytes = 0;
+
+function deleteFxCacheEntry(nodeId: string): void {
+  const prev = fxFilterCache.get(nodeId);
+  if (!prev) return;
+  fxFilterCacheBytes -= prev.bytes;
+  fxFilterCache.delete(nodeId);
+}
+
+function setFxCacheEntry(nodeId: string, entry: FxFilterCacheEntry): void {
+  deleteFxCacheEntry(nodeId);
+  while (
+    fxFilterCache.size > 0 &&
+    (fxFilterCache.size >= MAX_FX_FILTER_CACHE_ENTRIES ||
+      fxFilterCacheBytes + entry.bytes > MAX_FX_FILTER_CACHE_BYTES)
+  ) {
+    const oldestKey = fxFilterCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteFxCacheEntry(oldestKey);
+  }
+  if (entry.bytes <= MAX_FX_FILTER_CACHE_BYTES) {
+    fxFilterCache.set(nodeId, entry);
+    fxFilterCacheBytes += entry.bytes;
+  }
+}
 
 function buildFxFilterKey(
   base: DocumentNode,
@@ -482,11 +510,16 @@ function renderNodeWithFilters(
     );
   }
 
-  const srcHash = hashUint32Array(extBuf);
   const cached = fxFilterCache.get(base.id);
-  if (cached && cached.key === key && cached.srcHash === srcHash) {
+  if (cached && cached.key === key && uint32ArraysEqual(cached.srcSnapshot, extBuf)) {
+    // Refresh insertion order for LRU eviction.
+    fxFilterCache.delete(base.id);
+    fxFilterCache.set(base.id, cached);
     return cached.output;
   }
+
+  // Capture the exact pre-FX source pixels so every edit or undo invalidates the cache.
+  const srcSnapshot = new Uint32Array(extBuf);
 
   applyNodeFilters(extBuf, extW, extH, base.fx);
   applyNodeAdjustments(extBuf, extW, effLevels, effHsb, gradMaps);
@@ -497,10 +530,12 @@ function renderNodeWithFilters(
     extractCenterWindow(extBuf, extW, outBuf, width, height, pad);
   }
 
-  if (fxFilterCache.size > 128) {
-    fxFilterCache.clear();
-  }
-  fxFilterCache.set(base.id, { key, srcHash, output: outBuf });
+  setFxCacheEntry(base.id, {
+    key,
+    srcSnapshot,
+    output: outBuf,
+    bytes: srcSnapshot.byteLength + outBuf.byteLength,
+  });
   return outBuf;
 }
 

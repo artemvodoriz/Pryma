@@ -39,7 +39,7 @@ jobs:
               {
                 id: "macos-x64",
                 label: "macOS Intel",
-                os: "macos-15",
+                os: "macos-15-intel",
                 target: "x86_64-apple-darwin",
                 args: "--target x86_64-apple-darwin",
                 bundle_dir: "src-tauri/target/x86_64-apple-darwin/release/bundle"
@@ -70,6 +70,7 @@ jobs:
   build-preview:
     name: Preview (${{ matrix.label }})
     needs: prepare
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -93,6 +94,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.target || 'native' }}
 
       - name: Install Linux Tauri dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -108,6 +110,7 @@ jobs:
 
       - name: Build Tauri bundle (no release published)
         env:
+          CI: true
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build ${{ matrix.args }}

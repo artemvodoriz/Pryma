@@ -440,11 +440,16 @@ export const GUIDE_BLACK = "#000000";
 
 let activeUiColorScheme: UiColorScheme = "pastel";
 
+export interface ViewportPrefs {
+  highlightPickedLayer: boolean;
+}
+
 export const STORAGE_ONION_SKIN_KEY = "pryma:onion-skin-prefs";
 export const STORAGE_TIMELINE_HEIGHT_KEY = "pryma:timeline-height";
 export const STORAGE_TIMELINE_TRACKS_WIDTH_KEY = "pryma:timeline-tracks-width";
 export const STORAGE_PRESSURE_PREFS_KEY = "pryma:pressure-prefs";
 export const STORAGE_PREVIEW_PREFS_KEY = "pryma:preview-window-prefs";
+export const STORAGE_VIEWPORT_PREFS_KEY = "pryma:viewport-prefs";
 
 export const ONION_SKIN_COLOR_PAIRS: Record<
   OnionSkinColorPreset,
@@ -489,6 +494,32 @@ export function getOnionSkinPrefs(): OnionSkinPrefs {
 export function setOnionSkinPrefs(prefs: OnionSkinPrefs): void {
   try {
     localStorage.setItem(STORAGE_ONION_SKIN_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getViewportPrefs(): ViewportPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_VIEWPORT_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ViewportPrefs>;
+      return {
+        highlightPickedLayer:
+          typeof parsed.highlightPickedLayer === "boolean"
+            ? parsed.highlightPickedLayer
+            : true,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { highlightPickedLayer: true };
+}
+
+export function setViewportPrefs(prefs: ViewportPrefs): void {
+  try {
+    localStorage.setItem(STORAGE_VIEWPORT_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // ignore storage errors
   }
@@ -1586,6 +1617,7 @@ export interface CoreEventMap {
     enabledTrackIds: string[];
   };
   "settings:onion-skin-changed": OnionSkinPrefs;
+  "settings:viewport-changed": ViewportPrefs;
   "timeline:toggle-play": Record<string, never>;
   "timeline:clone-layer": { layerId: string };
   "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };

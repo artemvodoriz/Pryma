@@ -37,6 +37,7 @@ jobs:
   build-and-upload:
     name: Build (${{ matrix.label }})
     needs: verify-version
+    timeout-minutes: 30
     permissions:
       contents: write
     strategy:
@@ -48,7 +49,7 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
           - label: macOS Intel
-            platform: macos-15
+            platform: macos-15-intel
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
           - label: Windows x64
@@ -79,6 +80,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.target || 'native' }}
 
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -134,6 +136,7 @@ jobs:
       - name: Build and upload Tauri release artifacts
         uses: tauri-apps/tauri-action@v0
         env:
+          CI: true
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

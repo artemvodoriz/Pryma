@@ -19,17 +19,21 @@ import { STORAGE_SHOW_SYSTEM_FONTS_KEY } from "./fontRegistry";
 import {
   getOnionSkinPrefs,
   getUiColors,
+  getViewportPrefs,
   ONION_SKIN_COLOR_PAIRS,
   setOnionSkinPrefs,
+  setViewportPrefs,
   STORAGE_ONION_SKIN_KEY,
   STORAGE_PRESSURE_PREFS_KEY,
   STORAGE_PREVIEW_PREFS_KEY,
   STORAGE_TIMELINE_HEIGHT_KEY,
   STORAGE_TIMELINE_TRACKS_WIDTH_KEY,
+  STORAGE_VIEWPORT_PREFS_KEY,
   type Handedness,
   type OnionSkinColorPreset,
   type OnionSkinRange,
   type UiColorScheme,
+  type ViewportPrefs,
 } from "./types";
 import {
   attachFloatingWindowDrag,
@@ -39,7 +43,14 @@ import {
   hasBlockingModalOpen,
 } from "./uiWidgets";
 
-export type SettingsTabId = "general" | "animation" | "fonts" | "hotkeys" | "modules" | "about";
+export type SettingsTabId =
+  | "general"
+  | "viewport"
+  | "animation"
+  | "fonts"
+  | "hotkeys"
+  | "modules"
+  | "about";
 
 const STORAGE_LANG_KEY = "pryma:language";
 
@@ -60,6 +71,7 @@ const EXPORTABLE_SETTINGS_KEYS = [
   STORAGE_ONION_SKIN_KEY,
   STORAGE_PRESSURE_PREFS_KEY,
   STORAGE_PREVIEW_PREFS_KEY,
+  STORAGE_VIEWPORT_PREFS_KEY,
   STORAGE_SHOW_SYSTEM_FONTS_KEY,
 ] as const;
 
@@ -74,7 +86,7 @@ const CATEGORY_ORDER: HotkeyCategory[] = [
 ];
 
 /**
- * Application Settings modal with side tabs: General, Hotkeys, and Modules.
+ * Application Settings modal with side tabs: General, Viewport, Animation, Fonts, Hotkeys, Modules, and About.
  */
 export class SettingsModal {
   private overlayEl: HTMLElement | null = null;
@@ -117,6 +129,7 @@ export class SettingsModal {
 
     const tabs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "General" },
+      { id: "viewport", label: "Viewport" },
       { id: "animation", label: "Animation" },
       { id: "fonts", label: "Fonts" },
       { id: "hotkeys", label: "Hotkeys" },
@@ -209,6 +222,8 @@ export class SettingsModal {
     this.contentEl.innerHTML = "";
     if (this.activeTab === "general") {
       this.renderGeneralTab();
+    } else if (this.activeTab === "viewport") {
+      this.renderViewportTab();
     } else if (this.activeTab === "animation") {
       this.renderAnimationTab();
     } else if (this.activeTab === "fonts") {
@@ -658,6 +673,7 @@ export class SettingsModal {
       const nextHand = localStorage.getItem("pryma:handedness");
       this.hub.setHandedness(nextHand === "left" ? "left" : "right");
       this.hub.events.emit("settings:onion-skin-changed", getOnionSkinPrefs());
+      this.hub.events.emit("settings:viewport-changed", getViewportPrefs());
 
       const hasDirty = this.hub.doc.getTabs().some((t) => t.dirty);
       if (!hasDirty) {
@@ -669,6 +685,38 @@ export class SettingsModal {
     } catch {
       statusEl.textContent = "Invalid JSON settings file.";
     }
+  }
+
+  private renderViewportTab(): void {
+    const current = getViewportPrefs();
+
+    const updatePrefs = (patch: Partial<ViewportPrefs>) => {
+      const next: ViewportPrefs = { ...getViewportPrefs(), ...patch };
+      setViewportPrefs(next);
+      this.hub.events.emit("settings:viewport-changed", next);
+    };
+
+    const block = document.createElement("div");
+    block.className = "pryma-modal-field is-stacked";
+    const header = document.createElement("span");
+    header.textContent = "Layer Picking";
+
+    const flashSwitch = createToggleSwitch({
+      label: "Highlight Picked Layer",
+      checked: current.highlightPickedLayer,
+      title: "Briefly show a soft radial glow from the click point and a 1px canvas-pixel outline tinted with the layer's dominant color",
+      onChange: (checked) => {
+        updatePrefs({ highlightPickedLayer: checked });
+      },
+    });
+
+    const desc = document.createElement("div");
+    desc.className = "pryma-settings-desc";
+    desc.textContent =
+      "Briefly show a soft radial glow from the click point and a subtle 1px canvas-pixel outline tinted with the dominant color of the layer selected with Opt+Cmd+Click.";
+
+    block.append(header, flashSwitch.row, desc);
+    this.contentEl.append(block);
   }
 
   private renderAnimationTab(): void {

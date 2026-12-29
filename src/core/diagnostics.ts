@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { showConfirmDialog } from "./confirmDialog";
+import { hasBlockingModalOpen } from "./uiWidgets";
 import type { PrymaHub } from "./Hub";
 import type { DocumentNode } from "./types";
 
 export type DiagLevel = "info" | "warn" | "error" | "fatal";
 
+interface RecoverableErrorPayload {
+  source: string;
+  summary: string;
+  details: string;
+}
+
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const ISSUE_PROMPT_DELAY_MS = 1_200;
+const ISSUE_PROMPT_RETRY_MS = 2_500;
 const MAX_ARG_LEN = 1200;
 
 let initialized = false;
@@ -14,6 +24,13 @@ let lastAction = "startup";
 let currentTool = "none";
 let heartbeatTimerId: number | null = null;
 let crashPromptTimerId: number | null = null;
+let issuePromptTimerId: number | null = null;
+let issuePromptOpen = false;
+let pointerDown = false;
+let recoverableUnlisten: UnlistenFn | null = null;
+let pointerListenersAttached = false;
+const shownIssueKeys = new Set<string>();
+const pendingIssueQueue: RecoverableErrorPayload[] = [];
 let hubUnsubscribers: Array<() => void> = [];
 
 function isTauriRuntime(): boolean {
@@ -248,6 +265,21 @@ export function attachHubDiagnostics(hub: PrymaHub): () => void {
 
   // Prompt the user once after startup if the previous session crashed.
   if (isTauriRuntime()) {
+    attachPointerTracking();
+    void listen<RecoverableErrorPayload>("diagnostics:recoverable-error", (event) => {
+      enqueueRecoverableError(event.payload);
+    })
+      .then((unlisten) => {
+        if (heartbeatTimerId === null) {
+          unlisten();
+          return;
+        }
+        recoverableUnlisten = unlisten;
+      })
+      .catch(() => {
+        // Ignore listener setup failures so diagnostics never disrupt the editor.
+      });
+
     crashPromptTimerId = window.setTimeout(() => {
       crashPromptTimerId = null;
       void promptPendingCrashReport();
@@ -255,6 +287,89 @@ export function attachHubDiagnostics(hub: PrymaHub): () => void {
   }
 
   return detachHubDiagnostics;
+}
+
+function handlePointerDown(): void {
+  pointerDown = true;
+}
+
+function handlePointerUp(): void {
+  pointerDown = false;
+}
+
+function attachPointerTracking(): void {
+  if (pointerListenersAttached || typeof window === "undefined") return;
+  pointerListenersAttached = true;
+  window.addEventListener("pointerdown", handlePointerDown, true);
+  window.addEventListener("pointerup", handlePointerUp, true);
+  window.addEventListener("pointercancel", handlePointerUp, true);
+}
+
+function detachPointerTracking(): void {
+  if (!pointerListenersAttached || typeof window === "undefined") return;
+  pointerListenersAttached = false;
+  pointerDown = false;
+  window.removeEventListener("pointerdown", handlePointerDown, true);
+  window.removeEventListener("pointerup", handlePointerUp, true);
+  window.removeEventListener("pointercancel", handlePointerUp, true);
+}
+
+function enqueueRecoverableError(payload: RecoverableErrorPayload): void {
+  const key = `${payload.source}:${payload.summary}`;
+  if (shownIssueKeys.has(key)) return;
+  shownIssueKeys.add(key);
+  pendingIssueQueue.push(payload);
+  scheduleIssuePrompt(ISSUE_PROMPT_DELAY_MS);
+}
+
+function scheduleIssuePrompt(delayMs: number): void {
+  if (issuePromptTimerId !== null || issuePromptOpen || pendingIssueQueue.length === 0) {
+    return;
+  }
+  issuePromptTimerId = window.setTimeout(() => {
+    issuePromptTimerId = null;
+    void promptNextRecoverableError();
+  }, delayMs);
+}
+
+async function promptNextRecoverableError(): Promise<void> {
+  if (issuePromptOpen || pendingIssueQueue.length === 0) return;
+  if (pointerDown || hasBlockingModalOpen()) {
+    scheduleIssuePrompt(ISSUE_PROMPT_RETRY_MS);
+    return;
+  }
+
+  const next = pendingIssueQueue.shift();
+  if (!next) return;
+
+  issuePromptOpen = true;
+  try {
+    const choice = await showConfirmDialog({
+      title: "Unexpected Error Caught",
+      message: `Pryma ran into an unexpected issue (${next.summary}), but kept working safely. Would you like to prepare a bug report to send to me?`,
+      buttons: [
+        { id: "dismiss", label: "Not Now" },
+        { id: "report", label: "Prepare Report", variant: "primary" },
+      ],
+      cancelId: "dismiss",
+      focusId: "report",
+    });
+    if (choice === "report") {
+      const reportPath = await invoke<string>("create_issue_report", {
+        source: next.source,
+        summary: next.summary,
+        details: next.details,
+      });
+      await invoke("reveal_in_file_manager", { path: reportPath });
+    }
+  } catch {
+    // Ignore errors so diagnostics never block the editor.
+  } finally {
+    issuePromptOpen = false;
+    if (pendingIssueQueue.length > 0) {
+      scheduleIssuePrompt(ISSUE_PROMPT_DELAY_MS);
+    }
+  }
 }
 
 async function promptPendingCrashReport(): Promise<void> {
@@ -286,6 +401,15 @@ export function detachHubDiagnostics(): void {
     window.clearTimeout(crashPromptTimerId);
     crashPromptTimerId = null;
   }
+  if (issuePromptTimerId !== null) {
+    window.clearTimeout(issuePromptTimerId);
+    issuePromptTimerId = null;
+  }
+  if (recoverableUnlisten !== null) {
+    recoverableUnlisten();
+    recoverableUnlisten = null;
+  }
+  detachPointerTracking();
   if (heartbeatTimerId !== null) {
     window.clearInterval(heartbeatTimerId);
     heartbeatTimerId = null;

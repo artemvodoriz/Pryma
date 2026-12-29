@@ -482,6 +482,74 @@ pub fn log(level: &str, source: &str, message: &str) {
   }
 }
 
+#[derive(Clone, serde::Serialize)]
+struct RecoverableErrorPayload {
+  source: String,
+  summary: String,
+  details: String,
+}
+
+/// Emits a one-off recoverable error notification to the frontend so the user
+/// can choose to export and share a ready-to-send issue report.
+pub fn emit_recoverable_error(
+  window: &tauri::WebviewWindow,
+  source: &str,
+  summary: &str,
+  details: &str,
+) {
+  use tauri::Emitter;
+  let _ = window.emit(
+    "diagnostics:recoverable-error",
+    RecoverableErrorPayload {
+      source: source.to_string(),
+      summary: summary.to_string(),
+      details: details.to_string(),
+    },
+  );
+}
+
+fn build_issue_report(source: &str, summary: &str, details: &str) -> Result<String, String> {
+  let log_dir = {
+    let lock = STATE
+      .get()
+      .ok_or_else(|| "Diagnostics are not initialized".to_string())?;
+    let state = lock
+      .lock()
+      .map_err(|_| "Diagnostics state lock failed".to_string())?;
+    state.log_dir.clone()
+  };
+
+  let reports_dir = log_dir.join(REPORTS_DIR_NAME);
+  fs::create_dir_all(&reports_dir).map_err(|e| format!("Failed to create reports directory: {e}"))?;
+
+  let log_tail = read_log_tail(&log_dir, MAX_TAIL_LINES);
+  let mut out = String::new();
+  out.push_str("=== PRYMA ISSUE REPORT (RECOVERED ERROR) ===\n");
+  out.push_str(&format!("generated_at: {}\n", format_utc_timestamp()));
+  out.push_str(&format!("version: {}\n", env!("CARGO_PKG_VERSION")));
+  out.push_str(&format!(
+    "platform: {} / {}\n\n",
+    std::env::consts::OS,
+    std::env::consts::ARCH
+  ));
+  out.push_str("--- ERROR DETAILS ---\n");
+  out.push_str(&format!("source: {source}\n"));
+  out.push_str(&format!("summary: {summary}\n"));
+  out.push_str(&format!("details: {details}\n\n"));
+
+  if !log_tail.is_empty() {
+    out.push_str("--- RECENT PRYMA LOG (LAST LINES) ---\n");
+    out.push_str(&log_tail);
+    out.push('\n');
+  }
+
+  let report_name = format!("Pryma-issue-{}.txt", format_compact_utc_timestamp());
+  let report_path = reports_dir.join(report_name);
+  fs::write(&report_path, out.as_bytes())
+    .map_err(|e| format!("Failed to write issue report: {e}"))?;
+  Ok(report_path.to_string_lossy().to_string())
+}
+
 /// Marks the active session as cleanly exited and removes the crash-detection marker.
 pub fn mark_clean_exit(reason: &str) {
   let Some(lock) = STATE.get() else {
@@ -534,4 +602,13 @@ pub fn dismiss_pending_crash_report() {
       state.pending_crash_report = None;
     }
   }
+}
+
+#[tauri::command]
+pub fn create_issue_report(
+  source: String,
+  summary: String,
+  details: String,
+) -> Result<String, String> {
+  build_issue_report(&source, &summary, &details)
 }
