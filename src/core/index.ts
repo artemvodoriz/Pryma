@@ -241,7 +241,6 @@ export {
   getNodeFxList,
   groupFxByCategory,
   hasEnabledFx,
-  migrateLegacyFx,
   upsertLegacyAdjustmentInFx,
 } from "./fxOps";
 export {

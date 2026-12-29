@@ -1,26 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  decodeWebpPacket,
   detectRasterMediaFormat,
-  extractFileNameBase,
-  getPathDirName,
   isTauriRuntime,
-  loadExternalRasterMedia,
-  readBinaryFile,
   type SmartObjectFormat,
 } from "../../core";
-
-export {
-  decodeWebpPacket,
-  extractFileNameBase,
-  isTauriRuntime,
-  loadExternalRasterMedia,
-  readBinaryFile,
-};
-
-export function getDirName(path: string): string {
-  return getPathDirName(path);
-}
 
 export function detectSmartObjectFormat(filePath: string): SmartObjectFormat | null {
   if (filePath.toLowerCase().endsWith(".pryma")) return "pryma";

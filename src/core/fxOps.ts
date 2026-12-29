@@ -157,40 +157,6 @@ export function getNodeFxList(node: Pick<DocumentNode, "fx" | "levels" | "hsb">)
 }
 
 /**
- * Normalizes a serialized FX list together with legacy `levels` / `hsb` fields
- * so old `.pryma` documents seamlessly populate `node.fx`.
- */
-export function migrateLegacyFx(
-  fx: LayerFxItem[] | undefined,
-  levels: LevelsEffect | undefined,
-  hsb: HsbEffect | undefined
-): LayerFxItem[] | undefined {
-  if (Array.isArray(fx) && fx.length > 0) {
-    return fx.map((item) => cloneFxItem(item));
-  }
-  const migrated: LayerFxItem[] = [];
-  if (levels && !isLevelsDefault(levels)) {
-    migrated.push({
-      id: generateFxId("levels"),
-      category: "adjustment",
-      kind: "levels",
-      enabled: true,
-      params: { ...levels },
-    });
-  }
-  if (hsb && !isHsbDefault(hsb)) {
-    migrated.push({
-      id: generateFxId("hsb"),
-      category: "adjustment",
-      kind: "hsb",
-      enabled: true,
-      params: { ...hsb },
-    });
-  }
-  return migrated.length > 0 ? migrated : undefined;
-}
-
-/**
  * Returns the effective Levels adjustment for compositing, honoring `enabled` in `node.fx`.
  */
 export function getEffectiveNodeLevels(

@@ -41,9 +41,8 @@ import {
 type NewCanvasBg = "transparent" | "white" | "black" | "gray";
 
 /**
- * File module: New Canvas dialog, Open / Save .pryma projects via Tauri FS
- * (with web download/upload fallback), native macOS File menu integration,
- * and Windows/Linux top menubar dropdown.
+ * File module: New Canvas dialog, Open / Save .pryma projects via Tauri FS,
+ * native macOS File menu integration, and Windows/Linux top menubar dropdown.
  */
 export class FileModule implements PrymaModule {
   readonly id = "mod-file";

@@ -16,13 +16,17 @@ import {
   countSmartSourceInstances,
   createDefaultSmartObjectInstance,
   evaluateTimelineOverrides,
+  extractFileNameBase,
   extractWindowFromUnified,
   getIconSvg,
   isSmartObjectLayer,
+  isTauriRuntime,
+  loadExternalRasterMedia,
   MAX_SMART_OBJECT_DEPTH,
   packRgba,
   rasterizeShapeLayerData,
   rasterizeTextLayerData,
+  readBinaryFile,
   resampleSmartBuffer,
   resolveRelativePath,
   resolveSmartObjectFrameBounds,
@@ -51,10 +55,6 @@ import {
 } from "../../core";
 import {
   detectSmartObjectFormat,
-  extractFileNameBase,
-  isTauriRuntime,
-  loadExternalRasterMedia,
-  readBinaryFile,
   statFile,
 } from "./externalMediaLoader";
 import { SmartObjectPanelController } from "./SmartObjectPanelController";

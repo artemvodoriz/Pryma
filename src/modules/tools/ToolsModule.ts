@@ -18,6 +18,7 @@ import {
   extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
+  getIconSvg,
   getLayerSelectionMask,
   getSymmetrySectorIndex,
   getTiledRangeBounds,
@@ -81,7 +82,6 @@ import {
 import { HotkeyController } from "./HotkeyController";
 import { ShapeToolsController } from "./ShapeToolsController";
 import { ShapesPanelController } from "./ShapesPanelController";
-import { getToolIconSvg } from "./toolIcons";
 import {
   bresenhamLine,
   collectMatchedRgbIndices,
@@ -429,7 +429,7 @@ export class ToolsModule implements PrymaModule {
       btn.className = MIRRORABLE_TOOL_ICONS.has(def.id)
         ? "pryma-tool-btn is-mirrorable"
         : "pryma-tool-btn";
-      if (getToolIconSvg(def.id as IconId)) {
+      if (getIconSvg(def.id as IconId)) {
         setIcon(btn, def.id as IconId);
       } else {
         btn.textContent = def.badge;

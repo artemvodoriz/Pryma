@@ -151,7 +151,7 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     description: "EventBus and input diagnostic panel for troubleshooting.",
     builtin: true,
     locked: false,
-    defaultEnabled: false,
+    defaultEnabled: true,
   },
 };
 

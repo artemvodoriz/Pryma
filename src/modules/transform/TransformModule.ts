@@ -2,6 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import {
   applyHomography,
   attachLabelScrub,
+  buildCrispStructure,
+  buildRotSpriteBuffer,
   buildUnifiedLayerBuffer,
   cloneLayerOverscan,
   cloneShapeItem,
@@ -44,6 +46,11 @@ import {
   rasterizeShapeLayerData,
   rasterizeWarpUvField,
   refineWarpInverse,
+  renderCrispRegion,
+  resampleSmartBuffer,
+  sampleBicubic,
+  sampleBilinear,
+  sampleRotSpriteMode,
   setIcon,
   showConfirmDialog,
   snapHandleVector45,
@@ -59,6 +66,7 @@ import {
   wrapTileCoord,
   wrapTilePoint,
   type Command,
+  type CrispStructure,
   type GuideLine,
   type LayerNode,
   type SelectDropdownHandle,
@@ -66,6 +74,7 @@ import {
   type PackedColor,
   type PrymaHub,
   type PrymaModule,
+  type RotSpriteBuffer,
   type ShapeItem,
   type ShapeLayerData,
   type ShapeVec2,
@@ -83,17 +92,6 @@ import {
   type WarpHandleKey,
   type WarpMeshData,
 } from "../../core";
-import {
-  buildCrispStructure,
-  buildRotSpriteBuffer,
-  renderCrispRegion,
-  resampleSmartBuffer,
-  sampleBicubic,
-  sampleBilinear,
-  sampleRotSpriteMode,
-  type CrispStructure,
-  type RotSpriteBuffer,
-} from "./rotSprite";
 
 type TransformSamplingMode =
   | "crisp"

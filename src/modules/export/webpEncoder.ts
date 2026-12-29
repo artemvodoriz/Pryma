@@ -133,51 +133,27 @@ export async function encodeWebp(
   const bg = (options.bgColor ?? 0xff000000) >>> 0;
   const rawRgba = packFramesRgba(merged, width, height, options.transparent, bg);
 
-  if (isTauriEnv()) {
-    const meta = {
-      width,
-      height,
-      loopCount: options.loop === "once" ? 1 : 0,
-      transparent: options.transparent,
-      bgColor: options.transparent
-        ? [0, 0, 0, 0]
-        : [bg & 0xff, (bg >>> 8) & 0xff, (bg >>> 16) & 0xff, 255],
-      delaysMs: merged.map((m) => m.delayMs),
-    };
-    const buf = await invoke<ArrayBuffer | Uint8Array>(
-      "encode_animated_webp",
-      rawRgba,
-      {
-        headers: {
-          "x-pryma-webp-meta": encodeURIComponent(JSON.stringify(meta)),
-        },
-      }
-    );
-    return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (!isTauriEnv()) {
+    throw new Error("WebP export requires the desktop app");
   }
-
-  // Browser-only fallback supports static single-frame WebP when supported by the engine.
-  if (merged.length > 1) {
-    throw new Error("Animated WebP export requires the desktop app");
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    throw new Error("Failed to acquire 2D canvas context");
-  }
-  ctx.imageSmoothingEnabled = false;
-  ctx.putImageData(
-    new ImageData(new Uint8ClampedArray(rawRgba), width, height),
-    0,
-    0
+  const meta = {
+    width,
+    height,
+    loopCount: options.loop === "once" ? 1 : 0,
+    transparent: options.transparent,
+    bgColor: options.transparent
+      ? [0, 0, 0, 0]
+      : [bg & 0xff, (bg >>> 8) & 0xff, (bg >>> 16) & 0xff, 255],
+    delaysMs: merged.map((m) => m.delayMs),
+  };
+  const buf = await invoke<ArrayBuffer | Uint8Array>(
+    "encode_animated_webp",
+    rawRgba,
+    {
+      headers: {
+        "x-pryma-webp-meta": encodeURIComponent(JSON.stringify(meta)),
+      },
+    }
   );
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), "image/webp", 1)
-  );
-  if (!blob || blob.type !== "image/webp") {
-    throw new Error("WebP encoding is not supported in this browser");
-  }
-  return new Uint8Array(await blob.arrayBuffer());
+  return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
 }

@@ -8,10 +8,10 @@ import {
   compressBytes,
   decodePixelBlob,
   decompressBytes,
+  deriveLegacyAdjustmentsFromFx,
   detectCompressionMethod,
   encodePixelBlob,
   hashUint32Array,
-  migrateLegacyFx,
   normalizeColorHistory,
   normalizeExportCropZone,
   normalizeExportZoneSettings,
@@ -139,8 +139,8 @@ interface SerializedFolder {
 
 type SerializedNode = SerializedLayer | SerializedFolder;
 
-interface PrymaManifestV1 {
-  prymaVersion: 1 | 2;
+interface PrymaManifest {
+  prymaVersion: 2;
   id: string;
   name: string;
   width: number;
@@ -566,7 +566,7 @@ export async function serializePrymaDocument(
     }
   }
 
-  const manifest: PrymaManifestV1 = {
+  const manifest: PrymaManifest = {
     prymaVersion: PRYM_VERSION_2,
     id: state.id,
     name: state.name,
@@ -714,46 +714,7 @@ export async function deserializePrymaDocument(
     return deserializePrymaV2(bytes);
   }
 
-  const raw = await decompressGzipIfNeeded(bytes);
-  const text = new TextDecoder().decode(raw);
-  const parsed = JSON.parse(text) as PrymaManifestV1;
-
-  if (parsed.prymaVersion !== 1) {
-    throw new Error(`Unsupported .pryma version: ${String(parsed.prymaVersion)}`);
-  }
-
-  const expectedLen = parsed.width * parsed.height;
-  return {
-    id: parsed.id || crypto.randomUUID(),
-    name: parsed.name || "Untitled",
-    width: parsed.width,
-    height: parsed.height,
-    nodes: parsed.nodes.map((n) =>
-      deserializeNode(n, expectedLen, undefined, parsed.width, parsed.height)
-    ),
-    activeNodeId: parsed.activeNodeId ?? null,
-    selectionMask: new Uint8Array(expectedLen),
-    hasSelection: false,
-    selectionBounds: null,
-    primaryColor: parsed.primaryColor >>> 0,
-    secondaryColor: parsed.secondaryColor >>> 0,
-    colorHistory: normalizeColorHistory(parsed.colorHistory),
-    tabColor: typeof parsed.tabColor === "string" ? parsed.tabColor : null,
-    camera: normalizeCamera(parsed.camera),
-    rulers: normalizeRulerSettings(parsed.rulers),
-    timeline: normalizeTimelineData(parsed.timeline),
-    references: normalizeReferences(parsed.references),
-    symmetry: normalizeSymmetryState(parsed.symmetry),
-    ...(parsed.fullCanvasExport
-      ? { fullCanvasExport: normalizeExportZoneSettings(parsed.fullCanvasExport) }
-      : {}),
-    savedHistory:
-      parsed.history &&
-      typeof parsed.history.index === "number" &&
-      Array.isArray(parsed.history.steps)
-        ? parsed.history
-        : undefined,
-  };
+  throw new Error("Unsupported or invalid .pryma file format");
 }
 
 async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
@@ -828,7 +789,7 @@ async function deserializePrymaV2(bytes: Uint8Array): Promise<DocumentState> {
     Promise.all(rawBlobs.map((b) => decodePixelBlob(b, compMethod))),
   ]);
 
-  const parsed = JSON.parse(new TextDecoder().decode(manifestBytes)) as PrymaManifestV1;
+  const parsed = JSON.parse(new TextDecoder().decode(manifestBytes)) as PrymaManifest;
   const expectedLen = parsed.width * parsed.height;
 
   let smartSources: Record<string, SmartObjectSource> | undefined;
@@ -1268,11 +1229,14 @@ function deserializeNode(
       opacity: node.opacity,
       blendMode: node.blendMode ?? "normal",
       maskMode: node.maskMode ?? "normal",
-      ...(node.levels ? { levels: { ...node.levels } } : {}),
-      ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
       ...(() => {
-        const fx = migrateLegacyFx(node.fx, node.levels, node.hsb);
-        return fx ? { fx } : {};
+        const fx = cloneFxList(node.fx);
+        const derived = deriveLegacyAdjustmentsFromFx(fx);
+        return {
+          ...(fx ? { fx } : {}),
+          ...(derived.levels ? { levels: derived.levels } : {}),
+          ...(derived.hsb ? { hsb: derived.hsb } : {}),
+        };
       })(),
       ...(cropZone ? { cropZone } : {}),
       ...(normalizedShape ? { shape: normalizedShape } : {}),
@@ -1298,11 +1262,14 @@ function deserializeNode(
     opacity: node.opacity,
     blendMode: node.blendMode ?? "pass-through",
     maskMode: node.maskMode ?? "normal",
-    ...(node.levels ? { levels: { ...node.levels } } : {}),
-    ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
     ...(() => {
-      const fx = migrateLegacyFx(node.fx, node.levels, node.hsb);
-      return fx ? { fx } : {};
+      const fx = cloneFxList(node.fx);
+      const derived = deriveLegacyAdjustmentsFromFx(fx);
+      return {
+        ...(fx ? { fx } : {}),
+        ...(derived.levels ? { levels: derived.levels } : {}),
+        ...(derived.hsb ? { hsb: derived.hsb } : {}),
+      };
     })(),
     ...(cropZone ? { cropZone } : {}),
     color,
@@ -1330,16 +1297,4 @@ function base64ToUint32(b64: string, expectedLen: number): Uint32Array {
   const out = new Uint32Array(expectedLen);
   out.set(view.subarray(0, expectedLen));
   return out;
-}
-
-async function decompressGzipIfNeeded(data: Uint8Array): Promise<Uint8Array> {
-  const isGzip = data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b;
-  if (!isGzip || typeof DecompressionStream === "undefined") {
-    return data;
-  }
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
 }

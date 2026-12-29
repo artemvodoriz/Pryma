@@ -29,18 +29,23 @@ Every editor feature is isolated inside `src/modules/` and communicates only thr
 | `mod-timeline` | `src/modules/timeline/` | Single-line cels, clones, play ranges, playback, onion skin, `T`/`O` keyframes |
 | `mod-color` | `src/modules/color/` | Floating Color HUD, adaptive RGB/HSL/OKLCH picker, MRU swatches |
 | `mod-dynamic-palette` | `src/modules/dynamic-palette/` | Live viewport fractal palette with auto OKLCH ramps and midpoint bridges |
-| `mod-transform` | `src/modules/transform/` | Free transform, rotation, skew, resampling (`RotSprite`/`Nearest`/`Bicubic`) |
+| `mod-transform` | `src/modules/transform/` | Free transform, rotation, skew, perspective Distort, Mesh Warp, resampling (`Crisp`/`RotSprite`/`Nearest`/`Bicubic`) |
+| `mod-smart-object` | `src/modules/smart-object/` | Embedded & linked Smart Objects (`.pryma`, PNG, WebP, JPG, GIF) with standalone editing |
+| `mod-text` | `src/modules/text/` | Pixel text layers with bundled OFL fonts, custom font import, and optional system fonts |
 | `mod-crop` | `src/modules/crop/` | Non-destructive canvas crop & dimension controls |
 | `mod-crop-zones` | `src/modules/crop-zones/` | Named export crop zones attached to layers and folders |
 | `mod-symmetry` | `src/modules/symmetry/` | Multi-source mirror and rotational symmetry |
 | `mod-export` | `src/modules/export/` | Animated GIF, lossless WebP, PNG sprite sheets, JPG, and frame sequence export |
+| `mod-import` | `src/modules/import/` | Sprite sheet, GIF/WebP, and image sequence importer |
+| `mod-psd-import` | `src/modules/psd-import/` | PSD/PSB importer with timeline, split-anim folding, clones, shapes, FX, and Smart Objects |
+| `mod-preview` | `src/modules/preview/` | Floating integer-scaled static and animated artwork preview window |
 | `mod-rulers` | `src/modules/rulers/` | Pixel rulers, angled guidelines, and grid guideline overlay |
 | `mod-refboard` | `src/modules/refboard/` | Floating reference images with opacity, skew, and transform |
 | `mod-history` | `src/modules/history/` | Undo/Redo history stack panel |
 | `mod-file` | `src/modules/file/` | `.pryma` file save/load, native dialogs, multi-tab menu actions |
-| `mod-gallery` | `src/modules/gallery/` | Pinned project gallery tab, drafts, crash recovery, tips widget, and footer |
+| `mod-gallery` | `src/modules/gallery/` | Pinned project gallery tab, drafts, crash recovery, Smart Objects drawer, tips widget, and footer |
 | `mod-updater` | `src/modules/updater/` | Signed GitHub Releases updater with Gallery toast, changelog modal, and provider API |
-| `mod-debug` | `src/modules/debug/` | Diagnostic EventBus/input log panel (disabled by default in **Settings -> Modules**) |
+| `mod-debug` | `src/modules/debug/` | Diagnostic EventBus/input log panel (enabled by default during active development) |
 
 Want to build your own module for Pryma? Read the **[Module SDK Guide](docs/MODULES.md)**.
 
