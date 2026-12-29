@@ -26,6 +26,11 @@ body.pryma-tl-drag-cursor-lock * {
   cursor: var(--tl-active-drag-cursor, var(--cursor-grabbing)) !important;
 }
 
+.pryma-timeline-dock.is-pan-ready,
+.pryma-timeline-dock.is-pan-ready * {
+  cursor: var(--cursor-grab) !important;
+}
+
 *,
 *::before,
 *::after {

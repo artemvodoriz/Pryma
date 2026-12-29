@@ -22,6 +22,10 @@ pub fn install(window: tauri::WebviewWindow) {
   if INSTALLED.set(()).is_err() {
     return;
   }
+  crate::diagnostics::log("info", "tablet", "macOS NSEvent local monitor installed");
+
+  static LOGGED_FIRST_STYLUS: AtomicBool = AtomicBool::new(false);
+  static LOGGED_FIRST_SCROLL: AtomicBool = AtomicBool::new(false);
 
   static IN_PROXIMITY: AtomicBool = AtomicBool::new(false);
   static PEN_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -79,6 +83,13 @@ pub fn install(window: tauri::WebviewWindow) {
       let is_trackpad = precise && has_phase;
       let next_val: i8 = if is_trackpad { 1 } else { 0 };
       if LAST_PRECISE_SCROLL.swap(next_val, Ordering::Relaxed) != next_val {
+        if !LOGGED_FIRST_SCROLL.swap(true, Ordering::Relaxed) {
+          crate::diagnostics::log(
+            "info",
+            "tablet",
+            &format!("first scroll state change: is_trackpad={is_trackpad}"),
+          );
+        }
         let script = format!("window.__prymaScroll={{precise:{is_trackpad}}};");
         let _ = window.eval(&script);
       }
@@ -92,6 +103,13 @@ pub fn install(window: tauri::WebviewWindow) {
       let is_stylus = dev == NSPointingDeviceType::Pen || dev == NSPointingDeviceType::Eraser;
       if is_stylus {
         let entering = event.isEnteringProximity();
+        if entering && !LOGGED_FIRST_STYLUS.swap(true, Ordering::Relaxed) {
+          crate::diagnostics::log(
+            "info",
+            "tablet",
+            &format!("first stylus proximity detected (device={dev:?})"),
+          );
+        }
         IN_PROXIMITY.store(entering, Ordering::Relaxed);
         PEN_ACTIVE.store(entering, Ordering::Relaxed);
         if !entering {

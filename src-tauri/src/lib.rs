@@ -1,3 +1,4 @@
+mod diagnostics;
 mod tablet_pressure;
 mod user_fonts;
 mod webp_decoder;
@@ -130,6 +131,68 @@ fn read_clipboard_image() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+fn write_clipboard_image(
+  app: tauri::AppHandle,
+  request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+  let bytes = match request.body() {
+    tauri::ipc::InvokeBody::Raw(data) => data,
+    tauri::ipc::InvokeBody::Json(_) => {
+      return Err("Expected raw binary PNG body for write_clipboard_image".to_string());
+    }
+  };
+  if bytes.is_empty() {
+    return Ok(());
+  }
+
+  #[cfg(target_os = "macos")]
+  {
+    let owned = bytes.to_vec();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    app
+      .run_on_main_thread(move || {
+        use objc2::runtime::ProtocolObject;
+        use objc2::AnyThread;
+        use objc2_app_kit::{
+          NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
+        };
+        use objc2_foundation::{NSArray, NSData};
+
+        let png_data = NSData::with_bytes(&owned);
+        let item = NSPasteboardItem::new();
+        let wrote_png = item.setData_forType(&png_data, unsafe { NSPasteboardTypePNG });
+        // Also provide TIFF representation for maximum compatibility with older macOS apps (e.g. Photoshop).
+        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &png_data) {
+          if let Some(tiff_data) = image.TIFFRepresentation() {
+            let _ = item.setData_forType(&tiff_data, unsafe { NSPasteboardTypeTIFF });
+          }
+        }
+        let objects = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let ok = wrote_png && pasteboard.writeObjects(&objects);
+        let res = if ok {
+          Ok(())
+        } else {
+          Err("Failed to write image to macOS pasteboard".to_string())
+        };
+        let _ = tx.send(res);
+      })
+      .map_err(|e| format!("Failed to dispatch clipboard write: {e}"))?;
+    return rx
+      .recv()
+      .map_err(|e| format!("Clipboard write channel failed: {e}"))?;
+  }
+
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = app;
+    let _ = bytes;
+    Err("Native clipboard image write is not supported on this platform yet".to_string())
+  }
+}
+
+#[tauri::command]
 fn path_exists(path: String) -> bool {
   std::path::Path::new(&path).exists()
 }
@@ -183,12 +246,14 @@ fn reveal_in_file_manager(path: String) -> Result<(), String> {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
   ALLOW_EXIT.store(true, Ordering::SeqCst);
+  diagnostics::mark_clean_exit("quit_app");
   app.exit(0);
 }
 
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
   ALLOW_EXIT.store(true, Ordering::SeqCst);
+  diagnostics::mark_clean_exit("restart_app");
   app.restart();
 }
 
@@ -304,6 +369,7 @@ pub fn run() {
       stat_file,
       open_file_externally,
       read_clipboard_image,
+      write_clipboard_image,
       list_user_fonts,
       list_system_fonts,
       save_user_font,
@@ -313,7 +379,11 @@ pub fn run() {
       reveal_in_file_manager,
       quit_app,
       restart_app,
-      open_external_url
+      open_external_url,
+      diagnostics::log_client_event,
+      diagnostics::record_heartbeat,
+      diagnostics::get_pending_crash_report,
+      diagnostics::dismiss_pending_crash_report
     ])
     .on_window_event(|window, event| {
       if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -324,6 +394,8 @@ pub fn run() {
       }
     })
     .setup(|app| {
+      diagnostics::init(app.handle());
+
       #[cfg(target_os = "macos")]
       {
         use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu};
@@ -390,11 +462,17 @@ pub fn run() {
     .expect("error while building tauri application");
 
   app.run(|app_handle, event| {
-    if let tauri::RunEvent::ExitRequested { api, .. } = event {
-      if !ALLOW_EXIT.load(Ordering::SeqCst) {
-        api.prevent_exit();
-        let _ = app_handle.emit("app:close-requested", ());
+    match event {
+      tauri::RunEvent::ExitRequested { api, .. } => {
+        if !ALLOW_EXIT.load(Ordering::SeqCst) {
+          api.prevent_exit();
+          let _ = app_handle.emit("app:close-requested", ());
+        }
       }
+      tauri::RunEvent::Exit => {
+        diagnostics::mark_clean_exit("run_exit");
+      }
+      _ => {}
     }
   });
 }

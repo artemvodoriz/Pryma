@@ -32,6 +32,14 @@ export {
   type ConfirmDialogOptions,
 } from "./confirmDialog";
 export {
+  attachHubDiagnostics,
+  detachHubDiagnostics,
+  diagLog,
+  estimateDocumentPixelBytes,
+  initDiagnostics,
+  type DiagLevel,
+} from "./diagnostics";
+export {
   deleteRecovery,
   listRecoveries,
   loadRecovery,

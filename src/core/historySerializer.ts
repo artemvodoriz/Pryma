@@ -1,3 +1,4 @@
+import { diagLog } from "./diagnostics";
 import {
   encodePixelBlob,
   uint32ArraysEqual,
@@ -444,7 +445,9 @@ const COMPRESS_THRESHOLD_PIXELS = 4096;
  */
 export function scheduleCompressHistoryStep(step: SerializedHistoryStep): void {
   const run = () => {
-    void compressHistoryStepInPlace(step);
+    void compressHistoryStepInPlace(step).catch((err) => {
+      diagLog("error", "history", `compress failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
   };
   if (typeof requestIdleCallback === "function") {
     requestIdleCallback(run, { timeout: 1000 });

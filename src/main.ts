@@ -1,6 +1,7 @@
 import "./styles/main.css";
+import pkg from "../package.json";
 import moduleConfig from "../pryma.modules.json";
-import { PrymaHub } from "./core";
+import { attachHubDiagnostics, detachHubDiagnostics, initDiagnostics, PrymaHub } from "./core";
 import { ColorModule } from "./modules/color";
 import { CropModule } from "./modules/crop";
 import { CropZonesModule } from "./modules/crop-zones";
@@ -26,6 +27,7 @@ import { UpdaterModule } from "./modules/updater";
 import { ViewportModule } from "./modules/viewport";
 
 async function bootstrap(): Promise<void> {
+  initDiagnostics(pkg.version);
   const appRoot = document.getElementById("app");
   if (!appRoot) {
     throw new Error("Root #app element not found");
@@ -57,6 +59,7 @@ async function bootstrap(): Promise<void> {
   hub.registry.register(new DebugModule());
 
   await hub.start(moduleConfig);
+  attachHubDiagnostics(hub);
 
   window.addEventListener("beforeunload", (e) => {
     const isTauri =
@@ -66,6 +69,7 @@ async function bootstrap(): Promise<void> {
       e.returnValue = "";
       return;
     }
+    detachHubDiagnostics();
     hub.dispose();
   });
 }

@@ -1,4 +1,4 @@
-import type { DocumentState } from "../../core";
+import { diagLog, estimateDocumentPixelBytes, type DocumentState } from "../../core";
 
 const DB_NAME = "pryma-gallery-drafts";
 const STORE_NAME = "drafts";
@@ -109,15 +109,28 @@ async function withDraftStore<T>(
   }
 }
 
+let draftSaveCount = 0;
+
 export async function saveDraft(
   id: string,
   state: DocumentState
 ): Promise<DraftResult> {
+  draftSaveCount += 1;
+  const t0 = performance.now();
   const res = await withDraftStore<IDBValidKey>(
     "readwrite",
     "Failed to save unsaved canvas draft.",
     (store) => store.put(state, id)
   );
+  const elapsedMs = Math.round(performance.now() - t0);
+  if (!res.ok || elapsedMs >= 30 || draftSaveCount % 5 === 1) {
+    const mb = (estimateDocumentPixelBytes(state.nodes) / (1024 * 1024)).toFixed(2);
+    diagLog(
+      res.ok ? "info" : "error",
+      "draft",
+      `save #${draftSaveCount} ok=${res.ok} ms=${elapsedMs} doc=${state.width}x${state.height} raster_mb=${mb}${res.ok ? "" : ` err=${res.error}`}`
+    );
+  }
   if (!res.ok) return res;
   return { ok: true, value: undefined };
 }

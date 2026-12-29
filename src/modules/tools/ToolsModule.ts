@@ -3965,6 +3965,15 @@ export class ToolsModule implements PrymaModule {
     return layers.length > 0;
   }
 
+  private hasNonTransparentPixel(pixels: Uint32Array): boolean {
+    for (let i = 0; i < pixels.length; i++) {
+      if (((pixels[i] >>> 24) & 0xff) !== 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private copySelection(): void {
     if (!this.hub.doc.hasActiveDocument()) return;
     const state = this.hub.doc.getState();
@@ -3973,14 +3982,7 @@ export class ToolsModule implements PrymaModule {
     if (!active) return;
 
     const pixels = this.hub.doc.extractNodeSelectionPixels(active);
-    let hasContent = false;
-    for (let i = 0; i < pixels.length; i++) {
-      if (((pixels[i] >>> 24) & 0xff) !== 0) {
-        hasContent = true;
-        break;
-      }
-    }
-    if (hasContent) {
+    if (this.hasNonTransparentPixel(pixels)) {
       this.hub.clipboard.setInternal({
         kind: "pixels",
         name: active.name,
@@ -3988,8 +3990,12 @@ export class ToolsModule implements PrymaModule {
         width: state.width,
         height: state.height,
       });
+      void this.hub.clipboard.writeSystemImagePixels(
+        state.width,
+        state.height,
+        pixels
+      );
     }
-    this.hub.doc.clearSelection();
   }
 
   private async pasteIntoSelection(): Promise<void> {
@@ -4141,7 +4147,13 @@ export class ToolsModule implements PrymaModule {
 
     const activeNode = this.hub.doc.getActiveNode();
     const activeLayer = this.hub.doc.getActiveLayer();
-    const canCopy = activeNode !== null && this.hasSelectionContentInNode(activeNode);
+    const canCopy =
+      activeNode !== null &&
+      (this.hasSelectionContentInNode(activeNode) ||
+        (activeNode.kind === "layer" &&
+          this.hasNonTransparentPixel(
+            this.hub.doc.extractNodeSelectionPixels(activeNode)
+          )));
     const canCopyToLayer =
       activeLayer !== null && this.hasSelectionContentInNode(activeLayer);
     const canCropToLayer =

@@ -3580,8 +3580,12 @@ export class LayersModule implements PrymaModule {
           width: state.width,
           height: state.height,
         });
+        void this.hub.clipboard.writeSystemImagePixels(
+          state.width,
+          state.height,
+          pixels
+        );
       }
-      this.hub.doc.clearSelection();
       return;
     }
 

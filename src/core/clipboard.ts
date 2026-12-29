@@ -233,6 +233,75 @@ export class ClipboardManager {
   }
 
   /**
+   * Encodes the trimmed non-transparent region of a packed ABGR buffer to PNG
+   * and writes it to the OS clipboard so external apps (e.g. Photoshop) can paste it.
+   */
+  async writeSystemImagePixels(
+    width: number,
+    height: number,
+    pixels: Uint32Array
+  ): Promise<boolean> {
+    const trim = trimOpaquePixelBuffer(width, height, pixels);
+    if (!trim) return false;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = trim.w;
+    canvas.height = trim.h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+
+    const trimmedPixels = new Uint32Array(trim.w * trim.h);
+    for (let y = 0; y < trim.h; y++) {
+      const srcStart = (trim.y + y) * width + trim.x;
+      trimmedPixels.set(
+        pixels.subarray(srcStart, srcStart + trim.w),
+        y * trim.w
+      );
+    }
+
+    const rgba = new Uint8ClampedArray(
+      trimmedPixels.buffer,
+      trimmedPixels.byteOffset,
+      trimmedPixels.byteLength
+    );
+    ctx.putImageData(new ImageData(rgba, trim.w, trim.h), 0, 0);
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, "image/png");
+    });
+    if (!blob) return false;
+
+    this.cachedSystemProbe = null;
+
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        await invoke("write_clipboard_image", bytes);
+        return true;
+      } catch {
+        // Fall through to Web Clipboard API fallback on unsupported platforms.
+      }
+    }
+
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard?.write &&
+      typeof ClipboardItem !== "undefined"
+    ) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": blob }),
+        ]);
+        return true;
+      } catch {
+        // Ignore clipboard permission errors.
+      }
+    }
+
+    return false;
+  }
+
+  /**
    * Probes whether an OS clipboard image is available without triggering browser permission prompts.
    */
   async probeSystemImageAvailable(): Promise<boolean> {

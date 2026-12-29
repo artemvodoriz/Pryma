@@ -193,6 +193,9 @@ export class TimelineModule implements PrymaModule {
   private playbackSpeed = 1;
   private isReversed = false;
   private isScrubbing = false;
+  private isSpacePanHeld = false;
+  private isTimelinePanning = false;
+  private stopTimelinePanFn: (() => void) | null = null;
   private isTransforming = false;
   private isSyncingOrder = false;
   private isSyncingNames = false;
@@ -219,6 +222,10 @@ export class TimelineModule implements PrymaModule {
   }
 
   dispose(): void {
+    this.stopTimelinePanFn?.();
+    this.stopTimelinePanFn = null;
+    this.isSpacePanHeld = false;
+    this.rootEl?.classList.remove("is-pan-ready");
     this.unlockDragCursor();
     this.closeContextMenu();
     this.closeRangeDropdown();
@@ -716,6 +723,105 @@ export class TimelineModule implements PrymaModule {
     };
     this.rulerScrollEl.addEventListener("pointerup", endScrub);
     this.rulerScrollEl.addEventListener("pointercancel", endScrub);
+
+    // Canvas-style 2D panning on the timeline via Middle Mouse drag or Space + Left drag
+    const syncPanReadyClass = () => {
+      this.rootEl.classList.toggle(
+        "is-pan-ready",
+        this.isSpacePanHeld && !this.collapsed && this.hub.doc.hasActiveDocument()
+      );
+    };
+    const onPanKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isInputFocused(e.target)) return;
+      if (!this.isSpacePanHeld) {
+        this.isSpacePanHeld = true;
+        syncPanReadyClass();
+      }
+    };
+    const onPanKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      if (this.isSpacePanHeld) {
+        this.isSpacePanHeld = false;
+        syncPanReadyClass();
+      }
+    };
+    const onPanWindowBlur = () => {
+      this.isSpacePanHeld = false;
+      syncPanReadyClass();
+      this.stopTimelinePanFn?.();
+    };
+    window.addEventListener("keydown", onPanKeyDown);
+    window.addEventListener("keyup", onPanKeyUp);
+    window.addEventListener("blur", onPanWindowBlur);
+    this.unsubscribers.push(() => {
+      window.removeEventListener("keydown", onPanKeyDown);
+      window.removeEventListener("keyup", onPanKeyUp);
+      window.removeEventListener("blur", onPanWindowBlur);
+    });
+
+    this.rootEl.addEventListener(
+      "auxclick",
+      (e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+        }
+      },
+      true
+    );
+
+    this.rootEl.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (this.collapsed || !this.hub.doc.hasActiveDocument()) return;
+        const isMiddle = e.button === 1;
+        const isSpaceLeft = e.button === 0 && this.isSpacePanHeld;
+        if (!isMiddle && !isSpaceLeft) return;
+        if (isInputFocused(e.target) && !isMiddle) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (isSpaceLeft) {
+          this.hub.events.emit("space:pan-used", {});
+        }
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startScrollLeft = this.rightColEl.scrollLeft;
+        const startScrollTop = this.gridScrollEl.scrollTop;
+        this.isTimelinePanning = true;
+        document.body.style?.setProperty?.("--tl-active-drag-cursor", "var(--cursor-grabbing)");
+        document.body.classList?.add("pryma-tl-drag-cursor-lock");
+
+        const onPanMove = (ev: PointerEvent) => {
+          if (!this.isTimelinePanning) return;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          this.rightColEl.scrollLeft = Math.max(0, startScrollLeft - dx);
+          const nextTop = Math.max(0, startScrollTop - dy);
+          this.gridScrollEl.scrollTop = nextTop;
+          this.tracksColEl.scrollTop = nextTop;
+        };
+
+        const stopPan = () => {
+          if (!this.isTimelinePanning) return;
+          this.isTimelinePanning = false;
+          this.stopTimelinePanFn = null;
+          window.removeEventListener("pointermove", onPanMove);
+          window.removeEventListener("pointerup", stopPan);
+          window.removeEventListener("pointercancel", stopPan);
+          this.unlockDragCursor();
+          syncPanReadyClass();
+        };
+
+        this.stopTimelinePanFn = stopPan;
+        window.addEventListener("pointermove", onPanMove);
+        window.addEventListener("pointerup", stopPan);
+        window.addEventListener("pointercancel", stopPan);
+      },
+      true
+    );
 
     // Wheel routing: tracks = vertical scroll, cells = horizontal scroll, ruler/rest = frame scrub
     this.rootEl.addEventListener(

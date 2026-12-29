@@ -1,3 +1,4 @@
+import { diagLog, estimateDocumentPixelBytes } from "./diagnostics";
 import type { DocumentState } from "./types";
 
 const DB_NAME = "pryma-recovery";
@@ -117,10 +118,14 @@ async function withRecoveryStore<T>(
   }
 }
 
+let recoverySaveCount = 0;
+
 export async function saveRecovery(
   filePath: string,
   state: DocumentState
 ): Promise<RecoveryResult> {
+  recoverySaveCount += 1;
+  const t0 = performance.now();
   const entry: RecoveryEntry = {
     filePath,
     docId: state.id,
@@ -133,6 +138,15 @@ export async function saveRecovery(
     "Failed to save recovery snapshot.",
     (store) => store.put(entry)
   );
+  const elapsedMs = Math.round(performance.now() - t0);
+  if (!res.ok || elapsedMs >= 30 || recoverySaveCount % 5 === 1) {
+    const mb = (estimateDocumentPixelBytes(state.nodes) / (1024 * 1024)).toFixed(2);
+    diagLog(
+      res.ok ? "info" : "error",
+      "recovery",
+      `save #${recoverySaveCount} ok=${res.ok} ms=${elapsedMs} doc=${state.width}x${state.height} raster_mb=${mb}${res.ok ? "" : ` err=${res.error}`}`
+    );
+  }
   if (!res.ok) return res;
   return { ok: true, value: undefined };
 }

@@ -1653,61 +1653,152 @@ export class DocumentStore {
     return false;
   }
 
+  private findNodeRenderContext(
+    nodes: DocumentNode[],
+    targetId: string,
+    overrides: Map<string, TimelineNodeOverride> | undefined,
+    parentDx = 0,
+    parentDy = 0
+  ): {
+    target: DocumentNode;
+    maskSiblings: DocumentNode[];
+    parentDx: number;
+    parentDy: number;
+  } | null {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.id === targetId) {
+        const maskSiblings: DocumentNode[] = [];
+        if (node.maskMode === "normal") {
+          for (let j = i + 1; j < nodes.length && nodes[j].maskMode !== "normal"; j++) {
+            maskSiblings.push(nodes[j]);
+          }
+        }
+        return { target: node, maskSiblings, parentDx, parentDy };
+      }
+      if (node.kind === "folder") {
+        const ov = overrides?.get(node.id);
+        const found = this.findNodeRenderContext(
+          node.children,
+          targetId,
+          overrides,
+          parentDx + (ov?.dx ?? 0),
+          parentDy + (ov?.dy ?? 0)
+        );
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  private collectDescendantLayerIds(
+    node: DocumentNode,
+    out: string[] = []
+  ): string[] {
+    if (node.kind === "layer") {
+      out.push(node.id);
+      return out;
+    }
+    for (const child of node.children) {
+      this.collectDescendantLayerIds(child, out);
+    }
+    return out;
+  }
+
+  /**
+   * Extracts the visible pixels of a node inside the active selection with all
+   * non-destructive FX (filters, adjustments, styles), clipping/mask siblings,
+   * opacity, and timeline overrides baked into the returned canvas-sized buffer.
+   */
   extractNodeSelectionPixels(node: DocumentNode): Uint32Array {
-    const { width, height, selectionMask, selectionOverscan, selectionLayerMasks } =
-      this.state;
+    const {
+      width,
+      height,
+      nodes,
+      timeline,
+      selectionMask,
+      selectionOverscan,
+      selectionLayerMasks,
+    } = this.state;
     const total = width * height;
     const out = new Uint32Array(total);
-    if (node.kind === "layer") {
-      const sel = getLayerSelectionMask(
-        selectionMask,
-        selectionOverscan,
-        selectionLayerMasks,
-        node.id
-      );
-      for (let idx = 0; idx < total; idx++) {
-        if (sel.mask[idx] !== 0) {
-          out[idx] = node.pixels[idx];
-        }
-      }
-      return out;
-    }
+    const overrides = evaluateTimelineOverrides(timeline);
+    const ctx = this.findNodeRenderContext(nodes, node.id, overrides);
+    const targetNode = ctx?.target ?? node;
+    const maskSiblings = ctx?.maskSiblings ?? [];
+    const parentDx = ctx?.parentDx ?? 0;
+    const parentDy = ctx?.parentDy ?? 0;
 
-    const maskDescendants = (n: DocumentNode): DocumentNode => {
-      if (n.kind === "folder") {
-        return { ...n, children: n.children.map(maskDescendants) };
-      }
-      const sel = getLayerSelectionMask(
-        selectionMask,
-        selectionOverscan,
-        selectionLayerMasks,
-        n.id
-      );
-      const masked = new Uint32Array(total);
-      for (let idx = 0; idx < total; idx++) {
-        if (sel.mask[idx] !== 0) {
-          masked[idx] = n.pixels[idx];
-        }
-      }
-      return { ...n, pixels: masked };
+    // Normalize the copied root node so it always renders cleanly onto a transparent buffer.
+    const renderNode: DocumentNode = {
+      ...targetNode,
+      visible: true,
+      blendMode: "normal",
+      maskMode: "normal",
     };
 
-    if (selectionLayerMasks && selectionLayerMasks.size > 0) {
-      compositeNodeTree(
-        node.children.map(maskDescendants),
-        out,
-        width,
-        height,
-        node.opacity / 100
+    const targetOv = overrides?.get(targetNode.id);
+    let renderOverrides = overrides;
+    if (targetOv?.hiddenByTimeline) {
+      renderOverrides = new Map(overrides);
+      renderOverrides.set(targetNode.id, {
+        ...targetOv,
+        hiddenByTimeline: false,
+      });
+    }
+
+    const rendered = new Uint32Array(total);
+    compositeNodeTree(
+      [renderNode, ...maskSiblings],
+      rendered,
+      width,
+      height,
+      1,
+      renderOverrides,
+      parentDx,
+      parentDy
+    );
+
+    if (targetNode.kind === "layer") {
+      const sel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        targetNode.id
       );
+      for (let idx = 0; idx < total; idx++) {
+        if (sel.mask[idx] !== 0) {
+          out[idx] = rendered[idx];
+        }
+      }
       return out;
     }
 
-    const composited = new Uint32Array(total);
-    compositeNodeTree(node.children, composited, width, height, node.opacity / 100);
+    if (selectionLayerMasks && selectionLayerMasks.size > 0) {
+      const layerIds = this.collectDescendantLayerIds(targetNode);
+      const unionMask = new Uint8Array(total);
+      for (const id of layerIds) {
+        const sel = getLayerSelectionMask(
+          selectionMask,
+          selectionOverscan,
+          selectionLayerMasks,
+          id
+        );
+        for (let idx = 0; idx < total; idx++) {
+          if (sel.mask[idx] !== 0) unionMask[idx] = 1;
+        }
+      }
+      for (let idx = 0; idx < total; idx++) {
+        if (unionMask[idx] !== 0) {
+          out[idx] = rendered[idx];
+        }
+      }
+      return out;
+    }
+
     for (let idx = 0; idx < total; idx++) {
       if (selectionMask[idx] !== 0) {
-        out[idx] = composited[idx];
+        out[idx] = rendered[idx];
       }
     }
     return out;
