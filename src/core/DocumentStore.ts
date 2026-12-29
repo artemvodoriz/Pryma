@@ -18,7 +18,11 @@ import {
   createDefaultGoldenGuideSettings,
   normalizeGoldenGuideSettings,
 } from "./goldenGuide";
-import { normalizeTiledMode, normalizeTiledOpacity } from "./tiled";
+import {
+  normalizeTiledGridSize,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
+} from "./tiled";
 import type { CommandManager, HistorySnapshot } from "./CommandManager";
 import { EventBus } from "./EventBus";
 import {
@@ -1350,6 +1354,9 @@ export class DocumentStore {
       tiledMode: normalizeTiledMode(
         patch.tiledMode ?? this.state.rulers.tiledMode
       ),
+      tiledGridSize: normalizeTiledGridSize(
+        patch.tiledGridSize ?? this.state.rulers.tiledGridSize
+      ),
       tiledOpacity: normalizeTiledOpacity(
         patch.tiledOpacity ?? this.state.rulers.tiledOpacity
       ),
@@ -1520,6 +1527,7 @@ export class DocumentStore {
         gridGuideH: [null, null, null, null],
         gridGuideDiag: null,
         tiledMode: "off",
+        tiledGridSize: 3,
         tiledOpacity: 100,
         tiledShowBorder: true,
         goldenGuide: createDefaultGoldenGuideSettings(),

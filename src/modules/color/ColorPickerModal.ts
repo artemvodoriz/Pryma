@@ -138,6 +138,7 @@ export function openColorPickerModal(
   const localHistory: PackedColor[] = [workingColor];
   let localHistoryIndex = 0;
 
+  const prevHistoryLock = hub.isGlobalHistoryLocked;
   hub.isGlobalHistoryLocked = true;
 
   const overlay = document.createElement("div");
@@ -727,7 +728,7 @@ export function openColorPickerModal(
     detachGuards();
     overlay.remove();
     activeColorModal = null;
-    hub.isGlobalHistoryLocked = false;
+    hub.isGlobalHistoryLocked = prevHistoryLock;
   };
 
   const cancel = () => {

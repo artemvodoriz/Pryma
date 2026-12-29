@@ -67,20 +67,16 @@ import {
 } from "./layerCommands";
 import { openHsbModal } from "./HsbModal";
 import { openLevelsModal } from "./LevelsModal";
-import { openGradientMapModal } from "./GradientMapModal";
 import {
   bakeFilterIntoLayerBuffers,
-  openFilterModal,
   type FilterFxItem,
-  type FilterFxKind,
 } from "./FilterModal";
 import {
   bakeStyleIntoLayerBuffers,
-  openStyleModal,
   type StyleFxItem,
-  type StyleFxKind,
 } from "./StyleModal";
 import { FxPopoverController, type FxDragPayload } from "./FxPopover";
+import { FxHubPanel } from "./FxHubPanel";
 import { collectNestedLayers } from "./bakeAdjustment";
 
 type DropPosition = "above" | "below" | "inside";
@@ -142,7 +138,7 @@ export class LayersModule implements PrymaModule {
   private visibleNodeOrder: string[] = [];
   private contextMenuEl: HTMLElement | null = null;
   private fxPopover!: FxPopoverController;
-  private fxClipboard: LayerFxItem[] = [];
+  private fxHub!: FxHubPanel;
   private lastCopyAt = 0;
   private lastPasteAt = 0;
   private isSyncingMultiSelection = false;
@@ -161,6 +157,19 @@ export class LayersModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
+    this.fxHub = new FxHubPanel(hub, {
+      onOpenTimelineLevels: (nodeId, frame) => {
+        const target = this.resolveAdjustmentTarget(nodeId);
+        if (!target) return;
+        openLevelsModal({ hub: this.hub, node: target, timelineFrame: frame });
+      },
+      onOpenTimelineHsb: (nodeId, frame) => {
+        const target = this.resolveAdjustmentTarget(nodeId);
+        if (!target) return;
+        openHsbModal(this.hub, { nodeId: target.id, frame });
+      },
+      onBakeAllFx: (node) => this.handleBakeAllFx(node),
+    });
     this.fxPopover = new FxPopoverController({
       getNode: (nodeId) =>
         this.hub.doc.hasActiveDocument() ? this.hub.doc.findNode(nodeId) : null,
@@ -173,12 +182,10 @@ export class LayersModule implements PrymaModule {
       onAddFx: (node, kind) => this.openFxEditor(node.id, kind),
       onToggleFx: (node, fxId) => this.handleToggleFx(node, fxId),
       onDeleteFx: (node, fxId) => this.handleDeleteFx(node, fxId),
-      onCopyFx: (items) => {
-        this.fxClipboard = items.map((item) => cloneFxItem(item, false));
-      },
-      onPasteFx: (node) => this.handlePasteFx(node),
+      onCopyFx: (items) => this.fxHub.copyItems(items),
+      onPasteFx: (node) => this.fxHub.pasteIntoNode(node),
       onBakeAllFx: (node) => this.handleBakeAllFx(node),
-      canPasteFx: () => this.fxClipboard.length > 0,
+      canPasteFx: () => this.fxHub.hasClipboard(),
       canBakeFx: (node) =>
         getNodeFxList(node).some((i) => i.enabled),
       onDropFx: (payload, targetNode, copy) =>
@@ -194,6 +201,7 @@ export class LayersModule implements PrymaModule {
   dispose(): void {
     this.closeContextMenu();
     this.fxPopover?.dispose();
+    this.fxHub?.dispose();
     for (const unsub of this.unsubscribers) {
       unsub();
     }
@@ -647,12 +655,16 @@ export class LayersModule implements PrymaModule {
   ): void {
     const target = this.resolveAdjustmentTarget(nodeId);
     if (!target) return;
-    openLevelsModal({
-      hub: this.hub,
-      node: target,
-      timelineFrame: frame,
-      applyLast,
-    });
+    if (frame !== undefined) {
+      openLevelsModal({
+        hub: this.hub,
+        node: target,
+        timelineFrame: frame,
+        applyLast,
+      });
+      return;
+    }
+    this.openFxEditor(target.id, "levels");
   }
 
   private handleOpenHsb(
@@ -662,11 +674,15 @@ export class LayersModule implements PrymaModule {
   ): void {
     const target = this.resolveAdjustmentTarget(nodeId);
     if (!target) return;
-    openHsbModal(this.hub, {
-      nodeId: target.id,
-      frame,
-      applyLast,
-    });
+    if (frame !== undefined) {
+      openHsbModal(this.hub, {
+        nodeId: target.id,
+        frame,
+        applyLast,
+      });
+      return;
+    }
+    this.openFxEditor(target.id, "hsb");
   }
 
   private handleDeleteActive(): void {
@@ -1739,8 +1755,14 @@ export class LayersModule implements PrymaModule {
       }
       if (hasAnimLevels && !hasStaticLevels) fxParts.push("Levels (animated)");
       if (hasAnimHsb && !hasStaticHsb) fxParts.push("Hue / Saturation (animated)");
-      fxIndicator.title = `${fxParts.join(" • ")} — hover to inspect`;
+      fxIndicator.title = `${fxParts.join(" • ")} — click to open FX Hub`;
       fxIndicator.addEventListener("pointerdown", (e) => e.stopPropagation());
+      fxIndicator.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.fxPopover.hideNow();
+        this.hub.doc.setActiveNode(node.id);
+        this.fxHub.openAndFocus(node.id);
+      });
       this.fxPopover.attachTrigger(fxIndicator, node.id);
       row.appendChild(fxIndicator);
     }
@@ -3356,41 +3378,6 @@ export class LayersModule implements PrymaModule {
         Boolean(node.locked)
       );
 
-      addDivider();
-      const secFx = document.createElement("div");
-      secFx.className = "pryma-context-section-title";
-      secFx.textContent = "FX";
-      menu.appendChild(secFx);
-      const nodeLocked = this.hub.doc.isNodeLocked(node);
-      const nodeFx = getNodeFxList(node);
-      addItem("Levels...", () => this.openFxEditor(node.id, "levels"), nodeLocked);
-      addItem("Hue / Saturation...", () => this.openFxEditor(node.id, "hsb"), nodeLocked);
-      addItem("Gradient Map...", () => this.openFxEditor(node.id, "gradient-map"), nodeLocked);
-      addItem("Outline...", () => this.openFxEditor(node.id, "outline"), nodeLocked);
-      addItem("Overlay...", () => this.openFxEditor(node.id, "overlay"), nodeLocked);
-      addItem("Shadow / Glow...", () => this.openFxEditor(node.id, "shadow-glow"), nodeLocked);
-      addItem("Gaussian Blur...", () => this.openFxEditor(node.id, "gaussian-blur"), nodeLocked);
-      addItem("Motion Blur...", () => this.openFxEditor(node.id, "motion-blur"), nodeLocked);
-      addItem("Add Noise...", () => this.openFxEditor(node.id, "add-noise"), nodeLocked);
-      addItem("Posterize...", () => this.openFxEditor(node.id, "posterize"), nodeLocked);
-      addItem("Mosaic...", () => this.openFxEditor(node.id, "mosaic"), nodeLocked);
-      if (nodeFx.length > 0) {
-        addItem("Copy FX", () => {
-          this.fxClipboard = nodeFx.map((i) => cloneFxItem(i, false));
-        });
-      }
-      addItem(
-        "Paste FX",
-        () => this.handlePasteFx(node),
-        nodeLocked || this.fxClipboard.length === 0
-      );
-      if (nodeFx.some((i) => i.enabled)) {
-        addItem("Bake FX", () => this.handleBakeAllFx(node), nodeLocked);
-      }
-      if (nodeFx.length > 0) {
-        addItem("Clear All FX", () => this.handleClearAllFx(node), nodeLocked);
-      }
-
       if (otherSubmenus.length > 0) {
         for (const sub of otherSubmenus) {
           addDivider();
@@ -4135,43 +4122,13 @@ export class LayersModule implements PrymaModule {
   }
 
   private openFxEditor(nodeId: string, kind: LayerFxKind, fxId?: string): void {
-    if (kind === "levels") {
-      this.handleOpenLevels(nodeId);
-    } else if (kind === "hsb") {
-      this.handleOpenHsb(nodeId);
-    } else if (kind === "gradient-map") {
-      const target = this.resolveAdjustmentTarget(nodeId);
-      if (!target) return;
-      openGradientMapModal({ hub: this.hub, node: target, fxId });
-    } else if (
-      kind === "outline" ||
-      kind === "overlay" ||
-      kind === "shadow-glow"
-    ) {
-      const target = this.resolveAdjustmentTarget(nodeId);
-      if (!target) return;
-      openStyleModal({
-        hub: this.hub,
-        node: target,
-        kind: kind as StyleFxKind,
-        fxId,
-      });
-    } else if (
-      kind === "gaussian-blur" ||
-      kind === "motion-blur" ||
-      kind === "add-noise" ||
-      kind === "posterize" ||
-      kind === "mosaic"
-    ) {
-      const target = this.resolveAdjustmentTarget(nodeId);
-      if (!target) return;
-      openFilterModal({
-        hub: this.hub,
-        node: target,
-        kind: kind as FilterFxKind,
-        fxId,
-      });
+    const target = this.hub.doc.findNode(nodeId);
+    if (!target) return;
+    if (this.hub.doc.getState().activeNodeId !== nodeId) {
+      this.hub.doc.setActiveNode(nodeId);
     }
+    this.fxPopover.hideNow();
+    this.fxHub.openAndFocus(nodeId, kind, fxId);
   }
 
   private mergeFxItems(
@@ -4227,36 +4184,6 @@ export class LayersModule implements PrymaModule {
         `Remove ${FX_KIND_LABELS[removed.kind]}`,
         { fx: beforeFx },
         { fx: filtered.length > 0 ? filtered : undefined }
-      )
-    );
-  }
-
-  private handlePasteFx(node: DocumentNode): void {
-    if (this.hub.doc.isNodeLocked(node) || this.fxClipboard.length === 0) return;
-    const beforeFx = cloneFxList(getNodeFxList(node));
-    const afterFx = this.mergeFxItems(beforeFx ?? [], this.fxClipboard);
-    this.hub.history.execute(
-      createUpdateNodePropCommand(
-        this.hub.doc,
-        node.id,
-        "Paste FX",
-        { fx: beforeFx },
-        { fx: afterFx }
-      )
-    );
-  }
-
-  private handleClearAllFx(node: DocumentNode): void {
-    if (this.hub.doc.isNodeLocked(node)) return;
-    const beforeFx = cloneFxList(getNodeFxList(node));
-    if (!beforeFx || beforeFx.length === 0) return;
-    this.hub.history.execute(
-      createUpdateNodePropCommand(
-        this.hub.doc,
-        node.id,
-        "Clear All FX",
-        { fx: beforeFx },
-        { fx: undefined }
       )
     );
   }

@@ -4,7 +4,9 @@ import {
   shiftLayerNonDestructive,
   type UnifiedLayerBuffer,
 } from "./layerOverscan";
-import type { LayerNode, LayerOverscan, TiledMode } from "./types";
+import type { LayerNode, LayerOverscan, TiledGridSize, TiledMode } from "./types";
+
+export const TILED_GRID_SIZES: readonly TiledGridSize[] = [3, 5, 7];
 
 export interface TileOffset {
   tx: number;
@@ -16,6 +18,20 @@ export interface TileOffset {
  */
 export function normalizeTiledMode(raw: unknown): TiledMode {
   return raw === "x" || raw === "y" || raw === "xy" ? raw : "off";
+}
+
+/**
+ * Normalizes an arbitrary value into a valid TiledGridSize (3, 5, or 7).
+ */
+export function normalizeTiledGridSize(raw: unknown): TiledGridSize {
+  return raw === 5 || raw === 7 ? raw : 3;
+}
+
+/**
+ * Returns the tile repetition radius around the center tile (1 for 3x3, 2 for 5x5, 3 for 7x7).
+ */
+export function getTiledRadius(gridSize: TiledGridSize = 3): number {
+  return Math.floor(normalizeTiledGridSize(gridSize) / 2);
 }
 
 /**
@@ -66,32 +82,40 @@ export function wrapTilePoint(
 }
 
 /**
- * Returns true when `(x, y)` falls within the rendered 3x3 / 3x1 / 1x3 tile preview bounds.
+ * Returns true when `(x, y)` falls within the rendered tiled preview bounds.
  */
 export function isInsideTiledPreviewBounds(
   x: number,
   y: number,
   width: number,
   height: number,
-  mode: TiledMode
+  mode: TiledMode,
+  gridSize: TiledGridSize = 3
 ): boolean {
   const tx = isTiledX(mode);
   const ty = isTiledY(mode);
-  const xOk = tx ? x >= -width && x < width * 2 : x >= 0 && x < width;
-  const yOk = ty ? y >= -height && y < height * 2 : y >= 0 && y < height;
+  const r = getTiledRadius(gridSize);
+  const xOk = tx ? x >= -r * width && x < (r + 1) * width : x >= 0 && x < width;
+  const yOk = ty ? y >= -r * height && y < (r + 1) * height : y >= 0 && y < height;
   return xOk && yOk;
 }
 
 /**
  * Returns tile grid offsets `(tx, ty)` for all surrounding copies (excluding `(0, 0)`).
  */
-export function getSurroundingTileOffsets(mode: TiledMode): TileOffset[] {
+export function getSurroundingTileOffsets(
+  mode: TiledMode,
+  gridSize: TiledGridSize = 3
+): TileOffset[] {
   if (mode === "off") return [];
-  const xs = isTiledX(mode) ? [-1, 0, 1] : [0];
-  const ys = isTiledY(mode) ? [-1, 0, 1] : [0];
+  const r = getTiledRadius(gridSize);
+  const minTx = isTiledX(mode) ? -r : 0;
+  const maxTx = isTiledX(mode) ? r : 0;
+  const minTy = isTiledY(mode) ? -r : 0;
+  const maxTy = isTiledY(mode) ? r : 0;
   const out: TileOffset[] = [];
-  for (const ty of ys) {
-    for (const tx of xs) {
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
       if (tx === 0 && ty === 0) continue;
       out.push({ tx, ty });
     }
@@ -102,12 +126,18 @@ export function getSurroundingTileOffsets(mode: TiledMode): TileOffset[] {
 /**
  * Returns all tile grid offsets `(tx, ty)` covering the active area including `(0, 0)`.
  */
-export function getAllTileOffsets(mode: TiledMode): TileOffset[] {
-  const xs = isTiledX(mode) ? [-1, 0, 1] : [0];
-  const ys = isTiledY(mode) ? [-1, 0, 1] : [0];
+export function getAllTileOffsets(
+  mode: TiledMode,
+  gridSize: TiledGridSize = 3
+): TileOffset[] {
+  const r = getTiledRadius(gridSize);
+  const minTx = isTiledX(mode) ? -r : 0;
+  const maxTx = isTiledX(mode) ? r : 0;
+  const minTy = isTiledY(mode) ? -r : 0;
+  const maxTy = isTiledY(mode) ? r : 0;
   const out: TileOffset[] = [];
-  for (const ty of ys) {
-    for (const tx of xs) {
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
       out.push({ tx, ty });
     }
   }
@@ -120,15 +150,17 @@ export function getAllTileOffsets(mode: TiledMode): TileOffset[] {
 export function getTiledRangeBounds(
   width: number,
   height: number,
-  mode: TiledMode
+  mode: TiledMode,
+  gridSize: TiledGridSize = 3
 ): { minX: number; minY: number; maxX: number; maxY: number } {
   const tx = isTiledX(mode);
   const ty = isTiledY(mode);
+  const r = getTiledRadius(gridSize);
   return {
-    minX: tx ? -width : 0,
-    minY: ty ? -height : 0,
-    maxX: tx ? width * 2 : width,
-    maxY: ty ? height * 2 : height,
+    minX: tx ? -r * width : 0,
+    minY: ty ? -r * height : 0,
+    maxX: tx ? (r + 1) * width : width,
+    maxY: ty ? (r + 1) * height : height,
   };
 }
 

@@ -20,6 +20,7 @@ import {
   getBrushMask,
   getIconSvg,
   getLayerSelectionMask,
+  getNodeTimelineOffset,
   getSymmetrySectorIndex,
   getTiledRangeBounds,
   isInsideTiledPreviewBounds,
@@ -32,6 +33,7 @@ import {
   isTiledY,
   mapSymmetryPoints,
   nearestPeriodicPoint,
+  normalizeTiledGridSize,
   normalizeTiledMode,
   packRgba,
   rasterizeShapeLayerData,
@@ -71,6 +73,7 @@ import {
   type SelectionOverscan,
   type ShapeLayerData,
   type SymmetrySource,
+  type TiledGridSize,
   type TiledMode,
   type TimelineData,
   type TimelineTransformKey,
@@ -268,12 +271,15 @@ export class ToolsModule implements PrymaModule {
   // Active stroke state
   private isDrawing = false;
   private strokeOffCanvas = false;
+  private strokeClipToCanvas = false;
   private strokeTiledMode: TiledMode = "off";
   private strokeSymmetry: SymmetrySource | null = null;
   private strokeSymmetrySector = 0;
   private pendingPickedColor: PackedColor | null = null;
   private strokeTargets: Array<{
     layerId: string;
+    offsetX: number;
+    offsetY: number;
     alphaLocked: boolean;
     startBuffer: Uint32Array;
     startOverscan: LayerOverscan | undefined;
@@ -1604,7 +1610,14 @@ export class ToolsModule implements PrymaModule {
         const tiledMode = this.getTiledMode();
         const inCanvas =
           tiledMode !== "off"
-            ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+            ? isInsideTiledPreviewBounds(
+                e.x,
+                e.y,
+                width,
+                height,
+                tiledMode,
+                this.getTiledGridSize()
+              )
             : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
         if (inCanvas) {
           this.openBrushContextMenu(e.clientX, e.clientY);
@@ -1634,7 +1647,14 @@ export class ToolsModule implements PrymaModule {
         const tiledMode = this.getTiledMode();
         const inCanvas =
           tiledMode !== "off"
-            ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+            ? isInsideTiledPreviewBounds(
+                e.x,
+                e.y,
+                width,
+                height,
+                tiledMode,
+                this.getTiledGridSize()
+              )
             : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
         if (inCanvas && state.hasSelection) {
           this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
@@ -1657,7 +1677,14 @@ export class ToolsModule implements PrymaModule {
           allowOffCanvas
             ? true
             : tiledMode !== "off"
-              ? isInsideTiledPreviewBounds(e.x, e.y, width, height, tiledMode)
+              ? isInsideTiledPreviewBounds(
+                  e.x,
+                  e.y,
+                  width,
+                  height,
+                  tiledMode,
+                  this.getTiledGridSize()
+                )
               : e.x >= 0 && e.y >= 0 && e.x < width && e.y < height;
         if (inCanvas && state.hasSelection) {
           this.hub.suppressPasteboardMenuUntil = performance.now() + 250;
@@ -1823,6 +1850,11 @@ export class ToolsModule implements PrymaModule {
     return normalizeTiledMode(this.hub.doc.getState().rulers.tiledMode);
   }
 
+  private getTiledGridSize(): TiledGridSize {
+    if (!this.hub.doc.hasActiveDocument()) return 3;
+    return normalizeTiledGridSize(this.hub.doc.getState().rulers.tiledGridSize);
+  }
+
   private pickColorAt(
     x: number,
     y: number,
@@ -1911,7 +1943,14 @@ export class ToolsModule implements PrymaModule {
       ? mapSymmetryPoints(clickPt.x, clickPt.y, activeSym, true)
       : [clickPt];
 
-    if (this.hub.drawOffCanvas && tiledMode !== "xy") {
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const layerOffsets = layers.map((layer) =>
+      getNodeTimelineOffset(state.nodes, layer, overrides)
+    );
+    const hasAnyOffset = layerOffsets.some((o) => o.dx !== 0 || o.dy !== 0);
+    const clipToCanvas = !this.hub.drawOffCanvas;
+
+    if ((this.hub.drawOffCanvas && tiledMode !== "xy") || hasAnyOffset) {
       const snaps: Array<{
         layer: LayerNode;
         beforePixels: Uint32Array;
@@ -1920,7 +1959,9 @@ export class ToolsModule implements PrymaModule {
         afterOverscan: LayerOverscan | undefined;
       }> = [];
 
-      for (const layer of layers) {
+      for (let li = 0; li < layers.length; li++) {
+        const layer = layers[li];
+        const offset = layerOffsets[li];
         const beforePixels = new Uint32Array(layer.pixels);
         const beforeOverscan = cloneLayerOverscan(layer.overscan);
         const unified = buildUnifiedLayerBuffer(
@@ -1929,6 +1970,15 @@ export class ToolsModule implements PrymaModule {
           state.width,
           state.height
         );
+        if (clipToCanvas && (offset.dx !== 0 || offset.dy !== 0)) {
+          ensureUnifiedBounds(
+            unified,
+            -offset.dx,
+            -offset.dy,
+            state.width - offset.dx,
+            state.height - offset.dy
+          );
+        }
         let anyChanged = false;
         for (const sp of startPoints) {
           const sectorClip =
@@ -1958,7 +2008,10 @@ export class ToolsModule implements PrymaModule {
             contiguous,
             sectorClip,
             tiledMode,
-            layerSel.overscan
+            layerSel.overscan,
+            offset.dx,
+            offset.dy,
+            clipToCanvas
           );
           if (changed) anyChanged = true;
           if (!contiguous && (!activeSym || activeSym.clipMode !== "clipped")) {
@@ -2146,9 +2199,24 @@ export class ToolsModule implements PrymaModule {
 
     const doc = this.hub.doc;
 
-    if (this.hub.drawOffCanvas && tiledMode !== "xy") {
-      const prepared = layers.map((layer) => ({
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const layerOffsets = layers.map((layer) =>
+      getNodeTimelineOffset(state.nodes, layer, overrides)
+    );
+    const hasAnyOffset = layerOffsets.some((o) => o.dx !== 0 || o.dy !== 0);
+    const clipToCanvas = !this.hub.drawOffCanvas;
+
+    if ((this.hub.drawOffCanvas && tiledMode !== "xy") || hasAnyOffset) {
+      if (
+        clipToCanvas &&
+        (cx < 0 || cy < 0 || cx >= state.width || cy >= state.height)
+      ) {
+        return;
+      }
+      const prepared = layers.map((layer, idx) => ({
         layer,
+        offsetX: layerOffsets[idx].dx,
+        offsetY: layerOffsets[idx].dy,
         unified: buildUnifiedLayerBuffer(
           layer.pixels,
           layer.overscan,
@@ -2159,8 +2227,8 @@ export class ToolsModule implements PrymaModule {
 
       let seedColor = 0;
       for (const item of prepared) {
-        const ux = cx - item.unified.minX;
-        const uy = cy - item.unified.minY;
+        const ux = cx - item.offsetX - item.unified.minX;
+        const uy = cy - item.offsetY - item.unified.minY;
         if (
           ux < 0 ||
           uy < 0 ||
@@ -2205,7 +2273,10 @@ export class ToolsModule implements PrymaModule {
           contiguous,
           clippedSectors,
           tiledMode,
-          layerSel.overscan
+          layerSel.overscan,
+          item.offsetX,
+          item.offsetY,
+          clipToCanvas
         );
         if (!indices) continue;
 
@@ -2470,8 +2541,17 @@ export class ToolsModule implements PrymaModule {
     this.isDrawing = true;
     const tiledMode = this.getTiledMode();
     this.strokeTiledMode = tiledMode;
-    const offCanvas = this.hub.drawOffCanvas && tiledMode !== "xy";
+    const overrides = evaluateTimelineOverrides(state.timeline);
+    const layerOffsets = layers.map((layer) =>
+      getNodeTimelineOffset(state.nodes, layer, overrides)
+    );
+    const hasAnyOffset = layerOffsets.some((o) => o.dx !== 0 || o.dy !== 0);
+    // Use unified canvas+overscan buffers when Draw Off-Canvas is active or when
+    // any target layer carries a timeline offset (e.g. inside an animated folder),
+    // so world-space strokes under the cursor never clip prematurely.
+    const offCanvas = (this.hub.drawOffCanvas && tiledMode !== "xy") || hasAnyOffset;
     this.strokeOffCanvas = offCanvas;
+    this.strokeClipToCanvas = !this.hub.drawOffCanvas;
     const activeSym = this.hub.doc.getActiveSymmetrySource();
     this.strokeSymmetry = activeSym ? { ...activeSym } : null;
     const symOrigin =
@@ -2491,7 +2571,7 @@ export class ToolsModule implements PrymaModule {
     const activeOpacity = this.getActiveOpacity();
     const needTouched =
       isAirbrush ? !this.airbrushBuildUp : activeOpacity < 100;
-    this.strokeTargets = layers.map((layer) => {
+    this.strokeTargets = layers.map((layer, idx) => {
       const startUnified = offCanvas
         ? buildUnifiedLayerBuffer(
             layer.pixels,
@@ -2510,6 +2590,8 @@ export class ToolsModule implements PrymaModule {
         : 0;
       return {
         layerId: layer.id,
+        offsetX: layerOffsets[idx].dx,
+        offsetY: layerOffsets[idx].dy,
         alphaLocked: Boolean(layer.alphaLocked) || tempAlphaLock,
         startBuffer: new Uint32Array(layer.pixels),
         startOverscan: offCanvas ? cloneLayerOverscan(layer.overscan) : undefined,
@@ -3112,6 +3194,7 @@ export class ToolsModule implements PrymaModule {
     this.emitPressureSize(null);
     this.emitPressureOpacity(null);
     this.strokeOffCanvas = false;
+    this.strokeClipToCanvas = false;
     this.strokeTiledMode = "off";
     this.strokeSymmetry = null;
     this.strokeSymmetrySector = 0;
@@ -3521,7 +3604,20 @@ export class ToolsModule implements PrymaModule {
           }
         }
       }
-      this.ensureTargetUnified(target, minPx, minPy, maxPx, maxPy);
+      if (this.strokeClipToCanvas) {
+        minPx = Math.max(0, minPx);
+        minPy = Math.max(0, minPy);
+        maxPx = Math.min(width - 1, maxPx);
+        maxPy = Math.min(height - 1, maxPy);
+        if (minPx > maxPx || minPy > maxPy) return;
+      }
+      this.ensureTargetUnified(
+        target,
+        minPx - target.offsetX,
+        minPy - target.offsetY,
+        maxPx - target.offsetX,
+        maxPy - target.offsetY
+      );
     }
 
     const buf = offCanvas ? target.unified!.pixels : pixels;
@@ -3534,8 +3630,14 @@ export class ToolsModule implements PrymaModule {
         tiledMode !== "off"
           ? wrapTilePoint(rawX, rawY, width, height, tiledMode)
           : { x: rawX, y: rawY };
-      const px = wp.x;
-      const py = wp.y;
+      if (
+        this.strokeClipToCanvas &&
+        (wp.x < 0 || wp.y < 0 || wp.x >= width || wp.y >= height)
+      ) {
+        return;
+      }
+      const px = wp.x - target.offsetX;
+      const py = wp.y - target.offsetY;
       if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
         return;
       }
@@ -3552,8 +3654,8 @@ export class ToolsModule implements PrymaModule {
             layerSel.overscan,
             width,
             height,
-            px,
-            py
+            wp.x,
+            wp.y
           )
         ) {
           return;
@@ -3679,7 +3781,20 @@ export class ToolsModule implements PrymaModule {
           }
         }
       }
-      this.ensureTargetUnified(target, minPx, minPy, maxPx, maxPy);
+      if (this.strokeClipToCanvas) {
+        minPx = Math.max(0, minPx);
+        minPy = Math.max(0, minPy);
+        maxPx = Math.min(width - 1, maxPx);
+        maxPy = Math.min(height - 1, maxPy);
+        if (minPx > maxPx || minPy > maxPy) return;
+      }
+      this.ensureTargetUnified(
+        target,
+        minPx - target.offsetX,
+        minPy - target.offsetY,
+        maxPx - target.offsetX,
+        maxPy - target.offsetY
+      );
     }
 
     const buf = offCanvas ? target.unified!.pixels : pixels;
@@ -3698,8 +3813,14 @@ export class ToolsModule implements PrymaModule {
         tiledMode !== "off"
           ? wrapTilePoint(rawX, rawY, width, height, tiledMode)
           : { x: rawX, y: rawY };
-      const px = wp.x;
-      const py = wp.y;
+      if (
+        this.strokeClipToCanvas &&
+        (wp.x < 0 || wp.y < 0 || wp.x >= width || wp.y >= height)
+      ) {
+        return;
+      }
+      const px = wp.x - target.offsetX;
+      const py = wp.y - target.offsetY;
       if (!offCanvas && (px < 0 || py < 0 || px >= width || py >= height)) {
         return;
       }
@@ -3716,8 +3837,8 @@ export class ToolsModule implements PrymaModule {
             layerSel.overscan,
             width,
             height,
-            px,
-            py
+            wp.x,
+            wp.y
           )
         ) {
           return;
@@ -4296,7 +4417,12 @@ export class ToolsModule implements PrymaModule {
         px = Math.max(0, Math.min(state.width - 1, px));
         py = Math.max(0, Math.min(state.height - 1, py));
       } else {
-        const range = getTiledRangeBounds(state.width, state.height, tiledMode);
+        const range = getTiledRangeBounds(
+          state.width,
+          state.height,
+          tiledMode,
+          this.getTiledGridSize()
+        );
         px = Math.max(range.minX, Math.min(range.maxX - 1, px));
         py = Math.max(range.minY, Math.min(range.maxY - 1, py));
       }
@@ -4580,7 +4706,14 @@ export class ToolsModule implements PrymaModule {
     if (!offCanvas) {
       const inBounds =
         tiledMode !== "off"
-          ? isInsideTiledPreviewBounds(e.x, e.y, state.width, state.height, tiledMode)
+          ? isInsideTiledPreviewBounds(
+              e.x,
+              e.y,
+              state.width,
+              state.height,
+              tiledMode,
+              this.getTiledGridSize()
+            )
           : e.x >= 0 && e.y >= 0 && e.x < state.width && e.y < state.height;
 
       if (!inBounds) {

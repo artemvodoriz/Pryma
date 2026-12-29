@@ -230,7 +230,7 @@ function convertStylesToFx(
         params: {
           color: s.color,
           size: s.size,
-          position: s.position,
+          position: s.position === "inside" ? "inside" : "outside",
           opacity: Math.round(s.opacity),
           pixelMode: s.size <= 2 ? "crisp" : "smooth",
         },

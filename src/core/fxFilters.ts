@@ -16,58 +16,58 @@ export const MAX_FX_PADDING = 192;
  */
 export function computeFxPadding(fx?: LayerFxItem[] | null): FxPadding {
   if (!fx || fx.length === 0) return ZERO_FX_PADDING;
-  let top = 0;
-  let right = 0;
-  let bottom = 0;
-  let left = 0;
+  let fTop = 0;
+  let fRight = 0;
+  let fBottom = 0;
+  let fLeft = 0;
+  let sTop = 0;
+  let sRight = 0;
+  let sBottom = 0;
+  let sLeft = 0;
 
   for (const item of fx) {
     if (!item.enabled) continue;
     if (item.kind === "gaussian-blur") {
       const p = Math.min(MAX_FX_PADDING, Math.ceil(Math.max(0, item.params.radius) * 3));
-      top += p;
-      right += p;
-      bottom += p;
-      left += p;
+      fTop += p;
+      fRight += p;
+      fBottom += p;
+      fLeft += p;
     } else if (item.kind === "motion-blur") {
       const dist = Math.max(0, item.params.distance);
       const rad = (item.params.angleDeg * Math.PI) / 180;
       const px = Math.min(MAX_FX_PADDING, Math.ceil(Math.abs(Math.cos(rad)) * dist * 0.5) + 1);
       const py = Math.min(MAX_FX_PADDING, Math.ceil(Math.abs(Math.sin(rad)) * dist * 0.5) + 1);
-      left += px;
-      right += px;
-      top += py;
-      bottom += py;
+      fLeft += px;
+      fRight += px;
+      fTop += py;
+      fBottom += py;
     } else if (item.kind === "outline") {
       const sz = Math.max(0, Math.ceil(item.params.size));
       if (item.params.position === "outside") {
-        top += sz;
-        right += sz;
-        bottom += sz;
-        left += sz;
-      } else if (item.params.position === "center") {
-        const half = Math.ceil(sz * 0.5);
-        top += half;
-        right += half;
-        bottom += half;
-        left += half;
+        sTop = Math.max(sTop, sz);
+        sRight = Math.max(sRight, sz);
+        sBottom = Math.max(sBottom, sz);
+        sLeft = Math.max(sLeft, sz);
       }
     } else if (item.kind === "shadow-glow" && item.params.mode === "outer") {
-      const blurPad = Math.ceil(Math.max(0, item.params.blur) * 3) + Math.max(0, Math.ceil(item.params.spread));
+      const blurPad =
+        Math.ceil(Math.max(0, item.params.blur) * 3) +
+        Math.max(0, Math.ceil(item.params.spread));
       const ox = Math.round(item.params.offsetX);
       const oy = Math.round(item.params.offsetY);
-      left += Math.max(0, blurPad - ox);
-      right += Math.max(0, blurPad + ox);
-      top += Math.max(0, blurPad - oy);
-      bottom += Math.max(0, blurPad + oy);
+      sLeft = Math.max(sLeft, Math.max(0, blurPad - ox));
+      sRight = Math.max(sRight, Math.max(0, blurPad + ox));
+      sTop = Math.max(sTop, Math.max(0, blurPad - oy));
+      sBottom = Math.max(sBottom, Math.max(0, blurPad + oy));
     }
   }
 
   return {
-    top: Math.min(MAX_FX_PADDING, top),
-    right: Math.min(MAX_FX_PADDING, right),
-    bottom: Math.min(MAX_FX_PADDING, bottom),
-    left: Math.min(MAX_FX_PADDING, left),
+    top: Math.min(MAX_FX_PADDING, fTop + sTop),
+    right: Math.min(MAX_FX_PADDING, fRight + sRight),
+    bottom: Math.min(MAX_FX_PADDING, fBottom + sBottom),
+    left: Math.min(MAX_FX_PADDING, fLeft + sLeft),
   };
 }
 

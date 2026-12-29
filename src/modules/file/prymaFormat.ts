@@ -22,6 +22,7 @@ import {
   normalizeShapeLayerData,
   normalizeSmartObjectInstance,
   normalizeTextLayerData,
+  normalizeTiledGridSize,
   normalizeTiledMode,
   normalizeTiledOpacity,
   rasterizeShapeLayerData,
@@ -1064,6 +1065,7 @@ function normalizeRulerSettings(raw?: Partial<RulerSettings>): RulerSettings {
       normalizeGridGuidelineMode(raw?.gridGuideMode)
     ),
     tiledMode: normalizeTiledMode(raw?.tiledMode),
+    tiledGridSize: normalizeTiledGridSize(raw?.tiledGridSize),
     tiledOpacity: normalizeTiledOpacity(raw?.tiledOpacity),
     tiledShowBorder: raw?.tiledShowBorder ?? true,
     goldenGuide: normalizeGoldenGuideSettings(raw?.goldenGuide),

@@ -3,12 +3,16 @@ import {
   attachLabelScrub,
   computeNodeAutoContentBounds,
   createSegmentedToggle,
-  getIconSvg,
+  createToggleSwitch,
   getUiColors,
   isInputFocused,
+  normalizeTiledGridSize,
+  normalizeTiledMode,
+  normalizeTiledOpacity,
   resolveUiColor,
   setIcon,
   SYMMETRY_PRESETS,
+  TILED_GRID_SIZES,
   type PrymaHub,
   type PrymaModule,
   type SegmentedToggleHandle,
@@ -16,33 +20,55 @@ import {
   type SymmetryPreset,
   type SymmetrySource,
   type SymmetryState,
+  type TiledGridSize,
+  type TiledMode,
+  type ToggleSwitchHandle,
   type ViewportPointerPayload,
   type ViewportTransform,
 } from "../../core";
 
+type DrawModeTab = "symmetry" | "tiled";
+
 const DEFAULT_SYMMETRY_COLOR = "#38bdf8";
 
 /**
- * Symmetry Tool module (`mod-symmetry`):
- * Manages multiple integer-aligned symmetry sources in the right dock panel
- * with independent visibility/lock from rulers & guides.
+ * Draw Mode module (`mod-symmetry`):
+ * Provides a floating top-left canvas button and popover combining Symmetry
+ * (integer-aligned mirror/rotational axes) and Tiled Mode (seamless preview).
  */
 export class SymmetryModule implements PrymaModule {
   readonly id = "mod-symmetry";
 
   private hub!: PrymaHub;
-  private panelEl!: HTMLElement;
-  private toggleVisBtn!: HTMLButtonElement;
+  private fabBtn!: HTMLButtonElement;
+  private popoverEl!: HTMLElement;
+  private popoverOpen = false;
+  private popoverTab: DrawModeTab = "symmetry";
+  private readonly popoverTabBtns = new Map<DrawModeTab, HTMLButtonElement>();
+  private symmetryPageEl!: HTMLElement;
+  private tiledPageEl!: HTMLElement;
+
+  private showSymmetrySwitch!: ToggleSwitchHandle;
   private addBtn!: HTMLButtonElement;
   private listEl!: HTMLElement;
   private controlsEl!: HTMLElement;
-  private controlsTitleEl!: HTMLElement;
   private xInput!: HTMLInputElement;
   private yInput!: HTMLInputElement;
   private snapCanvasBtn!: HTMLButtonElement;
   private snapSelectionBtn!: HTMLButtonElement;
   private presetButtons = new Map<SymmetryPreset, HTMLButtonElement>();
   private clipToggle!: SegmentedToggleHandle<SymmetryClipMode>;
+
+  private readonly tiledModeBtns = new Map<TiledMode, HTMLButtonElement>();
+  private readonly tiledGridSizeBtns = new Map<TiledGridSize, HTMLButtonElement>();
+  private tiledMode: TiledMode = "off";
+  private tiledGridSize: TiledGridSize = 3;
+  private tiledOpacityInput!: HTMLInputElement;
+  private tiledOpacity = 100;
+  private tiledShowBorderSwitch!: ToggleSwitchHandle;
+  private tiledShowBorder = true;
+
+  private lastActiveTabId: string | null = null;
 
   private editMode = false;
   private activeTool = "pencil";
@@ -67,62 +93,63 @@ export class SymmetryModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
-    this.mountPanel();
+    this.lastActiveTabId = this.hub.doc.getActiveTabId();
+    this.mountFloatingWidget();
     this.bindEvents();
+    this.loadTiledFromDocument();
     this.render();
   }
 
   dispose(): void {
     this.setEditMode(false);
+    this.setPopoverOpen(false);
     for (const unsub of this.unsubscribers) {
       unsub();
     }
     this.unsubscribers.length = 0;
-    this.panelEl.remove();
+    this.fabBtn.remove();
+    this.popoverEl.remove();
   }
 
-  private mountPanel(): void {
-    this.panelEl = document.createElement("div");
-    this.panelEl.className = "pryma-symmetry-panel";
-
-    const header = document.createElement("div");
-    header.className = "pryma-panel-header pryma-symmetry-header";
-    const title = document.createElement("span");
-    title.textContent = "Symmetry";
-
-    const headerActions = document.createElement("div");
-    headerActions.className = "pryma-panel-actions";
-
-    this.toggleVisBtn = document.createElement("button");
-    this.toggleVisBtn.type = "button";
-    this.toggleVisBtn.className = "pryma-icon-btn pryma-symmetry-header-btn";
-    this.toggleVisBtn.title = "Show or hide symmetry axes on canvas";
-    setIcon(this.toggleVisBtn, "eyeOpen");
-    this.toggleVisBtn.addEventListener("click", () => {
-      if (!this.hub.doc.hasActiveDocument()) return;
-      this.setEditMode(false);
-      this.setEnabled(!this.hub.doc.getSymmetryState().enabled);
+  private mountFloatingWidget(): void {
+    this.fabBtn = document.createElement("button");
+    this.fabBtn.type = "button";
+    this.fabBtn.className = "pryma-ruler-fab pryma-draw-mode-fab";
+    setIcon(this.fabBtn, "symmetryPanel", { size: 18, strokeWidth: 1.75 });
+    this.fabBtn.title = "Draw Mode (Symmetry & Tiled)";
+    this.fabBtn.setAttribute("aria-label", "Draw Mode");
+    this.fabBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.fabBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setPopoverOpen(!this.popoverOpen);
     });
 
-    this.addBtn = document.createElement("button");
-    this.addBtn.type = "button";
-    this.addBtn.className = "pryma-icon-btn pryma-symmetry-header-btn";
-    this.addBtn.title = "Add a new symmetry axis at canvas center";
-    setIcon(this.addBtn, "plusSquare");
-    this.addBtn.addEventListener("click", () => this.addSource());
+    this.popoverEl = document.createElement("div");
+    this.popoverEl.className = "pryma-ruler-popover pryma-draw-mode-popover";
+    this.popoverEl.style.display = "none";
+    this.popoverEl.addEventListener("pointerdown", (e) => e.stopPropagation());
 
-    headerActions.append(this.toggleVisBtn, this.addBtn);
-    header.append(title, headerActions);
+    const title = document.createElement("div");
+    title.className = "pryma-ruler-popover-title";
+    title.textContent = "Draw Mode";
 
-    this.listEl = document.createElement("div");
-    this.listEl.className = "pryma-symmetry-list";
-
-    this.controlsEl = document.createElement("div");
-    this.controlsEl.className = "pryma-symmetry-controls";
-
-    this.controlsTitleEl = document.createElement("div");
-    this.controlsTitleEl.className = "pryma-symmetry-inspector-title";
-    this.controlsEl.appendChild(this.controlsTitleEl);
+    const tabsRow = document.createElement("div");
+    tabsRow.className = "pryma-viewport-popover-tabs is-cols-2";
+    tabsRow.setAttribute("role", "tablist");
+    const tabs: Array<{ id: DrawModeTab; label: string }> = [
+      { id: "symmetry", label: "Symmetry" },
+      { id: "tiled", label: "Tiled" },
+    ];
+    for (const def of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-viewport-popover-tab";
+      btn.textContent = def.label;
+      btn.setAttribute("role", "tab");
+      btn.addEventListener("click", () => this.setPopoverTab(def.id));
+      this.popoverTabBtns.set(def.id, btn);
+      tabsRow.appendChild(btn);
+    }
 
     // Unified card helper matching UI_RULES.md (.pryma-modal-field.is-stacked)
     const createBlock = (heading: string, ...children: HTMLElement[]): HTMLElement => {
@@ -133,6 +160,38 @@ export class SymmetryModule implements PrymaModule {
       block.append(header, ...children);
       return block;
     };
+
+    // Symmetry tab
+    this.showSymmetrySwitch = createToggleSwitch({
+      label: "Show Symmetry",
+      checked: false,
+      title: "Show or hide symmetry axes on canvas",
+      onChange: (checked) => {
+        if (!this.hub.doc.hasActiveDocument()) return;
+        if (!checked) this.setEditMode(false);
+        this.setEnabled(checked);
+      },
+    });
+
+    this.listEl = document.createElement("div");
+    this.listEl.className = "pryma-symmetry-list";
+
+    this.addBtn = document.createElement("button");
+    this.addBtn.type = "button";
+    this.addBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
+    this.addBtn.textContent = "+ Add Axis";
+    this.addBtn.title = "Add a new symmetry axis at canvas center";
+    this.addBtn.addEventListener("click", () => this.addSource());
+
+    const axesBlock = createBlock(
+      "Axes",
+      this.showSymmetrySwitch.row,
+      this.listEl,
+      this.addBtn
+    );
+
+    this.controlsEl = document.createElement("div");
+    this.controlsEl.className = "pryma-modal-form";
 
     // Center X/Y block (strictly integer grid intersections)
     const coordsRow = document.createElement("div");
@@ -248,14 +307,216 @@ export class SymmetryModule implements PrymaModule {
       createBlock("Segment Boundary", this.clipToggle.element)
     );
 
-    this.panelEl.append(header, this.listEl, this.controlsEl);
+    this.symmetryPageEl = document.createElement("div");
+    this.symmetryPageEl.className = "pryma-modal-form pryma-symmetry-page";
+    this.symmetryPageEl.append(axesBlock, this.controlsEl);
 
-    this.hub.ui.registerRightPanel({
-      id: "symmetry",
-      title: "Symmetry",
-      iconId: "symmetryPanel",
-      iconSvg: getIconSvg("symmetryPanel"),
-      element: this.panelEl,
+    // Tiled tab
+    const tiledModeRow = document.createElement("div");
+    tiledModeRow.className = "pryma-ruler-grid-mode-row";
+    const tiledModes: Array<{ mode: TiledMode; label: string; title: string }> = [
+      { mode: "off", label: "Off", title: "Disable seamless tiled mode" },
+      { mode: "x", label: "X", title: "Repeat seamlessly along horizontal X axis" },
+      { mode: "y", label: "Y", title: "Repeat seamlessly along vertical Y axis" },
+      { mode: "xy", label: "X + Y", title: "Repeat seamlessly in grid (X and Y)" },
+    ];
+    for (const def of tiledModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = def.label;
+      btn.title = def.title;
+      btn.addEventListener("click", () => this.setTiledMode(def.mode));
+      this.tiledModeBtns.set(def.mode, btn);
+      tiledModeRow.appendChild(btn);
+    }
+
+    const tiledSizeLabel = document.createElement("div");
+    tiledSizeLabel.className = "pryma-ruler-popover-label";
+    tiledSizeLabel.textContent = "Grid Size";
+
+    const tiledSizeRow = document.createElement("div");
+    tiledSizeRow.className = "pryma-tiled-size-row";
+    for (const size of TILED_GRID_SIZES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pryma-btn-compact";
+      btn.textContent = `${size}×${size}`;
+      btn.title = `Tile repeat grid: ${size}×${size} (${size} copies along active axes)`;
+      btn.addEventListener("click", () => this.setTiledGridSize(size));
+      this.tiledGridSizeBtns.set(size, btn);
+      tiledSizeRow.appendChild(btn);
+    }
+
+    const tiledModeBlock = createBlock(
+      "Tiled Mode",
+      tiledModeRow,
+      tiledSizeLabel,
+      tiledSizeRow
+    );
+
+    const tiledOpacityRow = document.createElement("label");
+    tiledOpacityRow.className = "pryma-option-group pryma-tiled-opacity-row";
+    const tiledOpLabel = document.createElement("span");
+    tiledOpLabel.textContent = "Surrounding Opacity (%):";
+
+    this.tiledOpacityInput = document.createElement("input");
+    this.tiledOpacityInput.type = "number";
+    this.tiledOpacityInput.min = "0";
+    this.tiledOpacityInput.max = "100";
+    this.tiledOpacityInput.step = "1";
+    this.tiledOpacityInput.value = String(this.tiledOpacity);
+    this.tiledOpacityInput.className = "pryma-option-input";
+    this.tiledOpacityInput.title = "Opacity of surrounding tile copies (0–100%)";
+    attachLabelScrub(tiledOpLabel, this.tiledOpacityInput, {
+      dispatchChangeLive: true,
+    });
+    this.tiledOpacityInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
+      if (!Number.isNaN(parsed)) {
+        this.tiledOpacity = normalizeTiledOpacity(parsed);
+        this.persistTiledToDocument();
+        this.emitTiled();
+      }
+    });
+    this.tiledOpacityInput.addEventListener("change", () => {
+      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
+      this.setTiledOpacity(Number.isNaN(parsed) ? 100 : parsed);
+    });
+    tiledOpacityRow.append(tiledOpLabel, this.tiledOpacityInput);
+
+    this.tiledShowBorderSwitch = createToggleSwitch({
+      label: "Show Main Tile Border",
+      checked: this.tiledShowBorder,
+      title: "Show or hide the boundary outline of the center tile",
+      onChange: (checked) => this.setTiledShowBorder(checked),
+    });
+
+    const tiledPreviewBlock = createBlock(
+      "Tile Preview",
+      tiledOpacityRow,
+      this.tiledShowBorderSwitch.row
+    );
+
+    this.tiledPageEl = document.createElement("div");
+    this.tiledPageEl.className = "pryma-modal-form";
+    this.tiledPageEl.append(tiledModeBlock, tiledPreviewBlock);
+
+    this.popoverEl.append(title, tabsRow, this.symmetryPageEl, this.tiledPageEl);
+    this.hub.ui.viewport.append(this.fabBtn, this.popoverEl);
+    this.setPopoverTab(this.popoverTab);
+    this.syncTiledUI();
+  }
+
+  private setPopoverOpen(open: boolean): void {
+    this.popoverOpen = open;
+    this.popoverEl.style.display = open ? "flex" : "none";
+    this.fabBtn.classList.toggle("is-active", open);
+    this.syncFabIndicators();
+  }
+
+  private setPopoverTab(tab: DrawModeTab): void {
+    this.popoverTab = tab;
+    for (const [id, btn] of this.popoverTabBtns) {
+      const active = id === tab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    this.symmetryPageEl.style.display = tab === "symmetry" ? "flex" : "none";
+    this.tiledPageEl.style.display = tab === "tiled" ? "flex" : "none";
+  }
+
+  private syncFabIndicators(): void {
+    if (!this.fabBtn) return;
+    const hasDoc = this.hub.doc.hasActiveDocument();
+    const sym = hasDoc ? this.hub.doc.getSymmetryState() : null;
+    const symActive = Boolean(sym && sym.enabled && sym.sources.length > 0);
+    const tiledActive = hasDoc && this.tiledMode !== "off";
+    this.fabBtn.classList.toggle("has-draw-mode", symActive || tiledActive);
+  }
+
+  private loadTiledFromDocument(): void {
+    if (!this.hub.doc.hasActiveDocument()) {
+      this.tiledMode = "off";
+      this.tiledGridSize = 3;
+      this.tiledOpacity = 100;
+      this.tiledShowBorder = true;
+      this.syncTiledUI();
+      this.syncFabIndicators();
+      return;
+    }
+    const { rulers } = this.hub.doc.getState();
+    this.tiledMode = normalizeTiledMode(rulers.tiledMode);
+    this.tiledGridSize = normalizeTiledGridSize(rulers.tiledGridSize);
+    this.tiledOpacity = normalizeTiledOpacity(rulers.tiledOpacity);
+    this.tiledShowBorder = rulers.tiledShowBorder ?? true;
+    this.syncTiledUI();
+    this.emitTiled();
+    this.syncFabIndicators();
+  }
+
+  private persistTiledToDocument(): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    this.hub.doc.updateRulerSettings({
+      tiledMode: this.tiledMode,
+      tiledGridSize: this.tiledGridSize,
+      tiledOpacity: this.tiledOpacity,
+      tiledShowBorder: this.tiledShowBorder,
+    });
+  }
+
+  private setTiledMode(mode: TiledMode): void {
+    if (this.tiledMode === mode) return;
+    this.tiledMode = mode;
+    this.syncTiledUI();
+    this.persistTiledToDocument();
+    this.emitTiled();
+  }
+
+  private setTiledGridSize(size: TiledGridSize): void {
+    if (this.tiledGridSize === size) return;
+    this.tiledGridSize = size;
+    this.syncTiledUI();
+    this.persistTiledToDocument();
+    this.emitTiled();
+  }
+
+  private setTiledOpacity(next: number): void {
+    const normalized = normalizeTiledOpacity(next);
+    this.tiledOpacity = normalized;
+    this.tiledOpacityInput.value = String(normalized);
+    this.persistTiledToDocument();
+    this.emitTiled();
+  }
+
+  private setTiledShowBorder(next: boolean): void {
+    if (this.tiledShowBorder === next) return;
+    this.tiledShowBorder = next;
+    this.syncTiledUI();
+    this.persistTiledToDocument();
+    this.emitTiled();
+  }
+
+  private syncTiledUI(): void {
+    for (const [mode, btn] of this.tiledModeBtns) {
+      btn.classList.toggle("is-active", mode === this.tiledMode);
+    }
+    for (const [size, btn] of this.tiledGridSizeBtns) {
+      btn.classList.toggle("is-active", size === this.tiledGridSize);
+    }
+    if (this.tiledOpacityInput && document.activeElement !== this.tiledOpacityInput) {
+      this.tiledOpacityInput.value = String(this.tiledOpacity);
+    }
+    this.tiledShowBorderSwitch.setChecked(this.tiledShowBorder);
+    this.syncFabIndicators();
+  }
+
+  private emitTiled(): void {
+    this.hub.events.emit("viewport:tiled-changed", {
+      mode: this.tiledMode,
+      gridSize: this.tiledGridSize,
+      opacity: this.tiledOpacity,
+      showBorder: this.tiledShowBorder,
     });
   }
 
@@ -281,6 +542,9 @@ export class SymmetryModule implements PrymaModule {
           this.setEditMode(false);
           return;
         }
+      } else if (e.key === "Escape" && this.popoverOpen) {
+        this.setPopoverOpen(false);
+        return;
       }
 
       if (isInputFocused(e.target)) return;
@@ -297,7 +561,29 @@ export class SymmetryModule implements PrymaModule {
       }
     };
 
+    const isViewportCanvasTarget = (target: EventTarget | null): boolean =>
+      target instanceof HTMLCanvasElement &&
+      target.parentElement === this.hub.ui.viewport &&
+      !target.classList.contains("pryma-ruler");
+
+    const onWindowPointerDown = (e: PointerEvent) => {
+      if (!this.popoverOpen) return;
+      const target = e.target;
+      // Keep the Draw Mode popover open while dragging symmetry axes on canvas
+      if (this.editMode && isViewportCanvasTarget(target)) {
+        return;
+      }
+      if (
+        target instanceof Node &&
+        !this.popoverEl.contains(target) &&
+        !this.fabBtn.contains(target)
+      ) {
+        this.setPopoverOpen(false);
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onWindowPointerDown, true);
 
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       let unlisten: (() => void) | null = null;
@@ -321,20 +607,29 @@ export class SymmetryModule implements PrymaModule {
 
     this.unsubscribers.push(
       () => window.removeEventListener("keydown", onKeyDown, true),
+      () => window.removeEventListener("pointerdown", onWindowPointerDown, true),
       this.hub.events.on("tool:changed", ({ toolId }) => {
         this.activeTool = toolId;
       }),
       this.hub.events.on("symmetry:changed", () => this.render()),
       this.hub.events.on("document:created", () => {
+        this.lastActiveTabId = this.hub.doc.getActiveTabId();
         this.draggingSourceId = null;
         this.dragStart = null;
         if (this.editMode) this.setEditMode(false);
+        this.setPopoverOpen(false);
+        this.loadTiledFromDocument();
         this.render();
       }),
-      this.hub.events.on("tabs:changed", () => {
+      this.hub.events.on("tabs:changed", ({ activeTabId }) => {
+        // Ignore metadata-only tab updates (e.g. dirty flag toggled on first edit)
+        if (activeTabId === this.lastActiveTabId) return;
+        this.lastActiveTabId = activeTabId;
         this.draggingSourceId = null;
         this.dragStart = null;
         if (this.editMode) this.setEditMode(false);
+        this.setPopoverOpen(false);
+        this.loadTiledFromDocument();
         this.render();
       }),
       this.hub.events.on("selection:changed", () => this.syncSnapButtons()),
@@ -737,16 +1032,16 @@ export class SymmetryModule implements PrymaModule {
       ? this.hub.doc.getSymmetryState()
       : { enabled: false, activeSourceId: null, sources: [] };
 
-    this.toggleVisBtn.disabled = !hasDoc || sym.sources.length === 0;
-    setIcon(this.toggleVisBtn, sym.enabled ? "eyeOpen" : "eyeClosed");
-    this.toggleVisBtn.classList.toggle("is-active", sym.enabled && sym.sources.length > 0);
+    this.showSymmetrySwitch.setDisabled(!hasDoc);
+    this.showSymmetrySwitch.setChecked(sym.enabled && sym.sources.length > 0);
     this.addBtn.disabled = !hasDoc;
 
     this.listEl.innerHTML = "";
     if (sym.sources.length === 0) {
       const empty = document.createElement("div");
       empty.className = "pryma-symmetry-empty";
-      empty.append("No symmetry axes yet.", document.createElement("br"), "Click + or press S.");
+      empty.textContent =
+        "No symmetry axes yet. Toggle Show Symmetry, click + Add Axis, or press S.";
       this.listEl.appendChild(empty);
     } else {
       for (const s of sym.sources) {
@@ -840,7 +1135,6 @@ export class SymmetryModule implements PrymaModule {
     const active = sym.sources.find((s) => s.id === sym.activeSourceId) ?? null;
     this.controlsEl.style.display = active ? "flex" : "none";
     if (active) {
-      this.controlsTitleEl.textContent = active.name;
       this.xInput.value = String(active.cx);
       this.yInput.value = String(active.cy);
       this.xInput.disabled = active.locked;
@@ -852,5 +1146,6 @@ export class SymmetryModule implements PrymaModule {
       this.clipToggle.setValue(active.clipMode);
     }
     this.syncSnapButtons();
+    this.syncFabIndicators();
   }
 }

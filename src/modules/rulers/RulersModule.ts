@@ -23,8 +23,6 @@ import {
   normalizeGridGuidelineDiag,
   normalizeGridGuidelineMode,
   normalizeGridGuidelineSteps,
-  normalizeTiledMode,
-  normalizeTiledOpacity,
   resolveGoldenGuideRect,
   resolveGoldenOrientation,
   resolveUiColor,
@@ -40,13 +38,12 @@ import {
   type PrymaHub,
   type PrymaModule,
   type RulerUnit,
-  type TiledMode,
   type ToggleSwitchHandle,
   type ToolId,
   type ViewportTransform,
 } from "../../core";
 
-type ViewportPopoverTab = "rulers" | "tiled" | "golden";
+type ViewportPopoverTab = "rulers" | "golden";
 
 const RULER_SIZE = 18;
 const SNAP_PRESETS = [2, 5, 10, 16, 32];
@@ -191,14 +188,7 @@ export class RulersModule implements PrymaModule {
   private popoverTab: ViewportPopoverTab = "rulers";
   private readonly popoverTabBtns = new Map<ViewportPopoverTab, HTMLButtonElement>();
   private rulersPageEl!: HTMLElement;
-  private tiledPageEl!: HTMLElement;
   private goldenPageEl!: HTMLElement;
-  private readonly tiledModeBtns = new Map<TiledMode, HTMLButtonElement>();
-  private tiledMode: TiledMode = "off";
-  private tiledOpacityInput!: HTMLInputElement;
-  private tiledOpacity = 100;
-  private tiledShowBorderSwitch!: ToggleSwitchHandle;
-  private tiledShowBorder = true;
   private golden: GoldenGuideSettings = createDefaultGoldenGuideSettings();
   private goldenEditMode = false;
   private goldenOwnsHistoryLock = false;
@@ -209,7 +199,6 @@ export class RulersModule implements PrymaModule {
   private goldenEditSwitch!: ToggleSwitchHandle;
   private goldenBoxesSwitch!: ToggleSwitchHandle;
   private goldenFocusSwitch!: ToggleSwitchHandle;
-  private goldenShimmerSwitch!: ToggleSwitchHandle;
   private goldenFlipHBtn!: HTMLButtonElement;
   private goldenFlipVBtn!: HTMLButtonElement;
   private goldenRotateBtn!: HTMLButtonElement;
@@ -230,6 +219,8 @@ export class RulersModule implements PrymaModule {
   private guideStyle: GuideLineStyle = "solid";
   private guideOpacity = 85;
   private activeTool: ToolId = "pencil";
+  private previousToolBeforePopover: ToolId | null = null;
+  private isSwitchingToolForPopover = false;
   private transform: ViewportTransform = {
     panX: 0,
     panY: 0,
@@ -307,8 +298,8 @@ export class RulersModule implements PrymaModule {
     this.settingsBtn.type = "button";
     this.settingsBtn.className = "pryma-ruler-fab";
     setIcon(this.settingsBtn, "ruler", { size: 24 });
-    this.settingsBtn.title = "Viewport Settings";
-    this.settingsBtn.setAttribute("aria-label", "Viewport Settings");
+    this.settingsBtn.title = "Rulers & Guides";
+    this.settingsBtn.setAttribute("aria-label", "Rulers & Guides");
     this.settingsBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.settingsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -322,14 +313,13 @@ export class RulersModule implements PrymaModule {
 
     const title = document.createElement("div");
     title.className = "pryma-ruler-popover-title";
-    title.textContent = "Viewport";
+    title.textContent = "Rulers & Guides";
 
     const tabsRow = document.createElement("div");
-    tabsRow.className = "pryma-viewport-popover-tabs";
+    tabsRow.className = "pryma-viewport-popover-tabs is-cols-2";
     tabsRow.setAttribute("role", "tablist");
     const popoverTabs: Array<{ id: ViewportPopoverTab; label: string }> = [
       { id: "rulers", label: "Rulers & Guides" },
-      { id: "tiled", label: "Tiled" },
       { id: "golden", label: "Golden" },
     ];
     for (const def of popoverTabs) {
@@ -688,75 +678,6 @@ export class RulersModule implements PrymaModule {
     form.append(rulersBlock, gridBlock, guidesBlock, gridGuideBlock);
     this.rulersPageEl = form;
 
-    // Tiled page
-    const tiledModeRow = document.createElement("div");
-    tiledModeRow.className = "pryma-ruler-grid-mode-row";
-    const tiledModes: Array<{ mode: TiledMode; label: string; title: string }> = [
-      { mode: "off", label: "Off", title: "Disable seamless tiled mode" },
-      { mode: "x", label: "X", title: "Repeat seamlessly along horizontal X axis" },
-      { mode: "y", label: "Y", title: "Repeat seamlessly along vertical Y axis" },
-      { mode: "xy", label: "X + Y", title: "Repeat seamlessly in 3x3 grid (X and Y)" },
-    ];
-    for (const def of tiledModes) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "pryma-btn-compact";
-      btn.textContent = def.label;
-      btn.title = def.title;
-      btn.addEventListener("click", () => this.setTiledMode(def.mode));
-      this.tiledModeBtns.set(def.mode, btn);
-      tiledModeRow.appendChild(btn);
-    }
-    const tiledModeBlock = createBlock("Tiled Mode", tiledModeRow);
-
-    const tiledOpacityRow = document.createElement("label");
-    tiledOpacityRow.className = "pryma-option-group pryma-tiled-opacity-row";
-    const tiledOpLabel = document.createElement("span");
-    tiledOpLabel.textContent = "Surrounding Opacity (%):";
-
-    this.tiledOpacityInput = document.createElement("input");
-    this.tiledOpacityInput.type = "number";
-    this.tiledOpacityInput.min = "0";
-    this.tiledOpacityInput.max = "100";
-    this.tiledOpacityInput.step = "1";
-    this.tiledOpacityInput.value = String(this.tiledOpacity);
-    this.tiledOpacityInput.className = "pryma-option-input";
-    this.tiledOpacityInput.title = "Opacity of surrounding tile copies (0–100%)";
-    attachLabelScrub(tiledOpLabel, this.tiledOpacityInput, {
-      dispatchChangeLive: true,
-    });
-    this.tiledOpacityInput.addEventListener("input", () => {
-      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
-      if (!Number.isNaN(parsed)) {
-        this.tiledOpacity = normalizeTiledOpacity(parsed);
-        this.persistToDocument();
-        this.emitTiled();
-      }
-    });
-    this.tiledOpacityInput.addEventListener("change", () => {
-      const parsed = Number.parseInt(this.tiledOpacityInput.value, 10);
-      this.setTiledOpacity(Number.isNaN(parsed) ? 100 : parsed);
-    });
-    tiledOpacityRow.append(tiledOpLabel, this.tiledOpacityInput);
-
-    this.tiledShowBorderSwitch = createToggleSwitch({
-      label: "Show Main Tile Border",
-      checked: this.tiledShowBorder,
-      title: "Show or hide the boundary outline of the center tile",
-      onChange: (checked) => this.setTiledShowBorder(checked),
-    });
-
-    const tiledPreviewBlock = createBlock(
-      "Tile Preview",
-      tiledOpacityRow,
-      this.tiledShowBorderSwitch.row
-    );
-
-    const tiledForm = document.createElement("div");
-    tiledForm.className = "pryma-modal-form";
-    tiledForm.append(tiledModeBlock, tiledPreviewBlock);
-    this.tiledPageEl = tiledForm;
-
     // Golden Ratio composition guides page
     this.goldenEnabledSwitch = createToggleSwitch({
       label: "Show Golden Guide",
@@ -979,18 +900,6 @@ export class RulersModule implements PrymaModule {
       },
     });
 
-    this.goldenShimmerSwitch = createToggleSwitch({
-      label: "Gold Shimmer",
-      checked: this.golden.shimmer,
-      title: "Play an occasional subtle diagonal glint across the gold lines",
-      onChange: (checked) => {
-        this.golden.shimmer = checked;
-        this.persistToDocument();
-        this.pushGoldenHistory();
-        this.emitGolden();
-      },
-    });
-
     const goldenOpacityRow = document.createElement("div");
     goldenOpacityRow.className = "pryma-option-group pryma-tiled-opacity-row";
     const goldenOpLabel = document.createElement("span");
@@ -1040,7 +949,6 @@ export class RulersModule implements PrymaModule {
     const goldenStyleBlock = createBlock(
       "Appearance",
       this.goldenFocusSwitch.row,
-      this.goldenShimmerSwitch.row,
       goldenOpacityRow
     );
 
@@ -1054,13 +962,12 @@ export class RulersModule implements PrymaModule {
     );
     this.goldenPageEl = goldenForm;
 
-    this.popoverEl.append(title, tabsRow, form, tiledForm, goldenForm);
+    this.popoverEl.append(title, tabsRow, form, goldenForm);
 
     this.hub.ui.viewport.append(this.settingsBtn, this.popoverEl);
     this.setPopoverTab(this.popoverTab);
     this.syncSnapButtons();
     this.syncStyleButtons();
-    this.syncTiledUI();
     this.syncGoldenUI();
   }
 
@@ -1153,10 +1060,11 @@ export class RulersModule implements PrymaModule {
       rulers.gridGuideDiag,
       this.gridGuideMode
     );
-    this.tiledMode = normalizeTiledMode(rulers.tiledMode);
-    this.tiledOpacity = normalizeTiledOpacity(rulers.tiledOpacity);
-    this.tiledShowBorder = rulers.tiledShowBorder ?? true;
     this.golden = normalizeGoldenGuideSettings(rulers.goldenGuide);
+    if (this.popoverOpen) {
+      this.previousToolBeforePopover = null;
+      this.setPopoverOpen(false, false);
+    }
     if (this.goldenEditMode) {
       this.goldenEditMode = false;
       this.releaseGoldenHistoryLock();
@@ -1165,10 +1073,8 @@ export class RulersModule implements PrymaModule {
     this.syncGridGuideModeUI();
     this.syncGridGuideInputs();
     this.syncGridButtons();
-    this.syncTiledUI();
     this.syncGoldenUI();
     this.hub.events.emit("viewport:grid-mode", { mode: this.gridMode });
-    this.emitTiled();
     this.emitGolden();
     this.syncSnapButtons();
     this.syncStyleButtons();
@@ -1193,9 +1099,6 @@ export class RulersModule implements PrymaModule {
       gridGuideV: [...this.gridGuideV],
       gridGuideH: [...this.gridGuideH],
       gridGuideDiag: this.gridGuideDiag,
-      tiledMode: this.tiledMode,
-      tiledOpacity: this.tiledOpacity,
-      tiledShowBorder: this.tiledShowBorder,
       goldenGuide: normalizeGoldenGuideSettings(this.golden),
     });
   }
@@ -1208,7 +1111,6 @@ export class RulersModule implements PrymaModule {
       btn.setAttribute("aria-selected", String(active));
     }
     this.rulersPageEl.style.display = tab === "rulers" ? "flex" : "none";
-    this.tiledPageEl.style.display = tab === "tiled" ? "flex" : "none";
     this.goldenPageEl.style.display = tab === "golden" ? "flex" : "none";
   }
 
@@ -1312,7 +1214,6 @@ export class RulersModule implements PrymaModule {
       this.golden.mode === "spiral" ? "flex" : "none";
     this.goldenBoxesSwitch.setChecked(this.golden.showBoxes);
     this.goldenFocusSwitch.setChecked(this.golden.showFocus);
-    this.goldenShimmerSwitch.setChecked(this.golden.shimmer);
     if (document.activeElement !== this.goldenDepthInput) {
       this.goldenDepthInput.value = String(this.golden.depth);
     }
@@ -1327,49 +1228,6 @@ export class RulersModule implements PrymaModule {
       ? "Locked exact 1 : φ (1.618) proportion"
       : "Adapts cleanly to any rectangle";
     this.settingsBtn.classList.toggle("has-golden", this.golden.enabled);
-  }
-
-  private setTiledMode(mode: TiledMode): void {
-    if (this.tiledMode === mode) return;
-    this.tiledMode = mode;
-    this.syncTiledUI();
-    this.persistToDocument();
-    this.emitTiled();
-  }
-
-  private setTiledOpacity(next: number): void {
-    const normalized = normalizeTiledOpacity(next);
-    this.tiledOpacity = normalized;
-    this.tiledOpacityInput.value = String(normalized);
-    this.persistToDocument();
-    this.emitTiled();
-  }
-
-  private setTiledShowBorder(next: boolean): void {
-    if (this.tiledShowBorder === next) return;
-    this.tiledShowBorder = next;
-    this.syncTiledUI();
-    this.persistToDocument();
-    this.emitTiled();
-  }
-
-  private syncTiledUI(): void {
-    for (const [mode, btn] of this.tiledModeBtns) {
-      btn.classList.toggle("is-active", mode === this.tiledMode);
-    }
-    if (this.tiledOpacityInput && document.activeElement !== this.tiledOpacityInput) {
-      this.tiledOpacityInput.value = String(this.tiledOpacity);
-    }
-    this.tiledShowBorderSwitch.setChecked(this.tiledShowBorder);
-    this.settingsBtn.classList.toggle("has-tiled", this.tiledMode !== "off");
-  }
-
-  private emitTiled(): void {
-    this.hub.events.emit("viewport:tiled-changed", {
-      mode: this.tiledMode,
-      opacity: this.tiledOpacity,
-      showBorder: this.tiledShowBorder,
-    });
   }
 
   private setGridGuideVisible(next: boolean): void {
@@ -1461,12 +1319,37 @@ export class RulersModule implements PrymaModule {
     }
   }
 
-  private setPopoverOpen(open: boolean): void {
+  private setPopoverOpen(open: boolean, restoreTool = true): void {
+    if (this.popoverOpen === open) return;
     this.popoverOpen = open;
     this.popoverEl.style.display = open ? "flex" : "none";
     this.settingsBtn.classList.toggle("is-active", open);
-    if (!open && this.goldenEditMode) {
-      this.setGoldenEditMode(false);
+    if (open) {
+      if (this.activeTool !== "move") {
+        this.previousToolBeforePopover = this.activeTool;
+        this.isSwitchingToolForPopover = true;
+        try {
+          this.hub.events.emit("tool:select", { toolId: "move" });
+        } finally {
+          this.isSwitchingToolForPopover = false;
+        }
+      } else {
+        this.previousToolBeforePopover = null;
+      }
+    } else {
+      if (this.goldenEditMode) {
+        this.setGoldenEditMode(false);
+      }
+      const prev = this.previousToolBeforePopover;
+      this.previousToolBeforePopover = null;
+      if (restoreTool && prev && this.activeTool === "move" && prev !== "move") {
+        this.isSwitchingToolForPopover = true;
+        try {
+          this.hub.events.emit("tool:select", { toolId: prev });
+        } finally {
+          this.isSwitchingToolForPopover = false;
+        }
+      }
     }
   }
 
@@ -1519,17 +1402,42 @@ export class RulersModule implements PrymaModule {
     const onWindowPointerDown = (e: PointerEvent) => {
       if (!this.popoverOpen) return;
       const target = e.target;
-      // Keep the Viewport popover open while editing the Golden frame on canvas
-      if (this.goldenEditMode && isViewportCanvasTarget(target)) {
+      if (!(target instanceof Node)) return;
+
+      if (
+        this.popoverEl.contains(target) ||
+        this.settingsBtn.contains(target) ||
+        this.guideContextMenu?.contains(target) ||
+        target === this.topCanvas ||
+        target === this.leftCanvas ||
+        target === this.cornerEl
+      ) {
+        return;
+      }
+
+      const isCanvas = isViewportCanvasTarget(target);
+      // Keep the Rulers & Guides popover open during middle-button or Space+drag panning
+      if (isCanvas && (e.button === 1 || (this.isSpaceDown && e.button === 0))) {
+        return;
+      }
+      // Keep the Rulers & Guides popover open while editing the Golden frame or grabbing a guide
+      if (isCanvas && this.goldenEditMode) {
         return;
       }
       if (
-        target instanceof Node &&
-        !this.popoverEl.contains(target) &&
-        !this.settingsBtn.contains(target)
+        isCanvas &&
+        this.guidesVisible &&
+        this.findAnyGuideAtScreen(e.clientX, e.clientY)
       ) {
-        this.setPopoverOpen(false);
+        return;
       }
+
+      if (isCanvas) {
+        // Prevent the dismiss click from painting a dot or dragging a layer
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      this.setPopoverOpen(false);
     };
 
     const onTopPointerDown = (e: PointerEvent) => {
@@ -1791,8 +1699,16 @@ export class RulersModule implements PrymaModule {
         this.cursor = cursor;
         this.scheduleRender();
       }),
-      this.hub.events.on("tool:changed", ({ toolId }) => {
+      this.hub.events.on("tool:changed", ({ toolId, temporary }) => {
         this.activeTool = toolId;
+        if (
+          this.popoverOpen &&
+          !this.isSwitchingToolForPopover &&
+          !temporary &&
+          toolId !== "move"
+        ) {
+          this.previousToolBeforePopover = null;
+        }
       }),
       this.hub.events.on("document:created", () => {
         this.loadFromDocument();

@@ -69,6 +69,7 @@ import {
   getOnionSkinPrefs,
   getSurroundingTileOffsets,
   getSymmetryAxesFlags,
+  getTiledRadius,
   getTiledRangeBounds,
   getViewportPrefs,
   GOLDEN_GUIDE_COLOR_BASE,
@@ -87,6 +88,7 @@ import {
   mirrorShapeItemWithSymmetry,
   normalizeGoldenGuideSettings,
   normalizeGridGuidelineDiag,
+  normalizeTiledGridSize,
   normalizeTiledMode,
   normalizeTiledOpacity,
   resizeGoldenGuideRect,
@@ -134,6 +136,7 @@ import {
   type ShapeItem,
   type ShapeLayerData,
   type ShapeStrokeStyle,
+  type TiledGridSize,
   type TiledMode,
   type TimelineNodeOverride,
   type ToolId,
@@ -239,6 +242,7 @@ export class ViewportModule implements PrymaModule {
 
   private gridMode: PixelGridMode = "off";
   private tiledMode: TiledMode = "off";
+  private tiledGridSize: TiledGridSize = 3;
   private tiledOpacity = 100;
   private tiledShowBorder = true;
   private showActivePixelIndicator = false;
@@ -323,9 +327,6 @@ export class ViewportModule implements PrymaModule {
     orientation: "landscape" | "portrait";
     axisLock: GoldenMoveAxisLock;
   } | null = null;
-  private goldenShimmerProgress = -1;
-  private goldenShimmerTimerId: number | null = null;
-  private goldenShimmerRafId = 0;
   private highlightPickedLayer = getViewportPrefs().highlightPickedLayer;
   private layerPickFlash: {
     maskCanvas: HTMLCanvasElement;
@@ -434,7 +435,6 @@ export class ViewportModule implements PrymaModule {
       this.saveIndicatorRaf = 0;
     }
     this.stopAntTimer();
-    this.stopGoldenShimmer();
     this.stopLayerPickFlash();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -676,6 +676,7 @@ export class ViewportModule implements PrymaModule {
         .map((t) => t.id);
       this.needsOnionComposite = true;
       this.tiledMode = normalizeTiledMode(docState.rulers.tiledMode);
+      this.tiledGridSize = normalizeTiledGridSize(docState.rulers.tiledGridSize);
       this.tiledOpacity = normalizeTiledOpacity(docState.rulers.tiledOpacity);
       this.tiledShowBorder = docState.rulers.tiledShowBorder ?? true;
 
@@ -827,8 +828,9 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on(
         "viewport:tiled-changed",
-        ({ mode, opacity, showBorder }) => {
+        ({ mode, gridSize, opacity, showBorder }) => {
           this.tiledMode = mode;
+          this.tiledGridSize = normalizeTiledGridSize(gridSize);
           this.tiledOpacity = opacity;
           this.tiledShowBorder = showBorder;
           this.scheduleRender();
@@ -1022,18 +1024,7 @@ export class ViewportModule implements PrymaModule {
         this.scheduleRender();
       }),
       this.hub.events.on("golden-guide:changed", ({ settings }) => {
-        const wasEnabled = this.goldenSettings.enabled;
-        const prevMode = this.goldenSettings.mode;
-        const wasShimmer = this.goldenSettings.shimmer;
         this.goldenSettings = normalizeGoldenGuideSettings(settings);
-        this.syncGoldenShimmerTimer();
-        if (
-          this.goldenSettings.enabled &&
-          this.goldenSettings.shimmer &&
-          (!wasEnabled || prevMode !== this.goldenSettings.mode || !wasShimmer)
-        ) {
-          this.triggerGoldenShimmer();
-        }
         if (!this.goldenSettings.enabled && this.goldenEditMode) {
           this.goldenEditMode = false;
           this.goldenHoverHandle = null;
@@ -2133,7 +2124,14 @@ export class ViewportModule implements PrymaModule {
     const { px, py } = this.clientToDocPixel(clientX, clientY);
     const inside =
       this.tiledMode !== "off"
-        ? isInsideTiledPreviewBounds(px, py, width, height, this.tiledMode)
+        ? isInsideTiledPreviewBounds(
+            px,
+            py,
+            width,
+            height,
+            this.tiledMode,
+            this.tiledGridSize
+          )
         : px >= 0 && py >= 0 && px < width && py < height;
     const displayPt =
       this.tiledMode !== "off" && inside
@@ -2246,7 +2244,7 @@ export class ViewportModule implements PrymaModule {
     // 2. Transparency checkerboard inside document bounds (and surrounding tiles)
     const surroundingTiles =
       this.tiledMode !== "off" && this.tiledOpacity > 0
-        ? getSurroundingTileOffsets(this.tiledMode)
+        ? getSurroundingTileOffsets(this.tiledMode, this.tiledGridSize)
         : [];
     const tileAlpha = this.tiledOpacity / 100;
 
@@ -2333,7 +2331,12 @@ export class ViewportModule implements PrymaModule {
       (this.gridMode === "auto" && this.zoom >= AUTO_GRID_THRESHOLD);
 
     if (showGrid && this.zoom >= 3) {
-      const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+      const range = getTiledRangeBounds(
+        docW,
+        docH,
+        this.tiledMode,
+        this.tiledGridSize
+      );
       const visMinX = Math.max(range.minX, Math.floor(-drawX / this.zoom));
       const visMaxX = Math.min(range.maxX, Math.ceil((this.viewWidth - drawX) / this.zoom));
       const visMinY = Math.max(range.minY, Math.floor(-drawY / this.zoom));
@@ -2371,7 +2374,12 @@ export class ViewportModule implements PrymaModule {
         Math.round(drawH) + 1
       );
     } else {
-      const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+      const range = getTiledRangeBounds(
+        docW,
+        docH,
+        this.tiledMode,
+        this.tiledGridSize
+      );
       const outerX = Math.round(drawX + range.minX * this.zoom);
       const outerY = Math.round(drawY + range.minY * this.zoom);
       const outerW = Math.round((range.maxX - range.minX) * this.zoom);
@@ -2412,11 +2420,12 @@ export class ViewportModule implements PrymaModule {
       } else {
         const txOn = isTiledX(this.tiledMode);
         const tyOn = isTiledY(this.tiledMode);
-        const minTx = txOn ? -1 : 0;
-        const maxTx = txOn ? 1 : 0;
-        const minTy = tyOn ? -1 : 0;
-        const maxTy = tyOn ? 1 : 0;
-        for (const t of getAllTileOffsets(this.tiledMode)) {
+        const r = getTiledRadius(this.tiledGridSize);
+        const minTx = txOn ? -r : 0;
+        const maxTx = txOn ? r : 0;
+        const minTy = tyOn ? -r : 0;
+        const maxTy = tyOn ? r : 0;
+        for (const t of getAllTileOffsets(this.tiledMode, this.tiledGridSize)) {
           this.renderMarchingAnts(
             ctx,
             drawX + t.tx * drawW,
@@ -2564,7 +2573,12 @@ export class ViewportModule implements PrymaModule {
         (!showBrush && this.showActivePixelIndicator && this.cursorInside)
       ) {
         ctx.save();
-        const range = getTiledRangeBounds(docW, docH, this.tiledMode);
+        const range = getTiledRangeBounds(
+          docW,
+          docH,
+          this.tiledMode,
+          this.tiledGridSize
+        );
         if (!this.drawOffCanvas || this.tiledMode !== "off") {
           const clipMinX =
             this.drawOffCanvas && !isTiledX(this.tiledMode)
@@ -2641,12 +2655,15 @@ export class ViewportModule implements PrymaModule {
             this.tiledMode
           );
           const half = Math.floor((size - 1) / 2);
-          const txList = isTiledX(this.tiledMode) ? [-2, -1, 0, 1, 2] : [0];
-          const tyList = isTiledY(this.tiledMode) ? [-2, -1, 0, 1, 2] : [0];
-          for (const ty of tyList) {
+          const padRadius = getTiledRadius(this.tiledGridSize) + 1;
+          const minTx = isTiledX(this.tiledMode) ? -padRadius : 0;
+          const maxTx = isTiledX(this.tiledMode) ? padRadius : 0;
+          const minTy = isTiledY(this.tiledMode) ? -padRadius : 0;
+          const maxTy = isTiledY(this.tiledMode) ? padRadius : 0;
+          for (let ty = minTy; ty <= maxTy; ty++) {
             const cy = base.y + ty * docH;
             if (cy - half + size <= range.minY || cy - half >= range.maxY) continue;
-            for (const tx of txList) {
+            for (let tx = minTx; tx <= maxTx; tx++) {
               const cx = base.x + tx * docW;
               if (cx - half + size <= range.minX || cx - half >= range.maxX) continue;
               drawBrushStampAt(cx, cy);
@@ -2691,55 +2708,6 @@ export class ViewportModule implements PrymaModule {
       clearInterval(this.antTimerId);
       this.antTimerId = null;
     }
-  }
-
-  private syncGoldenShimmerTimer(): void {
-    const shouldRun =
-      this.goldenSettings.enabled && this.goldenSettings.shimmer;
-    if (!shouldRun) {
-      this.stopGoldenShimmer();
-      return;
-    }
-    if (this.goldenShimmerTimerId !== null) return;
-    // Periodically trigger a single lightweight glint pass (~8s idle interval, 0% CPU between passes)
-    this.goldenShimmerTimerId = window.setInterval(() => {
-      if (
-        !this.guidesVisible ||
-        !this.goldenSettings.enabled ||
-        !this.goldenSettings.shimmer ||
-        this.isTimelinePlaying ||
-        this.goldenDrag !== null ||
-        !this.hub.doc.hasActiveDocument()
-      ) {
-        return;
-      }
-      this.triggerGoldenShimmer();
-    }, 8000);
-  }
-
-  private triggerGoldenShimmer(): void {
-    if (this.goldenShimmerRafId !== 0) {
-      cancelAnimationFrame(this.goldenShimmerRafId);
-      this.goldenShimmerRafId = 0;
-    }
-    const durationMs = 1100;
-    const start = performance.now();
-    const step = (now: number) => {
-      const t = (now - start) / durationMs;
-      if (t >= 1) {
-        this.goldenShimmerProgress = -1;
-        this.goldenShimmerRafId = 0;
-        this.scheduleRender();
-        return;
-      }
-      // Smooth ease-in-out sweep across the gold diagonal
-      this.goldenShimmerProgress = t < 0.5
-        ? 2 * t * t
-        : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      this.scheduleRender();
-      this.goldenShimmerRafId = requestAnimationFrame(step);
-    };
-    this.goldenShimmerRafId = requestAnimationFrame(step);
   }
 
   private findLayerWithOffset(
@@ -3110,18 +3078,6 @@ export class ViewportModule implements PrymaModule {
     }
   }
 
-  private stopGoldenShimmer(): void {
-    if (this.goldenShimmerTimerId !== null) {
-      clearInterval(this.goldenShimmerTimerId);
-      this.goldenShimmerTimerId = null;
-    }
-    if (this.goldenShimmerRafId !== 0) {
-      cancelAnimationFrame(this.goldenShimmerRafId);
-      this.goldenShimmerRafId = 0;
-    }
-    this.goldenShimmerProgress = -1;
-  }
-
   private getGoldenHandleCursor(handle: GoldenGuideHandle | null): string {
     if (this.goldenDrag?.handle === "move" && this.goldenDrag.axisLock) {
       switch (this.goldenDrag.axisLock) {
@@ -3212,31 +3168,6 @@ export class ViewportModule implements PrymaModule {
     const y1 = y0 + h;
 
     const alpha = Math.max(0.1, Math.min(1, settings.opacity / 100));
-    const useGlint =
-      settings.shimmer &&
-      this.goldenShimmerProgress >= 0 &&
-      this.goldenShimmerProgress <= 1;
-
-    let mainStroke: string | CanvasGradient = GOLDEN_GUIDE_COLOR_BASE;
-    if (useGlint) {
-      const p = this.goldenShimmerProgress;
-      const band = 0.16;
-      const gx0 = x0 - w * 0.25;
-      const gy0 = y0 - h * 0.25;
-      const gx1 = x1 + w * 0.25;
-      const gy1 = y1 + h * 0.25;
-      const grad = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
-      const center = -band + p * (1 + band * 2);
-      const s0 = Math.max(0, Math.min(1, center - band));
-      const s1 = Math.max(0, Math.min(1, center));
-      const s2 = Math.max(0, Math.min(1, center + band));
-      grad.addColorStop(0, GOLDEN_GUIDE_COLOR_BASE);
-      if (s0 > 0) grad.addColorStop(s0, GOLDEN_GUIDE_COLOR_BASE);
-      grad.addColorStop(s1, GOLDEN_GUIDE_COLOR_GLINT);
-      if (s2 < 1) grad.addColorStop(s2, GOLDEN_GUIDE_COLOR_BASE);
-      grad.addColorStop(1, GOLDEN_GUIDE_COLOR_BASE);
-      mainStroke = grad;
-    }
 
     ctx.save();
     ctx.lineWidth = 1;
@@ -3246,7 +3177,7 @@ export class ViewportModule implements PrymaModule {
 
     // Outer frame (slightly softer than primary spiral/grid lines unless editing)
     ctx.globalAlpha = this.goldenEditMode ? Math.min(1, alpha + 0.15) : alpha * 0.6;
-    ctx.strokeStyle = mainStroke;
+    ctx.strokeStyle = GOLDEN_GUIDE_COLOR_BASE;
     ctx.strokeRect(
       Math.round(x0) + 0.5,
       Math.round(y0) + 0.5,
@@ -3281,7 +3212,7 @@ export class ViewportModule implements PrymaModule {
 
     // Primary gold lines and circular quarter-arcs
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = mainStroke;
+    ctx.strokeStyle = GOLDEN_GUIDE_COLOR_BASE;
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -3293,7 +3224,7 @@ export class ViewportModule implements PrymaModule {
         const fy = drawY + pt.y * this.zoom;
         ctx.beginPath();
         ctx.arc(fx, fy, 3, 0, Math.PI * 2);
-        ctx.fillStyle = useGlint ? GOLDEN_GUIDE_COLOR_GLINT : GOLDEN_GUIDE_COLOR_BASE;
+        ctx.fillStyle = GOLDEN_GUIDE_COLOR_BASE;
         ctx.fill();
         ctx.strokeStyle = "rgba(24, 24, 27, 0.7)";
         ctx.stroke();
@@ -3771,7 +3702,9 @@ export class ViewportModule implements PrymaModule {
     ctx.beginPath();
 
     const tileOffsets =
-      txMode !== "off" ? getAllTileOffsets(txMode) : [{ tx: 0, ty: 0 }];
+      txMode !== "off"
+        ? getAllTileOffsets(txMode, this.tiledGridSize)
+        : [{ tx: 0, ty: 0 }];
 
     for (const tile of tileOffsets) {
       const tileOffX = tile.tx * docW;
@@ -5639,7 +5572,10 @@ export class ViewportModule implements PrymaModule {
     ctx.drawImage(this.onionCanvas, drawX, drawY, drawW, drawH);
     if (this.tiledMode !== "off" && this.tiledOpacity > 0) {
       ctx.globalAlpha = this.tiledOpacity / 100;
-      for (const t of getSurroundingTileOffsets(this.tiledMode)) {
+      for (const t of getSurroundingTileOffsets(
+        this.tiledMode,
+        this.tiledGridSize
+      )) {
         ctx.drawImage(
           this.onionCanvas,
           drawX + t.tx * drawW,

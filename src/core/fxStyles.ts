@@ -143,11 +143,46 @@ function computeMinDistanceMask(
   return dist;
 }
 
-/**
- * Applies an Outline (Stroke) style with crisp pixel-art or smooth anti-aliased edges.
- */
-export function applyOutlineStyle(
-  buf: Uint32Array,
+function extractAlphaMask(buf: Uint32Array): Uint8Array {
+  const alpha = new Uint8Array(buf.length);
+  for (let i = 0; i < buf.length; i++) {
+    alpha[i] = (buf[i] >>> 24) & 0xff;
+  }
+  return alpha;
+}
+
+function combineExteriorAndInterior(
+  out: Uint32Array,
+  exterior: Uint32Array,
+  interior: Uint32Array,
+  blendRgb: BlendRgbFn
+): void {
+  const total = out.length;
+  for (let i = 0; i < total; i++) {
+    const under = exterior[i];
+    const over = interior[i];
+    if (under === 0) {
+      out[i] = over;
+    } else if (over === 0) {
+      out[i] = under;
+    } else {
+      out[i] = compositeSourceOver(
+        under,
+        over & 0xff,
+        (over >>> 8) & 0xff,
+        (over >>> 16) & 0xff,
+        ((over >>> 24) & 0xff) / 255,
+        "normal",
+        blendRgb
+      );
+    }
+  }
+}
+
+function renderOutlineInto(
+  baseAlpha: Uint8Array,
+  exterior: Uint32Array,
+  interior: Uint32Array,
   w: number,
   h: number,
   params: OutlineStyle,
@@ -161,76 +196,72 @@ export function applyOutlineStyle(
   const sg = (params.color >>> 8) & 0xff;
   const sb = (params.color >>> 16) & 0xff;
   const crisp = params.pixelMode === "crisp";
-
+  const blendMode = params.blendMode ?? "normal";
   const total = w * h;
-  const srcAlpha = new Uint8Array(total);
-  for (let i = 0; i < total; i++) {
-    srcAlpha[i] = (buf[i] >>> 24) & 0xff;
+
+  if (params.position === "outside") {
+    const outDist = computeMinDistanceMask(baseAlpha, w, h, true, size);
+    for (let i = 0; i < total; i++) {
+      if (outDist[i] <= 0 || outDist[i] > size + (crisp ? 0 : 0.5)) continue;
+      const cov = crisp
+        ? 1
+        : Math.max(0, Math.min(1, size + 0.5 - outDist[i]));
+      const strokeA = cov * opacity;
+      if (strokeA <= 0) continue;
+      exterior[i] = compositeSourceOver(
+        exterior[i],
+        sr,
+        sg,
+        sb,
+        strokeA,
+        blendMode,
+        blendRgb
+      );
+    }
+    return;
   }
 
-  const outSize =
-    params.position === "outside"
-      ? size
-      : params.position === "center"
-        ? Math.ceil(size * 0.5)
-        : 0;
-  const inSize =
-    params.position === "inside"
-      ? size
-      : params.position === "center"
-        ? Math.max(size === 1 ? 0 : 1, Math.floor(size * 0.5))
-        : 0;
-
-  const outDist =
-    outSize > 0 ? computeMinDistanceMask(srcAlpha, w, h, true, outSize) : null;
-  const inDist =
-    inSize > 0 ? computeMinDistanceMask(srcAlpha, w, h, false, inSize) : null;
-
+  const inDist = computeMinDistanceMask(baseAlpha, w, h, false, size);
   for (let i = 0; i < total; i++) {
-    const px = buf[i];
-    const da = srcAlpha[i] / 255;
-
-    if (outDist && outDist[i] > 0 && outDist[i] <= outSize + (crisp ? 0 : 0.5)) {
-      const cov = crisp
-        ? 1
-        : Math.max(0, Math.min(1, outSize + 0.5 - outDist[i]));
-      const strokeA = cov * opacity;
-      if (strokeA > 0) {
-        if (da <= 0) {
-          buf[i] = packRgba(sr, sg, sb, clampByte(strokeA * 255));
-        } else {
-          // Draw outline underneath semi-transparent source pixels
-          const under = packRgba(sr, sg, sb, clampByte(strokeA * 255));
-          buf[i] = compositeSourceOver(
-            under,
-            px & 0xff,
-            (px >>> 8) & 0xff,
-            (px >>> 16) & 0xff,
-            da,
-            "normal",
-            blendRgb
-          );
-        }
-      }
-    }
-
-    if (inDist && da > 0 && inDist[i] > 0 && inDist[i] <= inSize + (crisp ? 0 : 0.5)) {
-      const cov = crisp
-        ? 1
-        : Math.max(0, Math.min(1, inSize + 0.5 - inDist[i]));
-      const strokeA = cov * opacity * da;
-      if (strokeA > 0) {
-        buf[i] = compositeSourceOver(buf[i], sr, sg, sb, strokeA, "normal", blendRgb);
-      }
-    }
+    const da = baseAlpha[i] / 255;
+    if (da <= 0 || inDist[i] <= 0 || inDist[i] > size + (crisp ? 0 : 0.5)) continue;
+    const cov = crisp
+      ? 1
+      : Math.max(0, Math.min(1, size + 0.5 - inDist[i]));
+    const strokeA = cov * opacity * da;
+    if (strokeA <= 0) continue;
+    interior[i] = compositeSourceOver(
+      interior[i],
+      sr,
+      sg,
+      sb,
+      strokeA,
+      blendMode,
+      blendRgb
+    );
   }
 }
 
 /**
- * Applies a Solid or Gradient Overlay clipped to the node's alpha silhouette.
+ * Applies an Outline (Stroke) style with crisp pixel-art or smooth anti-aliased edges.
  */
-export function applyOverlayStyle(
+export function applyOutlineStyle(
   buf: Uint32Array,
+  w: number,
+  h: number,
+  params: OutlineStyle,
+  blendRgb: BlendRgbFn
+): void {
+  const baseAlpha = extractAlphaMask(buf);
+  const exterior = new Uint32Array(w * h);
+  const interior = new Uint32Array(buf);
+  renderOutlineInto(baseAlpha, exterior, interior, w, h, params, blendRgb);
+  combineExteriorAndInterior(buf, exterior, interior, blendRgb);
+}
+
+function renderOverlayInto(
+  baseAlpha: Uint8Array,
+  interior: Uint32Array,
   w: number,
   h: number,
   params: OverlayStyle,
@@ -246,8 +277,9 @@ export function applyOverlayStyle(
     const sr = params.color & 0xff;
     const sg = (params.color >>> 8) & 0xff;
     const sb = (params.color >>> 16) & 0xff;
-    for (let i = 0; i < buf.length; i++) {
-      const px = buf[i];
+    for (let i = 0; i < interior.length; i++) {
+      if (baseAlpha[i] === 0) continue;
+      const px = interior[i];
       if (px === 0) continue;
       const dr = px & 0xff;
       const dg = (px >>> 8) & 0xff;
@@ -259,17 +291,21 @@ export function applyOverlayStyle(
       const outR = dr + (br - dr) * opacity;
       const outG = dg + (bg - dg) * opacity;
       const outB = db + (bb - db) * opacity;
-      buf[i] = ((px & 0xff000000) | (clampByte(outB) << 16) | (clampByte(outG) << 8) | clampByte(outR)) >>> 0;
+      interior[i] =
+        ((px & 0xff000000) | (clampByte(outB) << 16) | (clampByte(outG) << 8) | clampByte(outR)) >>> 0;
     }
     return;
   }
 
-  // Gradient mode: project over opaque content bounds for tight sprite alignment
-  let minX = w, minY = h, maxX = -1, maxY = -1;
+  // Gradient mode: project strictly over original opaque sprite bounds
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
-      if ((buf[row + x] >>> 24) > 0) {
+      if (baseAlpha[row + x] > 0) {
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x > maxX) maxX = x;
@@ -291,14 +327,17 @@ export function applyOverlayStyle(
   const dirY = Math.sin(rad);
   const cx = (minX + maxX) * 0.5;
   const cy = (minY + maxY) * 0.5;
-  const halfSpan =
-    Math.max(1, (Math.abs(dirX) * (maxX - minX) + Math.abs(dirY) * (maxY - minY)) * 0.5);
+  const halfSpan = Math.max(
+    1,
+    (Math.abs(dirX) * (maxX - minX) + Math.abs(dirY) * (maxY - minY)) * 0.5
+  );
 
   for (let y = minY; y <= maxY; y++) {
     const row = y * w;
     for (let x = minX; x <= maxX; x++) {
       const idx = row + x;
-      const px = buf[idx];
+      if (baseAlpha[idx] === 0) continue;
+      const px = interior[idx];
       if (px === 0) continue;
       const proj = (x - cx) * dirX + (y - cy) * dirY;
       const t = Math.max(0, Math.min(1, proj / (halfSpan * 2) + 0.5));
@@ -316,9 +355,25 @@ export function applyOverlayStyle(
       const outR = dr + (br - dr) * opacity;
       const outG = dg + (bg - dg) * opacity;
       const outB = db + (bb - db) * opacity;
-      buf[idx] = ((px & 0xff000000) | (clampByte(outB) << 16) | (clampByte(outG) << 8) | clampByte(outR)) >>> 0;
+      interior[idx] =
+        ((px & 0xff000000) | (clampByte(outB) << 16) | (clampByte(outG) << 8) | clampByte(outR)) >>> 0;
     }
   }
+}
+
+/**
+ * Applies a Solid or Gradient Overlay clipped to the node's alpha silhouette.
+ */
+export function applyOverlayStyle(
+  buf: Uint32Array,
+  w: number,
+  h: number,
+  params: OverlayStyle,
+  blendRgb: BlendRgbFn,
+  sampleGradient: SampleGradientFn
+): void {
+  const baseAlpha = extractAlphaMask(buf);
+  renderOverlayInto(baseAlpha, buf, w, h, params, blendRgb, sampleGradient);
 }
 
 function dilateAlphaMask(
@@ -405,12 +460,10 @@ function blurAlphaMask(mask: Float32Array, w: number, h: number, sigma: number):
   return cur;
 }
 
-/**
- * Unified Shadow / Glow style handling Drop Shadow, Outer Glow, Inner Shadow,
- * and Inner Glow via a single parameterized alpha-mask pipeline.
- */
-export function applyShadowGlowStyle(
-  buf: Uint32Array,
+function renderShadowGlowInto(
+  baseAlpha: Uint8Array,
+  exterior: Uint32Array,
+  interior: Uint32Array,
   w: number,
   h: number,
   params: ShadowGlowStyle,
@@ -439,7 +492,7 @@ export function applyShadowGlowStyle(
       if (sx < 0 || sy < 0 || sx >= w || sy >= h) {
         mask[row + x] = isInner ? 1 : 0;
       } else {
-        const a = ((buf[sy * w + sx] >>> 24) & 0xff) / 255;
+        const a = baseAlpha[sy * w + sx] / 255;
         mask[row + x] = isInner ? 1 - a : a;
       }
     }
@@ -450,36 +503,54 @@ export function applyShadowGlowStyle(
 
   if (isInner) {
     for (let i = 0; i < total; i++) {
-      const px = buf[i];
-      if (px === 0) continue;
-      const da = ((px >>> 24) & 0xff) / 255;
+      const da = baseAlpha[i] / 255;
+      if (da <= 0) continue;
       const effA = mask[i] * opacity * da;
       if (effA <= 0) continue;
-      buf[i] = compositeSourceOver(px, sr, sg, sb, effA, params.blendMode, blendRgb);
+      interior[i] = compositeSourceOver(
+        interior[i],
+        sr,
+        sg,
+        sb,
+        effA,
+        params.blendMode,
+        blendRgb
+      );
     }
     return;
   }
 
-  // Outer mode: draw shadow/glow underneath existing pixels
   for (let i = 0; i < total; i++) {
     const effA = mask[i] * opacity;
     if (effA <= 1 / 510) continue;
-    const under = packRgba(sr, sg, sb, clampByte(effA * 255));
-    const px = buf[i];
-    if (px === 0) {
-      buf[i] = under;
-    } else {
-      buf[i] = compositeSourceOver(
-        under,
-        px & 0xff,
-        (px >>> 8) & 0xff,
-        (px >>> 16) & 0xff,
-        ((px >>> 24) & 0xff) / 255,
-        "normal",
-        blendRgb
-      );
-    }
+    exterior[i] = compositeSourceOver(
+      exterior[i],
+      sr,
+      sg,
+      sb,
+      effA,
+      params.blendMode,
+      blendRgb
+    );
   }
+}
+
+/**
+ * Unified Shadow / Glow style handling Drop Shadow, Outer Glow, Inner Shadow,
+ * and Inner Glow via a single parameterized alpha-mask pipeline.
+ */
+export function applyShadowGlowStyle(
+  buf: Uint32Array,
+  w: number,
+  h: number,
+  params: ShadowGlowStyle,
+  blendRgb: BlendRgbFn
+): void {
+  const baseAlpha = extractAlphaMask(buf);
+  const exterior = new Uint32Array(w * h);
+  const interior = new Uint32Array(buf);
+  renderShadowGlowInto(baseAlpha, exterior, interior, w, h, params, blendRgb);
+  combineExteriorAndInterior(buf, exterior, interior, blendRgb);
 }
 
 /**
@@ -508,7 +579,10 @@ export function applyStyleItem(
 }
 
 /**
- * Applies all enabled style items in stack order to `buf`.
+ * Applies all enabled style items independently against the base sprite
+ * silhouette (`buf` prior to styles). Exterior styles (outside Outline, outer
+ * Shadow/Glow) accumulate behind the sprite while interior styles (inside
+ * Outline, Overlay, inner Shadow/Glow) accumulate on the sprite itself.
  */
 export function applyNodeStyles(
   buf: Uint32Array,
@@ -519,9 +593,26 @@ export function applyNodeStyles(
   sampleGradient: SampleGradientFn
 ): void {
   if (!fx || fx.length === 0) return;
-  for (const item of fx) {
-    if (item.enabled && item.category === "style") {
-      applyStyleItem(buf, w, h, item, blendRgb, sampleGradient);
+  const enabled = fx.filter((item) => item.enabled && item.category === "style");
+  if (enabled.length === 0) return;
+
+  const baseAlpha = extractAlphaMask(buf);
+  const exterior = new Uint32Array(w * h);
+  const interior = new Uint32Array(buf);
+
+  for (const item of enabled) {
+    switch (item.kind) {
+      case "outline":
+        renderOutlineInto(baseAlpha, exterior, interior, w, h, item.params, blendRgb);
+        break;
+      case "overlay":
+        renderOverlayInto(baseAlpha, interior, w, h, item.params, blendRgb, sampleGradient);
+        break;
+      case "shadow-glow":
+        renderShadowGlowInto(baseAlpha, exterior, interior, w, h, item.params, blendRgb);
+        break;
     }
   }
+
+  combineExteriorAndInterior(buf, exterior, interior, blendRgb);
 }

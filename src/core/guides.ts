@@ -5,7 +5,8 @@ export const GUIDE_FLAG_FONT =
   "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
 export const GUIDE_FLAG_HEIGHT = 16;
 export const GUIDE_FLAG_PAD_X = 6;
-export const GUIDE_FLAG_GAP = 20;
+// Clears symmetry endpoint badges (center 18px + ~9.5px radius from canvas edges)
+export const GUIDE_FLAG_GAP = 36;
 export const GUIDE_FLAG_RULER_MARGIN = 24;
 export const GUIDE_FLAG_HIT_PAD = 2;
 

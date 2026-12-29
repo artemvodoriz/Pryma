@@ -82,7 +82,6 @@ export function createDefaultGoldenGuideSettings(): GoldenGuideSettings {
     showFocus: true,
     depth: GOLDEN_GUIDE_DEFAULT_DEPTH,
     opacity: GOLDEN_GUIDE_DEFAULT_OPACITY,
-    shimmer: true,
   };
 }
 
@@ -164,7 +163,6 @@ export function normalizeGoldenGuideSettings(
       Math.min(GOLDEN_GUIDE_MAX_DEPTH, depthRaw)
     ),
     opacity: Math.max(10, Math.min(100, opacityRaw)),
-    shimmer: src.shimmer ?? def.shimmer,
   };
 }
 
@@ -718,8 +716,7 @@ export function areGoldenSettingsEqual(
     a.showBoxes !== b.showBoxes ||
     a.showFocus !== b.showFocus ||
     a.depth !== b.depth ||
-    a.opacity !== b.opacity ||
-    a.shimmer !== b.shimmer
+    a.opacity !== b.opacity
   ) {
     return false;
   }

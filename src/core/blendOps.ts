@@ -466,11 +466,15 @@ function extractCenterWindow(
 /**
  * Renders a node's filtered + adjusted buffer with automatic padding (so blurs
  * never clip against canvas or layer bounds) and hash-validated caching.
+ * Keeps `outW`/`outH` (target buffer) separate from `docW`/`docH` (source layer
+ * pixel buffer dimensions) so padded folders never distort child layers.
  */
 function renderNodeWithFilters(
   base: DocumentNode,
-  width: number,
-  height: number,
+  outW: number,
+  outH: number,
+  docW: number,
+  docH: number,
   dx: number,
   dy: number,
   overrides: Map<string, TimelineNodeOverride> | undefined,
@@ -480,9 +484,9 @@ function renderNodeWithFilters(
 ): Uint32Array {
   const pad = computeFxPadding(base.fx);
   const needsPad = hasFxPadding(pad);
-  const extW = needsPad ? width + pad.left + pad.right : width;
-  const extH = needsPad ? height + pad.top + pad.bottom : height;
-  const key = buildFxFilterKey(base, width, height, dx, dy, effLevels, effHsb, gradMaps);
+  const extW = needsPad ? outW + pad.left + pad.right : outW;
+  const extH = needsPad ? outH + pad.top + pad.bottom : outH;
+  const key = buildFxFilterKey(base, outW, outH, dx, dy, effLevels, effHsb, gradMaps);
 
   // Build un-filtered source buffer (only hashed to validate cache)
   const extBuf = new Uint32Array(extW * extH);
@@ -492,17 +496,19 @@ function renderNodeWithFilters(
       extBuf,
       extW,
       extH,
-      width,
-      height,
+      docW,
+      docH,
       pad.left + dx,
       pad.top + dy
     );
   } else {
-    compositeNodeTree(
+    compositeNodeTreeImpl(
       base.children,
       extBuf,
       extW,
       extH,
+      docW,
+      docH,
       1,
       overrides,
       pad.left + dx,
@@ -525,9 +531,9 @@ function renderNodeWithFilters(
   applyNodeAdjustments(extBuf, extW, effLevels, effHsb, gradMaps);
   applyNodeStyles(extBuf, extW, extH, base.fx, blendRgb, sampleGradientMapColor);
 
-  const outBuf = needsPad ? new Uint32Array(width * height) : extBuf;
+  const outBuf = needsPad ? new Uint32Array(outW * outH) : extBuf;
   if (needsPad) {
-    extractCenterWindow(extBuf, extW, outBuf, width, height, pad);
+    extractCenterWindow(extBuf, extW, outBuf, outW, outH, pad);
   }
 
   setFxCacheEntry(base.id, {
@@ -648,7 +654,34 @@ export function compositeNodeTree(
   parentDx = 0,
   parentDy = 0
 ): void {
-  const total = width * height;
+  compositeNodeTreeImpl(
+    nodes,
+    out,
+    width,
+    height,
+    width,
+    height,
+    parentOpacity,
+    overrides,
+    parentDx,
+    parentDy
+  );
+}
+
+function compositeNodeTreeImpl(
+  nodes: DocumentNode[],
+  out: Uint32Array,
+  outW: number,
+  outH: number,
+  docW: number,
+  docH: number,
+  parentOpacity = 1,
+  overrides?: Map<string, TimelineNodeOverride>,
+  parentDx = 0,
+  parentDy = 0
+): void {
+  const total = outW * outH;
+  const dimsDiffer = outW !== docW || outH !== docH;
 
   let i = 0;
   while (i < nodes.length) {
@@ -680,7 +713,18 @@ export function compositeNodeTree(
     // If base itself is an unattached mask node at index 0, apply directly to `out`
     if (base.maskMode === "erase" || base.maskMode === "alpha-mask") {
       const maskBuf = new Uint32Array(total);
-      renderNodeRaw(base, maskBuf, width, height, effOpacity, overrides, parentDx, parentDy);
+      renderNodeRaw(
+        base,
+        maskBuf,
+        outW,
+        outH,
+        docW,
+        docH,
+        effOpacity,
+        overrides,
+        parentDx,
+        parentDy
+      );
       applyMaskBuffer(out, maskBuf, base.maskMode);
       i = j;
       continue;
@@ -697,12 +741,25 @@ export function compositeNodeTree(
     if (maskNodes.length === 0) {
       // Simple node without mask children above it
       if (base.kind === "folder" && base.blendMode === "pass-through" && !hasFilter) {
-        compositeNodeTree(base.children, out, width, height, effOpacity, overrides, dx, dy);
+        compositeNodeTreeImpl(
+          base.children,
+          out,
+          outW,
+          outH,
+          docW,
+          docH,
+          effOpacity,
+          overrides,
+          dx,
+          dy
+        );
       } else if (hasFilters) {
         const filteredBuf = renderNodeWithFilters(
           base,
-          width,
-          height,
+          outW,
+          outH,
+          docW,
+          docH,
           dx,
           dy,
           overrides,
@@ -717,18 +774,29 @@ export function compositeNodeTree(
         blendBufferOnto(out, filteredBuf, blend, effOpacity);
       } else if (base.kind === "folder") {
         const folderBuf = new Uint32Array(total);
-        compositeNodeTree(base.children, folderBuf, width, height, 1, overrides, dx, dy);
-        applyNodeAdjustments(folderBuf, width, effLevels, effHsb, gradMaps);
+        compositeNodeTreeImpl(
+          base.children,
+          folderBuf,
+          outW,
+          outH,
+          docW,
+          docH,
+          1,
+          overrides,
+          dx,
+          dy
+        );
+        applyNodeAdjustments(folderBuf, outW, effLevels, effHsb, gradMaps);
         const folderBlend = base.blendMode === "pass-through" ? "normal" : base.blendMode;
         blendBufferOnto(out, folderBuf, folderBlend, effOpacity);
-      } else if (dx !== 0 || dy !== 0) {
+      } else if (dx !== 0 || dy !== 0 || dimsDiffer) {
         const shiftedBuf = new Uint32Array(total);
-        shiftLayerInto(base, shiftedBuf, width, height, dx, dy);
-        applyNodeAdjustments(shiftedBuf, width, effLevels, effHsb, gradMaps);
+        copyLayerIntoPaddedBuffer(base, shiftedBuf, outW, outH, docW, docH, dx, dy);
+        applyNodeAdjustments(shiftedBuf, outW, effLevels, effHsb, gradMaps);
         blendBufferOnto(out, shiftedBuf, base.blendMode, effOpacity);
       } else if (hasFilter) {
         const adjBuf = new Uint32Array(base.pixels);
-        applyNodeAdjustments(adjBuf, width, effLevels, effHsb, gradMaps);
+        applyNodeAdjustments(adjBuf, outW, effLevels, effHsb, gradMaps);
         blendBufferOnto(out, adjBuf, base.blendMode, effOpacity);
       } else {
         blendBufferOnto(out, base.pixels, base.blendMode, effOpacity);
@@ -743,8 +811,10 @@ export function compositeNodeTree(
       baseBuf = new Uint32Array(
         renderNodeWithFilters(
           base,
-          width,
-          height,
+          outW,
+          outH,
+          docW,
+          docH,
           dx,
           dy,
           overrides,
@@ -755,8 +825,8 @@ export function compositeNodeTree(
       );
     } else {
       baseBuf = new Uint32Array(total);
-      renderNodeRaw(base, baseBuf, width, height, 1, overrides, parentDx, parentDy);
-      applyNodeAdjustments(baseBuf, width, effLevels, effHsb, gradMaps);
+      renderNodeRaw(base, baseBuf, outW, outH, docW, docH, 1, overrides, parentDx, parentDy);
+      applyNodeAdjustments(baseBuf, outW, effLevels, effHsb, gradMaps);
     }
 
     for (const child of maskNodes) {
@@ -767,7 +837,18 @@ export function compositeNodeTree(
           : child.opacity / 100;
       if (childOv?.hiddenByTimeline || !child.visible || childOpacity <= 0) continue;
       const childBuf = new Uint32Array(total);
-      renderNodeRaw(child, childBuf, width, height, childOpacity, overrides, parentDx, parentDy);
+      renderNodeRaw(
+        child,
+        childBuf,
+        outW,
+        outH,
+        docW,
+        docH,
+        childOpacity,
+        overrides,
+        parentDx,
+        parentDy
+      );
 
       if (child.maskMode === "clip") {
         blendClippedOnto(baseBuf, childBuf, child.blendMode);
@@ -781,62 +862,13 @@ export function compositeNodeTree(
   }
 }
 
-function shiftLayerInto(
-  layer: LayerNode,
-  dst: Uint32Array,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number
-): void {
-  if (!layer.overscan) {
-    shiftBufferInto(layer.pixels, dst, width, height, dx, dy);
-    return;
-  }
-  const u = buildUnifiedLayerBuffer(layer.pixels, layer.overscan, width, height);
-  const startX = u.minX + dx;
-  const startY = u.minY + dy;
-  for (let y = 0; y < height; y++) {
-    const uy = y - startY;
-    if (uy < 0 || uy >= u.height) continue;
-    const srcRow = uy * u.width;
-    const dstRow = y * width;
-    for (let x = 0; x < width; x++) {
-      const ux = x - startX;
-      if (ux >= 0 && ux < u.width) {
-        dst[dstRow + x] = u.pixels[srcRow + ux];
-      }
-    }
-  }
-}
-
-function shiftBufferInto(
-  src: Uint32Array,
-  dst: Uint32Array,
-  width: number,
-  height: number,
-  dx: number,
-  dy: number
-): void {
-  const startY = Math.max(0, dy);
-  const endY = Math.min(height, height + dy);
-  const startX = Math.max(0, dx);
-  const endX = Math.min(width, width + dx);
-
-  for (let y = startY; y < endY; y++) {
-    const srcRow = (y - dy) * width;
-    const dstRow = y * width;
-    for (let x = startX; x < endX; x++) {
-      dst[dstRow + x] = src[srcRow + (x - dx)];
-    }
-  }
-}
-
 function renderNodeRaw(
   node: DocumentNode,
   out: Uint32Array,
-  width: number,
-  height: number,
+  outW: number,
+  outH: number,
+  docW: number,
+  docH: number,
   opacityScale: number,
   overrides?: Map<string, TimelineNodeOverride>,
   parentDx = 0,
@@ -848,10 +880,10 @@ function renderNodeRaw(
 
   if (node.kind === "layer") {
     const src =
-      dx !== 0 || dy !== 0
+      dx !== 0 || dy !== 0 || outW !== docW || outH !== docH
         ? (() => {
-            const shifted = new Uint32Array(width * height);
-            shiftLayerInto(node, shifted, width, height, dx, dy);
+            const shifted = new Uint32Array(outW * outH);
+            copyLayerIntoPaddedBuffer(node, shifted, outW, outH, docW, docH, dx, dy);
             return shifted;
           })()
         : node.pixels;
@@ -869,7 +901,18 @@ function renderNodeRaw(
     return;
   }
 
-  compositeNodeTree(node.children, out, width, height, opacityScale, overrides, dx, dy);
+  compositeNodeTreeImpl(
+    node.children,
+    out,
+    outW,
+    outH,
+    docW,
+    docH,
+    opacityScale,
+    overrides,
+    dx,
+    dy
+  );
 }
 
 export function applyMaskBuffer(

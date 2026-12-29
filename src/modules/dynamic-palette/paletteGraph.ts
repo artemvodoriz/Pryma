@@ -1,7 +1,5 @@
 import {
   clamp,
-  compositeNodeTree,
-  evaluateTimelineOverrides,
   interpolateOklch,
   oklabDistance,
   oklchToRgb,
@@ -102,45 +100,62 @@ function findLayerById(nodes: DocumentNode[], id: string | null): LayerNode | nu
 }
 
 /**
- * Counts opaque pixel frequencies from either the active layer or the full
- * visible composite at the current timeline frame.
+ * Walks the document node tree and counts opaque pixels across all visible layers
+ * regardless of the active timeline frame (so every animation frame contributes).
+ */
+function countPixelsAcrossAllLayers(
+  nodes: DocumentNode[],
+  rawCounts: Map<PackedColor, number>
+): number {
+  let total = 0;
+  for (const node of nodes) {
+    if (!node.visible) continue;
+    if (node.kind === "folder") {
+      total += countPixelsAcrossAllLayers(node.children, rawCounts);
+    } else if (node.kind === "layer") {
+      const pixels = node.pixels;
+      for (let i = 0; i < pixels.length; i++) {
+        const px = pixels[i];
+        if ((px >>> 24) < ALPHA_THRESHOLD) continue;
+        const opaque = makeOpaque(px);
+        total++;
+        rawCounts.set(opaque, (rawCounts.get(opaque) ?? 0) + 1);
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Counts opaque pixel frequencies from either the active layer or all visible
+ * layers across all timeline frames.
  * When unique colors exceed MAX_EXACT_COLORS, merges perceptually close colors
  * in OKLab so airbrush strokes and photos remain readable and fast.
  */
 export function extractColorFrequencies(
   state: DocumentState,
   scope: PaletteScanScope,
-  scratch?: Uint32Array
+  _scratch?: Uint32Array
 ): ColorScanResult {
-  const { width, height } = state;
-  const pixelCount = width * height;
-  let source: Uint32Array;
+  const rawCounts = new Map<PackedColor, number>();
+  let totalPixels = 0;
 
   if (scope === "layer") {
     const activeLayer = findLayerById(state.nodes, state.activeNodeId);
     if (!activeLayer || !activeLayer.visible) {
       return { counts: new Map(), totalPixels: 0, totalUniqueColors: 0, clustered: false };
     }
-    source = activeLayer.pixels;
+    const pixels = activeLayer.pixels;
+    for (let i = 0; i < pixels.length; i++) {
+      const px = pixels[i];
+      if ((px >>> 24) < ALPHA_THRESHOLD) continue;
+      const opaque = makeOpaque(px);
+      totalPixels++;
+      rawCounts.set(opaque, (rawCounts.get(opaque) ?? 0) + 1);
+    }
   } else {
-    const buf =
-      scratch && scratch.length === pixelCount ? scratch : new Uint32Array(pixelCount);
-    buf.fill(0);
-    const overrides = evaluateTimelineOverrides(state.timeline);
-    compositeNodeTree(state.nodes, buf, width, height, 1, overrides);
-    source = buf;
-  }
-
-  const rawCounts = new Map<PackedColor, number>();
-  let totalPixels = 0;
-
-  for (let i = 0; i < source.length; i++) {
-    const px = source[i];
-    const a = px >>> 24;
-    if (a < ALPHA_THRESHOLD) continue;
-    const opaque = makeOpaque(px);
-    totalPixels++;
-    rawCounts.set(opaque, (rawCounts.get(opaque) ?? 0) + 1);
+    // Ignore timeline visibility so every color from every frame stays in the palette.
+    totalPixels = countPixelsAcrossAllLayers(state.nodes, rawCounts);
   }
 
   const totalUniqueColors = rawCounts.size;

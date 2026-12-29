@@ -1,5 +1,7 @@
+import { listen } from "@tauri-apps/api/event";
 import {
   applyStyleItem,
+  attachBlockingModalGuards,
   attachFloatingWindowDrag,
   attachLabelScrub,
   BLEND_MODE_LABELS,
@@ -181,6 +183,7 @@ export function openStyleModal(options: {
   let working: StyleFxItem = cloneStyle(initialItem);
   const localHistory: StyleFxItem[] = [cloneStyle(working)];
   let localHistoryIndex = 0;
+  let lastUndoRedoAt = 0;
   let closed = false;
 
   const prevHistoryLock = hub.isGlobalHistoryLocked;
@@ -214,9 +217,15 @@ export function openStyleModal(options: {
     else localHistoryIndex += 1;
   };
 
+  const overlay = document.createElement("div");
+  overlay.className = "pryma-modal-overlay";
+
   const modal = document.createElement("div");
   modal.className = "pryma-modal pryma-levels-modal pryma-style-modal";
+  modal.tabIndex = -1;
   modal.addEventListener("pointerdown", (e) => e.stopPropagation());
+  modal.addEventListener("pointerup", (e) => e.stopPropagation());
+  overlay.appendChild(modal);
 
   const titleEl = document.createElement("div");
   titleEl.className = "pryma-modal-title pryma-levels-title";
@@ -337,7 +346,6 @@ export function openStyleModal(options: {
       className: "pryma-layers-select pryma-gradmap-blend-select",
       items: [
         { value: "outside", label: "Outside" },
-        { value: "center", label: "Center" },
         { value: "inside", label: "Inside" },
       ],
       value: working.params.position,
@@ -766,16 +774,21 @@ export function openStyleModal(options: {
   });
 
   let detachDrag: (() => void) | null = null;
+  let detachGuards: (() => void) | null = null;
+  let unlistenMenu: (() => void) | null = null;
   const closeWindow = () => {
     if (closed) return;
     closed = true;
     detachDrag?.();
     detachDrag = null;
-    window.removeEventListener("keydown", onKeyDown, true);
+    detachGuards?.();
+    detachGuards = null;
+    unlistenMenu?.();
+    unlistenMenu = null;
     hub.isGlobalHistoryLocked = prevHistoryLock;
     unsubTab();
     if (activeStyleCleanup === cancelAndClose) activeStyleCleanup = null;
-    modal.remove();
+    overlay.remove();
   };
 
   const cancelAndClose = () => {
@@ -875,44 +888,77 @@ export function openStyleModal(options: {
   cancelBtn.addEventListener("click", cancelAndClose);
   okBtn.addEventListener("click", commitAndClose);
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      cancelAndClose();
-      return;
-    }
-    if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
-      e.preventDefault();
-      commitAndClose();
-      return;
-    }
-    const isMod = e.metaKey || e.ctrlKey;
-    if (isMod && e.code === "KeyZ") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.shiftKey) {
-        if (localHistoryIndex < localHistory.length - 1) {
-          localHistoryIndex += 1;
-          working = cloneStyle(localHistory[localHistoryIndex]);
-          syncAll();
-          applyLivePreview(working);
-        }
-      } else if (localHistoryIndex > 0) {
-        localHistoryIndex -= 1;
-        working = cloneStyle(localHistory[localHistoryIndex]);
-        syncAll();
-        applyLivePreview(working);
-      }
-    }
+  const undoLocal = () => {
+    if (localHistoryIndex <= 0) return;
+    localHistoryIndex -= 1;
+    working = cloneStyle(localHistory[localHistoryIndex]);
+    syncAll();
+    applyLivePreview(working);
   };
 
-  window.addEventListener("keydown", onKeyDown, true);
+  const redoLocal = () => {
+    if (localHistoryIndex >= localHistory.length - 1) return;
+    localHistoryIndex += 1;
+    working = cloneStyle(localHistory[localHistoryIndex]);
+    syncAll();
+    applyLivePreview(working);
+  };
+
+  const onKeyDown = (e: KeyboardEvent): boolean => {
+    if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault();
+      e.stopPropagation();
+      commitAndClose();
+      return true;
+    }
+    const isMod = e.metaKey || e.ctrlKey;
+    if (isMod && !e.altKey && (e.code === "KeyZ" || (!e.shiftKey && e.code === "KeyY"))) {
+      e.preventDefault();
+      e.stopPropagation();
+      lastUndoRedoAt = performance.now();
+      if (e.shiftKey || e.code === "KeyY") {
+        redoLocal();
+      } else {
+        undoLocal();
+      }
+      return true;
+    }
+    return false;
+  };
+
+  detachGuards = attachBlockingModalGuards(overlay, modal, {
+    onEscape: cancelAndClose,
+    allowInputKeys: true,
+    onKeyDown,
+  });
+
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    void listen<string>("menu-action", (event) => {
+      if (closed || document.querySelector(".pryma-color-modal")) return;
+      if (performance.now() - lastUndoRedoAt < 80) return;
+      if (event.payload === "edit-undo") {
+        lastUndoRedoAt = performance.now();
+        undoLocal();
+      } else if (event.payload === "edit-redo") {
+        lastUndoRedoAt = performance.now();
+        redoLocal();
+      }
+    }).then((fn) => {
+      if (closed) {
+        fn();
+      } else {
+        unlistenMenu = fn;
+      }
+    });
+  }
+
   const unsubTab = hub.events.on("tabs:will-change", cancelAndClose);
   activeStyleCleanup = cancelAndClose;
 
-  document.body.appendChild(modal);
+  document.body.appendChild(overlay);
   syncAll();
   applyLivePreview(working);
+  modal.focus();
 
   const defaultPos = getViewportBottomRightPos(
     hub.ui.viewport,

@@ -407,7 +407,10 @@ export function floodFillUnified(
   contiguous = true,
   sectorClip?: FloodFillSectorClip,
   tiledMode: TiledMode = "off",
-  selectionOverscan?: SelectionOverscan
+  selectionOverscan?: SelectionOverscan,
+  offsetX = 0,
+  offsetY = 0,
+  clipToCanvas = false
 ): boolean {
   const uW = unified.width;
   const uH = unified.height;
@@ -415,16 +418,19 @@ export function floodFillUnified(
     tiledMode !== "off"
       ? wrapTilePoint(worldX, worldY, docW, docH, tiledMode)
       : { x: worldX, y: worldY };
-  const ux0 = wrapped.x - unified.minX;
-  const uy0 = wrapped.y - unified.minY;
+  const ux0 = wrapped.x - offsetX - unified.minX;
+  const uy0 = wrapped.y - offsetY - unified.minY;
 
   if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) {
     return false;
   }
 
   const isAllowed = (ux: number, uy: number): boolean => {
-    const wx = unified.minX + ux;
-    const wy = unified.minY + uy;
+    const wx = unified.minX + ux + offsetX;
+    const wy = unified.minY + uy + offsetY;
+    if (clipToCanvas && (wx < 0 || wy < 0 || wx >= docW || wy >= docH)) {
+      return false;
+    }
     if (
       sectorClip &&
       !isPointInSymmetrySector(wx, wy, sectorClip.sectorIndex, sectorClip.source)
@@ -491,7 +497,7 @@ export function floodFillUnified(
   const stack = new Int32Array(total);
   const filled: number[] = [];
   let sp = 0;
-  const checkLeak = !hasSelection && targetAlpha === 0;
+  const checkLeak = !clipToCanvas && !hasSelection && targetAlpha === 0;
 
   stack[sp++] = startIdx;
   visited[startIdx] = 1;
@@ -512,8 +518,8 @@ export function floodFillUnified(
     const idx = stack[--sp];
     const ux = idx % uW;
     const uy = (idx - ux) / uW;
-    const wx = unified.minX + ux;
-    const wy = unified.minY + uy;
+    const wx = unified.minX + ux + offsetX;
+    const wy = unified.minY + uy + offsetY;
 
     if (
       checkLeak &&
@@ -525,16 +531,16 @@ export function floodFillUnified(
 
     filled.push(idx);
 
-    if (tx && wx === 0) tryPushUnified(docW - 1 - unified.minX, uy);
+    if (tx && wx === 0) tryPushUnified(docW - 1 - offsetX - unified.minX, uy);
     else if (!tx || wx > 0) tryPushUnified(ux - 1, uy);
 
-    if (tx && wx === docW - 1) tryPushUnified(-unified.minX, uy);
+    if (tx && wx === docW - 1) tryPushUnified(-offsetX - unified.minX, uy);
     else if (!tx || wx < docW - 1) tryPushUnified(ux + 1, uy);
 
-    if (ty && wy === 0) tryPushUnified(ux, docH - 1 - unified.minY);
+    if (ty && wy === 0) tryPushUnified(ux, docH - 1 - offsetY - unified.minY);
     else if (!ty || wy > 0) tryPushUnified(ux, uy - 1);
 
-    if (ty && wy === docH - 1) tryPushUnified(ux, -unified.minY);
+    if (ty && wy === docH - 1) tryPushUnified(ux, -offsetY - unified.minY);
     else if (!ty || wy < docH - 1) tryPushUnified(ux, uy + 1);
   }
 
@@ -705,7 +711,10 @@ export function collectMatchedRgbIndicesUnified(
   contiguous: boolean,
   clippedSectors?: ReadonlyArray<FloodFillSectorClip>,
   tiledMode: TiledMode = "off",
-  selectionOverscan?: SelectionOverscan
+  selectionOverscan?: SelectionOverscan,
+  offsetX = 0,
+  offsetY = 0,
+  clipToCanvas = false
 ): Int32Array | null {
   const uW = unified.width;
   const uH = unified.height;
@@ -719,6 +728,9 @@ export function collectMatchedRgbIndicesUnified(
     return ((px >>> 24) & 0xff) > 0 && (px & rgbMask) === target;
   };
   const inSelectionWorld = (wx: number, wy: number): boolean => {
+    if (clipToCanvas && (wx < 0 || wy < 0 || wx >= docW || wy >= docH)) {
+      return false;
+    }
     if (!hasSelection) return true;
     return isSelectionPixelSet(
       selectionMask,
@@ -744,12 +756,12 @@ export function collectMatchedRgbIndicesUnified(
 
   if (!contiguous) {
     for (let uy = 0; uy < uH; uy++) {
-      const wy = unified.minY + uy;
+      const wy = unified.minY + uy + offsetY;
       const rowOff = uy * uW;
       for (let ux = 0; ux < uW; ux++) {
         const idx = rowOff + ux;
         if (!matchesPixel(idx)) continue;
-        const wx = unified.minX + ux;
+        const wx = unified.minX + ux + offsetX;
         if (inSelectionWorld(wx, wy) && inAnyClippedSector(wx, wy)) {
           matched.push(idx);
         }
@@ -768,14 +780,14 @@ export function collectMatchedRgbIndicesUnified(
           : startPoints[s];
       const wx0 = spPt.x;
       const wy0 = spPt.y;
-      const ux0 = wx0 - unified.minX;
-      const uy0 = wy0 - unified.minY;
+      const ux0 = wx0 - offsetX - unified.minX;
+      const uy0 = wy0 - offsetY - unified.minY;
       if (ux0 < 0 || uy0 < 0 || ux0 >= uW || uy0 >= uH) continue;
 
       const sectorClip = clippedSectors ? clippedSectors[s] : undefined;
       const isAllowed = (ux: number, uy: number): boolean => {
-        const wx = unified.minX + ux;
-        const wy = unified.minY + uy;
+        const wx = unified.minX + ux + offsetX;
+        const wy = unified.minY + uy + offsetY;
         if (
           sectorClip &&
           !isPointInSymmetrySector(wx, wy, sectorClip.sectorIndex, sectorClip.source)
@@ -808,19 +820,19 @@ export function collectMatchedRgbIndicesUnified(
         matched.push(idx);
         const ux = idx % uW;
         const uy = (idx - ux) / uW;
-        const wx = unified.minX + ux;
-        const wy = unified.minY + uy;
+        const wx = unified.minX + ux + offsetX;
+        const wy = unified.minY + uy + offsetY;
 
-        if (tx && wx === 0) tryPushUnifiedRgb(docW - 1 - unified.minX, uy);
+        if (tx && wx === 0) tryPushUnifiedRgb(docW - 1 - offsetX - unified.minX, uy);
         else if (!tx || wx > 0) tryPushUnifiedRgb(ux - 1, uy);
 
-        if (tx && wx === docW - 1) tryPushUnifiedRgb(-unified.minX, uy);
+        if (tx && wx === docW - 1) tryPushUnifiedRgb(-offsetX - unified.minX, uy);
         else if (!tx || wx < docW - 1) tryPushUnifiedRgb(ux + 1, uy);
 
-        if (ty && wy === 0) tryPushUnifiedRgb(ux, docH - 1 - unified.minY);
+        if (ty && wy === 0) tryPushUnifiedRgb(ux, docH - 1 - offsetY - unified.minY);
         else if (!ty || wy > 0) tryPushUnifiedRgb(ux, uy - 1);
 
-        if (ty && wy === docH - 1) tryPushUnifiedRgb(ux, -unified.minY);
+        if (ty && wy === docH - 1) tryPushUnifiedRgb(ux, -offsetY - unified.minY);
         else if (!ty || wy < docH - 1) tryPushUnifiedRgb(ux, uy + 1);
       }
     }

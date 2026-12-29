@@ -91,6 +91,7 @@ function buildMinimalDocState(
       gridGuideH: [null, null, null, null],
       gridGuideDiag: null,
       tiledMode: "off",
+      tiledGridSize: 3,
       tiledOpacity: 100,
       tiledShowBorder: true,
       goldenGuide: createDefaultGoldenGuideSettings(),

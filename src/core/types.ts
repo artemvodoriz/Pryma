@@ -91,7 +91,7 @@ export interface GradientMapEffect {
   dither?: GradientMapDither;
 }
 
-export type OutlinePosition = "outside" | "center" | "inside";
+export type OutlinePosition = "outside" | "inside";
 export type OutlinePixelMode = "crisp" | "smooth";
 
 export interface OutlineStyle {
@@ -100,6 +100,7 @@ export interface OutlineStyle {
   position: OutlinePosition;
   opacity: number;
   pixelMode: OutlinePixelMode;
+  blendMode?: BlendMode;
 }
 
 export interface OverlayStyle {
@@ -1099,6 +1100,7 @@ export interface SerializedHistoryData {
 export type GuideLineStyle = "solid" | "dotted" | "dashed";
 export type RulerUnit = "px" | "percent";
 export type TiledMode = "off" | "x" | "y" | "xy";
+export type TiledGridSize = 3 | 5 | 7;
 export type GridGuidelineMode = "ortho" | "1:1" | "2:1" | "3:1";
 export type GridGuidelineSteps = [
   number | null,
@@ -1191,7 +1193,6 @@ export interface GoldenGuideSettings {
   showFocus: boolean;
   depth: number;
   opacity: number;
-  shimmer: boolean;
 }
 
 export interface RulerSettings {
@@ -1210,6 +1211,7 @@ export interface RulerSettings {
   gridGuideH?: GridGuidelineSteps;
   gridGuideDiag?: number | null;
   tiledMode?: TiledMode;
+  tiledGridSize?: TiledGridSize;
   tiledOpacity?: number;
   tiledShowBorder?: boolean;
   goldenGuide?: GoldenGuideSettings;
@@ -1584,6 +1586,7 @@ export interface CoreEventMap {
   "viewport:draw-off-canvas": { enabled: boolean };
   "viewport:tiled-changed": {
     mode: TiledMode;
+    gridSize: TiledGridSize;
     opacity: number;
     showBorder: boolean;
   };

@@ -122,8 +122,9 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     locked: false,
   },
   "mod-symmetry": {
-    name: "Symmetry",
-    description: "Mirror and rotational symmetry sources for drawing and transforms.",
+    name: "Draw Mode (Symmetry & Tiled)",
+    description:
+      "Mirror/rotational symmetry sources and seamless tiled mode for drawing and transforms.",
     builtin: true,
     locked: false,
   },
