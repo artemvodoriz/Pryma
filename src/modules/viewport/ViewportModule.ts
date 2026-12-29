@@ -5,6 +5,7 @@ import {
   clipInfiniteLineToRect,
   collectNodesWithCropZones,
   compositeNodeTree,
+  computeFxPadding,
   createDefaultGoldenGuideSettings,
   CURSOR_AIRBRUSH,
   CURSOR_AIRBRUSH_ALPHA_LOCK,
@@ -347,6 +348,12 @@ export class ViewportModule implements PrymaModule {
   private saveIndicatorRaf = 0;
   private overscanCanvas!: HTMLCanvasElement;
   private overscanCtx!: CanvasRenderingContext2D;
+  private overscanImageData: ImageData | null = null;
+  private overscanBuffer: Uint32Array = new Uint32Array(0);
+  private overscanBounds: { minX: number; minY: number; w: number; h: number } | null = null;
+  private overscanIsPartial = false;
+  private overscanPartialKey = "";
+  private needsOffCanvasComposite = true;
   private readonly unsubscribers: Array<() => void> = [];
 
   init(hub: PrymaHub): void {
@@ -495,6 +502,9 @@ export class ViewportModule implements PrymaModule {
     this.imageData = this.offscreenCtx.createImageData(width, height);
     this.compositeBuffer = new Uint32Array(this.imageData.data.buffer);
     this.needsComposite = true;
+    this.needsOffCanvasComposite = true;
+    this.overscanBounds = null;
+    this.overscanPartialKey = "";
     this.needsEraseBgComposite = true;
     this.eraseBgCacheKey = "";
   }
@@ -664,6 +674,7 @@ export class ViewportModule implements PrymaModule {
 
     const onDocumentDirty = () => {
       this.needsComposite = true;
+      this.needsOffCanvasComposite = true;
       this.needsOnionComposite = true;
       this.needsEraseBgComposite = true;
       this.cropZoneCacheDirty = true;
@@ -700,6 +711,9 @@ export class ViewportModule implements PrymaModule {
       this.hub.events.on("timeline:playback-changed", ({ playing }) => {
         this.isTimelinePlaying = playing;
         this.scheduleRender();
+      }),
+      this.hub.events.on("space:pan-used", () => {
+        this.spaceUsedPan = true;
       }),
       this.hub.events.on("file:saving", () => {
         this.triggerSaveIndicator();
@@ -937,6 +951,7 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("layer:updated", () => {
         this.needsComposite = true;
+        this.needsOffCanvasComposite = true;
         this.needsEraseBgComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
@@ -944,21 +959,25 @@ export class ViewportModule implements PrymaModule {
       }),
       this.hub.events.on("text:changed", () => {
         this.needsComposite = true;
+        this.needsOffCanvasComposite = true;
         this.needsEraseBgComposite = true;
         this.cropZoneCacheDirty = true;
         this.scheduleRender();
       }),
       this.hub.events.on("layer:added", () => {
+        this.needsOffCanvasComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("layer:reordered", () => {
+        this.needsOffCanvasComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
         this.scheduleRender();
       }),
       this.hub.events.on("layer:removed", () => {
+        this.needsOffCanvasComposite = true;
         this.cropZoneCacheDirty = true;
         this.updateCursorStyle();
         this.scheduleRender();
@@ -4977,6 +4996,7 @@ export class ViewportModule implements PrymaModule {
       "Show Off-Canvas (50%)",
       () => {
         this.pasteboardReveal50 = !this.pasteboardReveal50;
+        this.needsOffCanvasComposite = true;
         this.savePasteboardPrefs();
         this.scheduleRender();
       },
@@ -5226,108 +5246,280 @@ export class ViewportModule implements PrymaModule {
     drawH: number,
     bgRgb: [number, number, number]
   ): void {
-    const overrides = evaluateTimelineOverrides(state.timeline);
     const viewMinX = Math.floor(-drawX / this.zoom) - 1;
     const viewMinY = Math.floor(-drawY / this.zoom) - 1;
     const viewMaxX = Math.ceil((this.viewWidth - drawX) / this.zoom) + 1;
     const viewMaxY = Math.ceil((this.viewHeight - drawY) / this.zoom) + 1;
+    const partialKey = `${viewMinX},${viewMinY},${viewMaxX},${viewMaxY}`;
 
-    let minX = 0;
-    let minY = 0;
-    let maxX = docW;
-    let maxY = docH;
+    const needsRebuild =
+      this.needsOffCanvasComposite ||
+      (this.overscanIsPartial && partialKey !== this.overscanPartialKey);
 
-    const scanBounds = (
-      nodes: DocumentNode[],
-      parentDx: number,
-      parentDy: number
-    ) => {
-      for (const n of nodes) {
-        const ov = overrides.get(n.id);
-        if (ov?.hiddenByTimeline || !n.visible) continue;
-        const dx = parentDx + (ov?.dx ?? 0);
-        const dy = parentDy + (ov?.dy ?? 0);
-        if (n.kind === "folder") {
-          scanBounds(n.children, dx, dy);
-        } else {
-          const lx0 = (n.overscan ? -n.overscan.offsetX : 0) + dx;
-          const ly0 = (n.overscan ? -n.overscan.offsetY : 0) + dy;
-          const lx1 = lx0 + (n.overscan ? n.overscan.width : docW);
-          const ly1 = ly0 + (n.overscan ? n.overscan.height : docH);
-          if (lx0 < minX) minX = lx0;
-          if (ly0 < minY) minY = ly0;
-          if (lx1 > maxX) maxX = lx1;
-          if (ly1 > maxY) maxY = ly1;
+    if (needsRebuild) {
+      this.needsOffCanvasComposite = false;
+      this.overscanBounds = null;
+      this.overscanIsPartial = false;
+      this.overscanPartialKey = "";
+
+      const overrides = evaluateTimelineOverrides(state.timeline);
+      let minX = 0;
+      let minY = 0;
+      let maxX = docW;
+      let maxY = docH;
+
+      const scanBounds = (
+        nodes: DocumentNode[],
+        parentDx: number,
+        parentDy: number,
+        parentOpacity: number,
+        padLeft: number,
+        padTop: number,
+        padRight: number,
+        padBottom: number
+      ): boolean => {
+        let foundVisible = false;
+        let i = 0;
+        while (i < nodes.length) {
+          const base = nodes[i];
+          let j = i + 1;
+          while (j < nodes.length && nodes[j].maskMode !== "normal") {
+            j++;
+          }
+
+          const ov = overrides.get(base.id);
+          const ownOpacity =
+            ov?.opacityOverride !== undefined ? ov.opacityOverride : base.opacity / 100;
+          const effOpacity = parentOpacity * ownOpacity;
+          if (ov?.hiddenByTimeline || !base.visible || effOpacity <= 0) {
+            i = j;
+            continue;
+          }
+
+          const fxPad = computeFxPadding(base.fx);
+          const nPadL = padLeft + fxPad.left;
+          const nPadT = padTop + fxPad.top;
+          const nPadR = padRight + fxPad.right;
+          const nPadB = padBottom + fxPad.bottom;
+          const dx = parentDx + (ov?.dx ?? 0);
+          const dy = parentDy + (ov?.dy ?? 0);
+
+          if (base.kind === "folder") {
+            const hasVisibleChild = scanBounds(
+              base.children,
+              dx,
+              dy,
+              effOpacity,
+              nPadL,
+              nPadT,
+              nPadR,
+              nPadB
+            );
+            if (hasVisibleChild) foundVisible = true;
+          } else {
+            foundVisible = true;
+            const lx0 = (base.overscan ? -base.overscan.offsetX : 0) + dx - nPadL;
+            const ly0 = (base.overscan ? -base.overscan.offsetY : 0) + dy - nPadT;
+            const lx1 =
+              (base.overscan ? -base.overscan.offsetX + base.overscan.width : docW) +
+              dx +
+              nPadR;
+            const ly1 =
+              (base.overscan ? -base.overscan.offsetY + base.overscan.height : docH) +
+              dy +
+              nPadB;
+            if (lx0 < minX) minX = lx0;
+            if (ly0 < minY) minY = ly0;
+            if (lx1 > maxX) maxX = lx1;
+            if (ly1 > maxY) maxY = ly1;
+          }
+
+          // Include attached visible mask nodes when scanning bounds for erase/alpha-mask or clip
+          for (let k = i + 1; k < j; k++) {
+            const m = nodes[k];
+            const mOv = overrides.get(m.id);
+            const mOwnOpacity =
+              mOv?.opacityOverride !== undefined ? mOv.opacityOverride : m.opacity / 100;
+            const mEffOpacity = parentOpacity * mOwnOpacity;
+            if (mOv?.hiddenByTimeline || !m.visible || mEffOpacity <= 0) continue;
+            if (m.maskMode === "clip") continue;
+
+            const mFxPad = computeFxPadding(m.fx);
+            const mDx = parentDx + (mOv?.dx ?? 0);
+            const mDy = parentDy + (mOv?.dy ?? 0);
+            if (m.kind === "folder") {
+              scanBounds(
+                m.children,
+                mDx,
+                mDy,
+                mEffOpacity,
+                padLeft + mFxPad.left,
+                padTop + mFxPad.top,
+                padRight + mFxPad.right,
+                padBottom + mFxPad.bottom
+              );
+            } else {
+              const mx0 = (m.overscan ? -m.overscan.offsetX : 0) + mDx - padLeft - mFxPad.left;
+              const my0 = (m.overscan ? -m.overscan.offsetY : 0) + mDy - padTop - mFxPad.top;
+              const mx1 =
+                (m.overscan ? -m.overscan.offsetX + m.overscan.width : docW) +
+                mDx +
+                padRight +
+                mFxPad.right;
+              const my1 =
+                (m.overscan ? -m.overscan.offsetY + m.overscan.height : docH) +
+                mDy +
+                padBottom +
+                mFxPad.bottom;
+              if (mx0 < minX) minX = mx0;
+              if (my0 < minY) minY = my0;
+              if (mx1 > maxX) maxX = mx1;
+              if (my1 > maxY) maxY = my1;
+            }
+          }
+
+          i = j;
         }
-      }
-    };
-    scanBounds(state.nodes, 0, 0);
+        return foundVisible;
+      };
+      scanBounds(state.nodes, 0, 0, 1, 0, 0, 0, 0);
 
-    const rMinX = Math.max(viewMinX, minX);
-    const rMinY = Math.max(viewMinY, minY);
-    const rMaxX = Math.min(viewMaxX, maxX);
-    const rMaxY = Math.min(viewMaxY, maxY);
-    const rW = rMaxX - rMinX;
-    const rH = rMaxY - rMinY;
-    if (rW <= 0 || rH <= 0 || rW * rH > 2048 * 2048) return;
+      // Nothing visible extends outside the canvas bounds on this frame; skip off-canvas compositing.
+      const hasOutside = minX < 0 || minY < 0 || maxX > docW || maxY > docH;
+      if (!hasOutside) return;
 
-    const shiftedOverrides = new Map<string, TimelineNodeOverride>();
-    const mapTree = (
-      nodes: DocumentNode[],
-      parentDx = 0,
-      parentDy = 0
-    ): DocumentNode[] =>
-      nodes.map((n): DocumentNode => {
+      const fullW = maxX - minX;
+      const fullH = maxY - minY;
+      const useFullCache = fullW * fullH <= 2048 * 2048;
+
+      const rMinX = useFullCache ? minX : Math.max(viewMinX, minX);
+      const rMinY = useFullCache ? minY : Math.max(viewMinY, minY);
+      const rMaxX = useFullCache ? maxX : Math.min(viewMaxX, maxX);
+      const rMaxY = useFullCache ? maxY : Math.min(viewMaxY, maxY);
+      const rW = rMaxX - rMinX;
+      const rH = rMaxY - rMinY;
+      if (rW <= 0 || rH <= 0 || rW * rH > 2048 * 2048) return;
+
+      const shiftedOverrides = new Map<string, TimelineNodeOverride>();
+      const mapSingleNode = (
+        n: DocumentNode,
+        parentDx: number,
+        parentDy: number,
+        parentOpacity: number
+      ): DocumentNode | null => {
         const ov = overrides.get(n.id);
+        const ownOpacity =
+          ov?.opacityOverride !== undefined ? ov.opacityOverride : n.opacity / 100;
+        const effOpacity = parentOpacity * ownOpacity;
+        if (ov?.hiddenByTimeline || !n.visible || effOpacity <= 0) return null;
+
         const effDx = parentDx + (ov?.dx ?? 0);
         const effDy = parentDy + (ov?.dy ?? 0);
         if (ov) {
           shiftedOverrides.set(n.id, { ...ov, dx: 0, dy: 0 });
         }
         if (n.kind === "folder") {
-          const f: FolderNode = {
-            ...n,
-            children: mapTree(n.children, effDx, effDy),
-          };
+          const children = mapTree(n.children, effDx, effDy, effOpacity);
+          if (children.length === 0) return null;
+          const f: FolderNode = { ...n, children };
           return f;
         }
+
         const u = buildUnifiedLayerBuffer(n.pixels, n.overscan, docW, docH);
         const buf = new Uint32Array(rW * rH);
-        for (let y = 0; y < rH; y++) {
-          const uy = rMinY + y - effDy - u.minY;
-          if (uy < 0 || uy >= u.height) continue;
-          const srcRow = uy * u.width;
-          const dstRow = y * rW;
-          for (let x = 0; x < rW; x++) {
-            const ux = rMinX + x - effDx - u.minX;
-            if (ux >= 0 && ux < u.width) {
-              buf[dstRow + x] = u.pixels[srcRow + ux];
-            }
+        const uLeft = u.minX + effDx;
+        const uTop = u.minY + effDy;
+        const copyMinX = Math.max(rMinX, uLeft);
+        const copyMinY = Math.max(rMinY, uTop);
+        const copyMaxX = Math.min(rMaxX, uLeft + u.width);
+        const copyMaxY = Math.min(rMaxY, uTop + u.height);
+        const copyW = copyMaxX - copyMinX;
+        if (copyW > 0 && copyMaxY > copyMinY) {
+          for (let y = copyMinY; y < copyMaxY; y++) {
+            const srcStart = (y - uTop) * u.width + (copyMinX - uLeft);
+            const dstStart = (y - rMinY) * rW + (copyMinX - rMinX);
+            buf.set(u.pixels.subarray(srcStart, srcStart + copyW), dstStart);
           }
         }
         const l: LayerNode = { ...n, pixels: buf, overscan: undefined };
         return l;
-      });
+      };
 
-    const tempNodes = mapTree(state.nodes);
-    const outBuf = new Uint32Array(rW * rH);
-    compositeNodeTree(tempNodes, outBuf, rW, rH, 1, shiftedOverrides);
+      const mapTree = (
+        nodes: DocumentNode[],
+        parentDx: number,
+        parentDy: number,
+        parentOpacity: number
+      ): DocumentNode[] => {
+        const result: DocumentNode[] = [];
+        let i = 0;
+        while (i < nodes.length) {
+          const base = nodes[i];
+          let j = i + 1;
+          while (j < nodes.length && nodes[j].maskMode !== "normal") {
+            j++;
+          }
 
-    if (this.overscanCanvas.width !== rW || this.overscanCanvas.height !== rH) {
-      this.overscanCanvas.width = rW;
-      this.overscanCanvas.height = rH;
+          const mappedBase = mapSingleNode(base, parentDx, parentDy, parentOpacity);
+          if (!mappedBase) {
+            // Mirror compositeNodeTree: a hidden base skips its attached mask nodes.
+            i = j;
+            continue;
+          }
+          result.push(mappedBase);
+
+          for (let k = i + 1; k < j; k++) {
+            const mappedMask = mapSingleNode(nodes[k], parentDx, parentDy, parentOpacity);
+            if (mappedMask) {
+              result.push(mappedMask);
+            }
+          }
+          i = j;
+        }
+        return result;
+      };
+
+      const tempNodes = mapTree(state.nodes, 0, 0, 1);
+
+      if (
+        this.overscanCanvas.width !== rW ||
+        this.overscanCanvas.height !== rH ||
+        !this.overscanImageData
+      ) {
+        this.overscanCanvas.width = rW;
+        this.overscanCanvas.height = rH;
+        this.overscanImageData = this.overscanCtx.createImageData(rW, rH);
+        this.overscanBuffer = new Uint32Array(this.overscanImageData.data.buffer);
+      }
+      this.overscanBuffer.fill(0);
+      compositeNodeTree(
+        tempNodes,
+        this.overscanBuffer,
+        rW,
+        rH,
+        1,
+        shiftedOverrides
+      );
+      this.overscanCtx.putImageData(this.overscanImageData, 0, 0);
+
+      this.overscanBounds = { minX: rMinX, minY: rMinY, w: rW, h: rH };
+      this.overscanIsPartial = !useFullCache;
+      if (!useFullCache) {
+        this.overscanPartialKey = partialKey;
+      }
     }
-    const imgData = new ImageData(new Uint8ClampedArray(outBuf.buffer), rW, rH);
-    this.overscanCtx.putImageData(imgData, 0, 0);
+
+    const bounds = this.overscanBounds;
+    if (!bounds) return;
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       this.overscanCanvas,
-      drawX + rMinX * this.zoom,
-      drawY + rMinY * this.zoom,
-      rW * this.zoom,
-      rH * this.zoom
+      drawX + bounds.minX * this.zoom,
+      drawY + bounds.minY * this.zoom,
+      bounds.w * this.zoom,
+      bounds.h * this.zoom
     );
 
     ctx.fillStyle = `rgba(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]}, 0.5)`;

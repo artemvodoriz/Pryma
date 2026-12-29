@@ -247,58 +247,30 @@ export class SettingsModal {
     const handleImport = async () => {
       statusEl.textContent = "";
       try {
-        const isTauri =
-          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-        if (isTauri) {
-          const picked = await openDialog({
-            multiple: true,
-            filters: [
-              { name: "Fonts", extensions: ["ttf", "otf", "woff", "woff2"] },
-            ],
-          });
-          if (!picked) return;
-          const paths = Array.isArray(picked) ? picked : [picked];
-          let count = 0;
-          for (const filePath of paths) {
-            const bytes = await invoke<ArrayBuffer>("read_pryma_file", {
-              path: filePath,
-            });
-            const fileName =
-              filePath.split(/[/\\]/).pop() ?? "custom-font.ttf";
-            await this.hub.fonts.importUserFont(
-              fileName,
-              new Uint8Array(bytes)
-            );
-            count++;
-          }
-          if (count > 0) {
-            statusEl.textContent = `Imported ${count} font${count > 1 ? "s" : ""}.`;
-          }
-          return;
-        }
-
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".ttf,.otf,.woff,.woff2";
-        input.multiple = true;
-        input.addEventListener("change", async () => {
-          const files = Array.from(input.files ?? []);
-          if (files.length === 0) return;
-          try {
-            for (const file of files) {
-              const buf = await file.arrayBuffer();
-              await this.hub.fonts.importUserFont(
-                file.name,
-                new Uint8Array(buf)
-              );
-            }
-            statusEl.textContent = `Imported ${files.length} font${files.length > 1 ? "s" : ""}.`;
-          } catch (err) {
-            statusEl.textContent =
-              err instanceof Error ? err.message : "Failed to import font.";
-          }
+        const picked = await openDialog({
+          multiple: true,
+          filters: [
+            { name: "Fonts", extensions: ["ttf", "otf", "woff", "woff2"] },
+          ],
         });
-        input.click();
+        if (!picked) return;
+        const paths = Array.isArray(picked) ? picked : [picked];
+        let count = 0;
+        for (const filePath of paths) {
+          const bytes = await invoke<ArrayBuffer>("read_pryma_file", {
+            path: filePath,
+          });
+          const fileName =
+            filePath.split(/[/\\]/).pop() ?? "custom-font.ttf";
+          await this.hub.fonts.importUserFont(
+            fileName,
+            new Uint8Array(bytes)
+          );
+          count++;
+        }
+        if (count > 0) {
+          statusEl.textContent = `Imported ${count} font${count > 1 ? "s" : ""}.`;
+        }
       } catch (err) {
         statusEl.textContent =
           err instanceof Error ? err.message : "Failed to import font.";
@@ -630,67 +602,37 @@ export class SettingsModal {
       2
     );
 
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      try {
-        const path = await saveDialog({
-          defaultPath: "pryma-settings.json",
-          filters: [{ name: "Pryma Settings", extensions: ["json"] }],
-        });
-        if (!path) return;
-        const bytes = new TextEncoder().encode(payload);
-        await invoke("write_pryma_file", bytes, {
-          headers: { "x-pryma-path": encodeURIComponent(path) },
-        });
-        statusEl.textContent = "Settings exported.";
-      } catch {
-        statusEl.textContent = "Failed to export settings.";
-      }
-      return;
+    try {
+      const path = await saveDialog({
+        defaultPath: "pryma-settings.json",
+        filters: [{ name: "Pryma Settings", extensions: ["json"] }],
+      });
+      if (!path) return;
+      const bytes = new TextEncoder().encode(payload);
+      await invoke("write_pryma_file", bytes, {
+        headers: { "x-pryma-path": encodeURIComponent(path) },
+      });
+      statusEl.textContent = "Settings exported.";
+    } catch {
+      statusEl.textContent = "Failed to export settings.";
     }
-
-    const blob = new Blob([payload], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "pryma-settings.json";
-    a.click();
-    URL.revokeObjectURL(url);
-    statusEl.textContent = "Settings exported.";
   }
 
   private async importSettingsFile(statusEl: HTMLElement): Promise<void> {
     let rawText: string | null = null;
 
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-      try {
-        const selected = await openDialog({
-          multiple: false,
-          filters: [{ name: "Pryma Settings", extensions: ["json"] }],
-        });
-        const path = typeof selected === "string" ? selected : null;
-        if (!path) return;
-        const bytes = await invoke<ArrayBuffer>("read_pryma_file", { path });
-        rawText = new TextDecoder().decode(new Uint8Array(bytes));
-      } catch {
-        statusEl.textContent = "Failed to read settings file.";
-        return;
-      }
-    } else {
-      rawText = await new Promise<string | null>((resolve) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json,application/json";
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) {
-            resolve(null);
-            return;
-          }
-          void file.text().then(resolve, () => resolve(null));
-        };
-        input.click();
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: [{ name: "Pryma Settings", extensions: ["json"] }],
       });
-      if (!rawText) return;
+      const path = typeof selected === "string" ? selected : null;
+      if (!path) return;
+      const bytes = await invoke<ArrayBuffer>("read_pryma_file", { path });
+      rawText = new TextDecoder().decode(new Uint8Array(bytes));
+    } catch {
+      statusEl.textContent = "Failed to read settings file.";
+      return;
     }
 
     try {

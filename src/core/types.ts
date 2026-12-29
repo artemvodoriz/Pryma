@@ -1659,6 +1659,8 @@ export interface CoreEventMap {
   "export:changed": Record<string, never>;
   "import:open-request": { mode?: "spritesheet" | "animation" | "sequence" };
   "psd-import:open-request": { path?: string };
+  "psd-import:open-path-request": { path: string };
+  "space:pan-used": Record<string, never>;
   "smart-object:changed": { sourceId?: string; nodeId?: string };
   "smart-object:open-source": { nodeId: string };
   "smart-object:place-request": { kind: "embedded" | "linked" };

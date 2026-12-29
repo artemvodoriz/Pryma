@@ -336,7 +336,10 @@ export function parsePsdBuffer(
       ? preScan.smartLinks.get(meta.smartMeta.placedId)
       : undefined;
     const styles = meta?.styles ?? [];
-    const hasDisabledFx = Boolean(meta?.hasLayerEffects && styles.length === 0);
+    const smartFilters = meta?.smartFilters ?? [];
+    const hasDisabledFx = Boolean(
+      meta?.hasLayerEffects && styles.length === 0 && smartFilters.length === 0
+    );
     const opacity =
       typeof agLayer.opacity === "number"
         ? Math.max(0, Math.min(100, Math.round(agLayer.opacity * 100)))
@@ -371,7 +374,12 @@ export function parsePsdBuffer(
     if (isAdjustment && meta?.adjustmentKey) {
       stats.adjustments += 1;
       const adjLabel = ADJUSTMENT_LABELS[meta.adjustmentKey] ?? meta.adjustmentKey;
-      if (meta.adjustmentKey !== "levl") {
+      const isSupportedAdj =
+        (meta.adjustmentKey === "levl" && Boolean(meta.levels)) ||
+        (meta.adjustmentKey === "hue2" && Boolean(meta.hsb)) ||
+        (meta.adjustmentKey === "grdm" && Boolean(meta.gradientMap)) ||
+        (meta.adjustmentKey === "post" && Boolean(meta.posterize));
+      if (!isSupportedAdj) {
         noteIssue(
           "warning",
           "adjustment",
@@ -399,13 +407,24 @@ export function parsePsdBuffer(
     if (isShape) stats.shapes += 1;
     if (hasPixelMask) stats.masks += 1;
     if (meta?.clipping) stats.clipped += 1;
-    if (styles.some((s) => s.enabled)) stats.fxLayers += 1;
+    if (styles.some((s) => s.enabled) || smartFilters.some((f) => f.enabled && f.kind !== "unsupported")) {
+      stats.fxLayers += 1;
+    }
     for (const s of styles) {
       if (s.kind === "unsupported") {
         noteIssue(
           "warning",
           "style",
           `Layer style "${s.label}" on "${name}" is not supported and will be skipped.`
+        );
+      }
+    }
+    for (const f of smartFilters) {
+      if (f.kind === "unsupported") {
+        noteIssue(
+          "warning",
+          "style",
+          `Smart filter "${f.label}" on "${name}" is not supported and will be skipped.`
         );
       }
     }
@@ -521,11 +540,15 @@ export function parsePsdBuffer(
       isAdjustment,
       adjustmentKey: meta?.adjustmentKey,
       levels: meta?.levels,
+      hsb: meta?.hsb,
+      gradientMap: meta?.gradientMap,
+      posterize: meta?.posterize,
       isSmartObject,
       smartMeta: meta?.smartMeta,
       smartLink,
       hasDisabledFx,
       styles,
+      smartFilters,
       timeline: tl,
       hasPixelMask,
       decodePixels,

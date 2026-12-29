@@ -8,14 +8,12 @@ import {
   computeOptimalTimelineTiming,
   createSegmentedToggle,
   createToggleSwitch,
-  decodeRasterMediaBytes,
   deriveCommonSequenceName,
   detectRasterMediaFormat,
   detectSpriteSheetGrid,
   extractFileNameBase,
   getAllowedImportFpsForDoc,
   hasBlockingModalOpen,
-  isTauriRuntime,
   loadExternalRasterMedia,
   MIN_TIMELINE_FRAMES,
   naturalCompareNames,
@@ -972,36 +970,20 @@ export class ImportModule implements PrymaModule {
     const extensions =
       this.mode === "animation" ? ANIM_EXTENSIONS : IMAGE_EXTENSIONS;
 
-    if (isTauriRuntime()) {
-      const selected = await openDialog({
-        title:
-          this.mode === "spritesheet"
-            ? "Import Sprite Sheet"
-            : this.mode === "animation"
-              ? "Import Animated GIF / WebP"
-              : "Import Image Sequence",
-        multiple,
-        filters: [{ name: "Images", extensions }],
-      });
-      if (!selected) return;
-      const paths = Array.isArray(selected) ? selected : [selected];
-      if (paths.length === 0) return;
-      await this.loadFromPaths(paths, append);
-      return;
-    }
-
-    // Web fallback
-    const input = document.createElement("input");
-    input.type = "file";
-    input.multiple = multiple;
-    input.accept = extensions.map((ext) => `.${ext}`).join(",");
-    input.addEventListener("change", () => {
-      const files = input.files ? Array.from(input.files) : [];
-      if (files.length > 0) {
-        void this.loadFromWebFiles(files, append);
-      }
+    const selected = await openDialog({
+      title:
+        this.mode === "spritesheet"
+          ? "Import Sprite Sheet"
+          : this.mode === "animation"
+            ? "Import Animated GIF / WebP"
+            : "Import Image Sequence",
+      multiple,
+      filters: [{ name: "Images", extensions }],
     });
-    input.click();
+    if (!selected) return;
+    const paths = Array.isArray(selected) ? selected : [selected];
+    if (paths.length === 0) return;
+    await this.loadFromPaths(paths, append);
   }
 
   private async loadFromPaths(paths: string[], append: boolean): Promise<void> {
@@ -1042,74 +1024,6 @@ export class ImportModule implements PrymaModule {
             id: crypto.randomUUID(),
             name: baseName,
             path,
-            width: media.width,
-            height: media.height,
-            pixels: first.pixels,
-            delayMs: first.delayMs,
-            thumbCanvas: makeThumbCanvas(first.pixels, media.width, media.height),
-          });
-        }
-        if (entries.length === 0) {
-          throw new Error("No supported image files found.");
-        }
-        this.sequence = append ? [...this.sequence, ...entries] : entries;
-        if (!append) this.clearManualOverrides();
-        if (!append || !this.nameValue.trim()) {
-          this.nameValue = deriveCommonSequenceName(
-            this.sequence.map((s) => s.name)
-          );
-          this.nameInput.value = this.nameValue;
-        }
-      }
-
-      this.recomputePipeline();
-      this.previewFrameIndex = 0;
-      this.isLoading = false;
-      this.refreshAll();
-      this.restartPreviewTimer();
-    } catch (err) {
-      this.isLoading = false;
-      this.errorText = err instanceof Error ? err.message : String(err);
-      this.refreshAll();
-    } finally {
-      this.isLoading = false;
-      this.importBtn.disabled = this.plan.cels.length === 0;
-    }
-  }
-
-  private async loadFromWebFiles(files: File[], append: boolean): Promise<void> {
-    this.isLoading = true;
-    this.errorText = "";
-    try {
-      if (this.mode === "spritesheet") {
-        const file = files[0];
-        const fmt = detectRasterMediaFormat(file.name);
-        if (!fmt) throw new Error("Unsupported image format.");
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const media = await decodeRasterMediaBytes(bytes, fmt);
-        this.applySheetMedia(extractFileNameBase(file.name), media);
-      } else if (this.mode === "animation") {
-        const file = files[0];
-        const fmt = detectRasterMediaFormat(file.name);
-        if (fmt !== "gif" && fmt !== "webp") {
-          throw new Error("Please select a GIF or WebP animation file.");
-        }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const media = await decodeRasterMediaBytes(bytes, fmt);
-        this.applyAnimMedia(extractFileNameBase(file.name), media);
-      } else {
-        const sorted = [...files].sort((a, b) => naturalCompareNames(a.name, b.name));
-        const entries: SequenceEntry[] = [];
-        for (const file of sorted) {
-          const fmt = detectRasterMediaFormat(file.name);
-          if (!fmt) continue;
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const media = await decodeRasterMediaBytes(bytes, fmt);
-          const first = media.frames[0];
-          entries.push({
-            id: crypto.randomUUID(),
-            name: file.name,
-            path: null,
             width: media.width,
             height: media.height,
             pixels: first.pixels,

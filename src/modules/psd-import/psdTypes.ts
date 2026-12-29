@@ -1,7 +1,18 @@
-import type { BlendMode, LayerOverscan, LevelsEffect, PackedColor, ShapeLayerData } from "../../core";
+import type {
+  BlendMode,
+  GradientMapEffect,
+  GradientMapStop,
+  HsbEffect,
+  LayerOverscan,
+  LevelsEffect,
+  PackedColor,
+  PosterizeFilter,
+  ShapeLayerData,
+} from "../../core";
 
 export type PsdLayerMaskMode = "reveal-mask" | "bake" | "skip";
 export type PsdBlendFallbackMode = "approximate" | "normal";
+export type PsdAdjustmentMode = "wrap" | "skip";
 export type PsdImportDestination = "new" | "current";
 
 export type PsdIssueSeverity = "info" | "warning" | "error";
@@ -131,6 +142,16 @@ export type PsdRawStyleEntry =
       approximatedBlend: boolean;
     }
   | {
+      kind: "gradient-overlay";
+      enabled: boolean;
+      stops: GradientMapStop[];
+      angleDeg: number;
+      opacity: number;
+      blendMode: BlendMode;
+      blendModeRaw: string;
+      approximatedBlend: boolean;
+    }
+  | {
       kind: "outline";
       enabled: boolean;
       color: PackedColor;
@@ -152,6 +173,57 @@ export type PsdRawStyleEntry =
       blendMode: BlendMode;
       blendModeRaw: string;
       approximatedBlend: boolean;
+    }
+  | {
+      kind: "unsupported";
+      enabled: boolean;
+      rawKey: string;
+      label: string;
+    };
+
+export type PsdRawFilterEntry =
+  | {
+      kind: "levels";
+      enabled: boolean;
+      params: LevelsEffect;
+    }
+  | {
+      kind: "hsb";
+      enabled: boolean;
+      params: HsbEffect;
+    }
+  | {
+      kind: "gradient-map";
+      enabled: boolean;
+      params: GradientMapEffect;
+    }
+  | {
+      kind: "gaussian-blur";
+      enabled: boolean;
+      radius: number;
+    }
+  | {
+      kind: "motion-blur";
+      enabled: boolean;
+      angleDeg: number;
+      distance: number;
+    }
+  | {
+      kind: "add-noise";
+      enabled: boolean;
+      amount: number;
+      monochrome: boolean;
+      seed: number;
+    }
+  | {
+      kind: "posterize";
+      enabled: boolean;
+      levels: number;
+    }
+  | {
+      kind: "mosaic";
+      enabled: boolean;
+      blockSize: number;
     }
   | {
       kind: "unsupported";
@@ -187,8 +259,12 @@ export interface PsdRawLayerMeta {
   smartMeta?: PsdSmartObjectMeta;
   adjustmentKey?: string;
   levels?: LevelsEffect;
+  hsb?: HsbEffect;
+  gradientMap?: GradientMapEffect;
+  posterize?: PosterizeFilter;
   hasLayerEffects: boolean;
   styles: PsdRawStyleEntry[];
+  smartFilters: PsdRawFilterEntry[];
   timeline?: PsdLayerTimeline;
   /** Byte offset of `8BIMPxSc` marker if present so ag-psd can skip buggy vdPS parsing. */
   pxScKeyOffsets: number[];
@@ -235,11 +311,15 @@ export interface ParsedPsdNode {
   isAdjustment: boolean;
   adjustmentKey?: string;
   levels?: LevelsEffect;
+  hsb?: HsbEffect;
+  gradientMap?: GradientMapEffect;
+  posterize?: PosterizeFilter;
   isSmartObject: boolean;
   smartMeta?: PsdSmartObjectMeta;
   smartLink?: PsdSmartLinkMeta;
   hasDisabledFx: boolean;
   styles: PsdRawStyleEntry[];
+  smartFilters: PsdRawFilterEntry[];
   timeline?: PsdLayerTimeline;
   /** True when the layer record carries a real non-trivial pixel mask. */
   hasPixelMask: boolean;
@@ -321,6 +401,7 @@ export interface PsdImportOptions {
   destination: PsdImportDestination;
   maskMode: PsdLayerMaskMode;
   blendFallback: PsdBlendFallbackMode;
+  unclippedAdjustmentMode?: PsdAdjustmentMode;
   foldSplitAnimations: boolean;
   /** Group IDs explicitly disabled by the user even when `foldSplitAnimations` is true. */
   disabledSplitGroupIds: Set<string>;

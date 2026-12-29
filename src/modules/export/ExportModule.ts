@@ -73,19 +73,6 @@ function joinExportPath(baseDir: string, subfolder: string, fileName: string): s
   return `${trimmedBase}${sep}${subParts}${sep}${fileName}`;
 }
 
-function triggerBrowserDownload(bytes: Uint8Array, fileName: string, mime: string): void {
-  const copy = new Uint8Array(bytes);
-  const blob = new Blob([copy], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 /**
  * Builds a minimal display tree (top-to-bottom like Layers) containing only
  * nodes that have a cropZone or contain descendant nodes with cropZones.
@@ -1663,16 +1650,15 @@ export class ExportModule implements PrymaModule {
     subfolder: string,
     fileName: string,
     bytes: Uint8Array,
-    mime: string
+    _mime: string
   ): Promise<void> {
-    if (isTauriEnv() && baseDir) {
-      const fullPath = joinExportPath(baseDir, subfolder, fileName);
-      await invoke("write_binary_file", bytes, {
-        headers: { "x-pryma-path": encodeURIComponent(fullPath) },
-      });
-      return;
+    if (!baseDir) {
+      throw new Error("No export folder selected.");
     }
-    triggerBrowserDownload(bytes, fileName, mime);
+    const fullPath = joinExportPath(baseDir, subfolder, fileName);
+    await invoke("write_binary_file", bytes, {
+      headers: { "x-pryma-path": encodeURIComponent(fullPath) },
+    });
   }
 
   private async runExport(): Promise<void> {
@@ -1683,22 +1669,20 @@ export class ExportModule implements PrymaModule {
     const docFilePath = this.hub.doc.getActiveFilePath();
 
     let baseDir: string | null = null;
-    if (isTauriEnv()) {
-      if (docFilePath) {
-        baseDir = getParentDirectory(docFilePath);
-      } else {
-        const picked = await openDialog({
-          directory: true,
-          multiple: false,
-          title: "Select Export Folder",
-        });
-        if (!picked || Array.isArray(picked)) {
-          return;
-        }
-        baseDir = picked;
+    if (docFilePath) {
+      baseDir = getParentDirectory(docFilePath);
+    } else {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Select Export Folder",
+      });
+      if (!picked || Array.isArray(picked)) {
+        return;
       }
-      this.lastBaseDirByDocId.set(doc.id, baseDir);
+      baseDir = picked;
     }
+    this.lastBaseDirByDocId.set(doc.id, baseDir);
 
     this.isExporting = true;
     this.setStatus("");

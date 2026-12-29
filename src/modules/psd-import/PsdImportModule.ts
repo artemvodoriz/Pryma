@@ -11,7 +11,6 @@ import {
   evaluateTimelineOverrides,
   extractFileNameBase,
   hasBlockingModalOpen,
-  isTauriRuntime,
   resolveUiColor,
   setIcon,
   type PrymaHub,
@@ -30,6 +29,7 @@ import {
 import type {
   ParsedPsdDocument,
   ParsedPsdNode,
+  PsdAdjustmentMode,
   PsdBlendFallbackMode,
   PsdImportDestination,
   PsdLayerMaskMode,
@@ -71,6 +71,7 @@ export class PsdImportModule implements PrymaModule {
   private destination: PsdImportDestination = "new";
   private maskMode: PsdLayerMaskMode = "reveal-mask";
   private blendFallback: PsdBlendFallbackMode = "approximate";
+  private unclippedAdjustmentMode: PsdAdjustmentMode = "wrap";
   private foldSplitAnimations = true;
   private importWorkRange = true;
   private importVectorShapes = true;
@@ -103,6 +104,7 @@ export class PsdImportModule implements PrymaModule {
   private destToggle!: SegmentedToggleHandle<PsdImportDestination>;
   private maskSelect!: SelectDropdownHandle<PsdLayerMaskMode>;
   private blendSelect!: SelectDropdownHandle<PsdBlendFallbackMode>;
+  private adjustSelect!: SelectDropdownHandle<PsdAdjustmentMode>;
   private foldToggle!: ToggleSwitchHandle;
   private workRangeToggle!: ToggleSwitchHandle;
   private vectorShapesToggle!: ToggleSwitchHandle;
@@ -123,6 +125,9 @@ export class PsdImportModule implements PrymaModule {
         } else {
           void this.pickAndOpenPsd();
         }
+      }),
+      hub.events.on("psd-import:open-path-request", ({ path }) => {
+        void this.openPsdSmartFromPath(path);
       })
     );
   }
@@ -136,44 +141,126 @@ export class PsdImportModule implements PrymaModule {
   private async pickAndOpenPsd(): Promise<void> {
     if (this.overlayEl || hasBlockingModalOpen()) return;
 
-    if (isTauriRuntime()) {
-      const selected = await openDialog({
-        multiple: false,
-        title: "Import Photoshop Document",
-        filters: [{ name: "Photoshop Document", extensions: ["psd", "psb"] }],
-      });
-      if (!selected || typeof selected !== "string") return;
-      this.openModal();
-      await this.loadPsdFromPath(selected);
-      return;
-    }
+    const selected = await openDialog({
+      multiple: false,
+      title: "Import Photoshop Document",
+      filters: [{ name: "Photoshop Document", extensions: ["psd", "psb"] }],
+    });
+    if (!selected || typeof selected !== "string") return;
+    this.openModal();
+    await this.loadPsdFromPath(selected);
+  }
 
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".psd,.psb";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const buf = new Uint8Array(await file.arrayBuffer());
+  private async yieldForPaint(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+  }
+
+  private async readPsdBytesFromPath(filePath: string): Promise<Uint8Array> {
+    const res = await invoke<ArrayBuffer | Uint8Array | number[]>("read_pryma_file", {
+      path: filePath,
+    });
+    return res instanceof Uint8Array
+      ? res
+      : res instanceof ArrayBuffer
+        ? new Uint8Array(res)
+        : new Uint8Array(res);
+  }
+
+  private async openPsdSmartFromPath(filePath: string): Promise<void> {
+    if (this.overlayEl || hasBlockingModalOpen()) return;
+    try {
+      const bytes = await this.readPsdBytesFromPath(filePath);
+      const name = filePath.split(/[\\/]/).pop() || "document.psd";
+      const doc = parsePsdBuffer(bytes, name, filePath);
+      const hasWarnings = doc.issues.some(
+        (it) => it.severity === "warning" || it.severity === "error"
+      );
+      const hasAnimation =
+        Boolean(doc.timelineInfo?.hasMotion) ||
+        doc.stats.animatedLayers > 0 ||
+        doc.stats.keyframes > 0;
+      const canOpenDirectly =
+        !hasAnimation &&
+        !hasWarnings &&
+        doc.stats.videos === 0 &&
+        doc.stats.smartObjects === 0 &&
+        doc.totalLayers > 0 &&
+        doc.totalLayers <= LARGE_PSD_THRESHOLD;
+
+      if (canOpenDirectly) {
+        const selectedIds = new Set<string>();
+        const collect = (nodes: ParsedPsdNode[]) => {
+          for (const n of nodes) {
+            if (!n.isVideo) selectedIds.add(n.id);
+            if (n.children) collect(n.children);
+          }
+        };
+        collect(doc.children);
+        const result = convertPsdToPryma(
+          doc,
+          {
+            destination: "new",
+            maskMode: "reveal-mask",
+            blendFallback: "approximate",
+            unclippedAdjustmentMode: "wrap",
+            foldSplitAnimations: false,
+            disabledSplitGroupIds: new Set(),
+            importWorkRange: false,
+            importVectorShapes: true,
+            importSmartObjects: false,
+            mergeIdenticalFrames: false,
+            detectClones: false,
+            fps: 12,
+            selectedNodeIds: selectedIds,
+          },
+          []
+        );
+        if (result.nodes.length > 0) {
+          this.openConvertedAsNewDocument(extractFileNameBase(doc.fileName), result);
+          return;
+        }
+      }
+
       this.openModal();
-      this.loadPsdBytes(buf, file.name, null);
-    };
-    input.click();
+      this.applyParsedDocument(doc);
+    } catch (err) {
+      if (!this.overlayEl) this.openModal();
+      const msg = err instanceof Error ? err.message : String(err);
+      this.showError(`Failed to read PSD: ${msg}`);
+    }
+  }
+
+  private openConvertedAsNewDocument(baseName: string, result: PsdConversionResult): void {
+    this.hub.doc.createDocument(result.width, result.height, baseName);
+    const starterNodes = [...this.hub.doc.getState().nodes];
+    for (const n of starterNodes) {
+      this.hub.doc.removeNode(n.id);
+    }
+    for (const src of Object.values(result.smartSources)) {
+      this.hub.doc.setSmartSource(src);
+    }
+    for (let i = 0; i < result.nodes.length; i++) {
+      this.hub.doc.insertNode(result.nodes[i], null, i);
+    }
+    this.hub.doc.setTimelineData(result.timeline, true);
+    if (result.firstLayerId) {
+      this.hub.doc.setSelectedNodeIds([result.firstLayerId]);
+      this.hub.doc.setActiveNode(result.firstLayerId);
+    }
+    this.hub.doc.markActiveDirty();
+    this.hub.events.emit("viewport:fit", {});
   }
 
   private async loadPsdFromPath(filePath: string): Promise<void> {
     try {
       this.setLoadingState(`Loading ${extractFileNameBase(filePath)}...`);
-      const res = await invoke<ArrayBuffer | Uint8Array | number[]>("read_pryma_file", {
-        path: filePath,
-      });
-      const bytes =
-        res instanceof Uint8Array
-          ? res
-          : res instanceof ArrayBuffer
-            ? new Uint8Array(res)
-            : new Uint8Array(res);
+      await this.yieldForPaint();
+      const bytes = await this.readPsdBytesFromPath(filePath);
       const name = filePath.split(/[\\/]/).pop() || "document.psd";
+      this.setLoadingState(`Parsing ${extractFileNameBase(filePath)}...`);
+      await this.yieldForPaint();
       this.loadPsdBytes(bytes, name, filePath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -210,6 +297,15 @@ export class PsdImportModule implements PrymaModule {
   private loadPsdBytes(bytes: Uint8Array, fileName: string, filePath: string | null): void {
     try {
       const doc = parsePsdBuffer(bytes, fileName, filePath);
+      this.applyParsedDocument(doc);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.showError(msg);
+    }
+  }
+
+  private applyParsedDocument(doc: ParsedPsdDocument): void {
+    try {
       this.currentDoc = doc;
       this.splitGroups = detectSplitAnimations(doc);
       this.disabledSplitGroupIds.clear();
@@ -514,6 +610,24 @@ export class PsdImportModule implements PrymaModule {
     });
     blendRow.append(blendLabel, this.blendSelect.element);
 
+    const adjustRow = document.createElement("div");
+    adjustRow.className = "pryma-modal-field";
+    const adjustLabel = document.createElement("span");
+    adjustLabel.textContent = "Adjustments";
+    this.adjustSelect = createSelectDropdown<PsdAdjustmentMode>({
+      value: this.unclippedAdjustmentMode,
+      items: [
+        { value: "wrap", label: "Wrap Lower" },
+        { value: "skip", label: "Skip Unclipped" },
+      ],
+      className: "pryma-layers-select pryma-psd-select",
+      onChange: (v) => {
+        this.unclippedAdjustmentMode = v;
+        this.schedulePreviewRebuild(false);
+      },
+    });
+    adjustRow.append(adjustLabel, this.adjustSelect.element);
+
     const fpsRow = document.createElement("div");
     fpsRow.className = "pryma-modal-field";
     const fpsLabel = document.createElement("span");
@@ -571,6 +685,7 @@ export class PsdImportModule implements PrymaModule {
       mapTitle,
       maskRow,
       blendRow,
+      adjustRow,
       fpsRow,
       this.vectorShapesToggle.row,
       this.smartObjectsToggle.row,
@@ -668,26 +783,13 @@ export class PsdImportModule implements PrymaModule {
   }
 
   private async pickReplacementFile(): Promise<void> {
-    if (isTauriRuntime()) {
-      const selected = await openDialog({
-        multiple: false,
-        title: "Import Photoshop Document",
-        filters: [{ name: "Photoshop Document", extensions: ["psd", "psb"] }],
-      });
-      if (!selected || typeof selected !== "string") return;
-      await this.loadPsdFromPath(selected);
-      return;
-    }
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".psd,.psb";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const buf = new Uint8Array(await file.arrayBuffer());
-      this.loadPsdBytes(buf, file.name, null);
-    };
-    input.click();
+    const selected = await openDialog({
+      multiple: false,
+      title: "Import Photoshop Document",
+      filters: [{ name: "Photoshop Document", extensions: ["psd", "psb"] }],
+    });
+    if (!selected || typeof selected !== "string") return;
+    await this.loadPsdFromPath(selected);
   }
 
   private closeModal(): void {
@@ -919,6 +1021,7 @@ export class PsdImportModule implements PrymaModule {
         destination: this.destination,
         maskMode: this.maskMode,
         blendFallback: this.blendFallback,
+        unclippedAdjustmentMode: this.unclippedAdjustmentMode,
         foldSplitAnimations: this.foldSplitAnimations,
         disabledSplitGroupIds: this.disabledSplitGroupIds,
         importWorkRange: this.importWorkRange,
@@ -1051,6 +1154,7 @@ export class PsdImportModule implements PrymaModule {
           destination: this.destination,
           maskMode: this.maskMode,
           blendFallback: this.blendFallback,
+          unclippedAdjustmentMode: this.unclippedAdjustmentMode,
           foldSplitAnimations: this.foldSplitAnimations,
           disabledSplitGroupIds: this.disabledSplitGroupIds,
           importWorkRange: this.importWorkRange,
@@ -1069,23 +1173,7 @@ export class PsdImportModule implements PrymaModule {
       const baseName = extractFileNameBase(doc.fileName);
 
       if (this.destination === "new" || !this.hasOpenCanvas()) {
-        this.hub.doc.createDocument(result.width, result.height, baseName);
-        const starterNodes = [...this.hub.doc.getState().nodes];
-        for (const n of starterNodes) {
-          this.hub.doc.removeNode(n.id);
-        }
-        for (const src of Object.values(result.smartSources)) {
-          this.hub.doc.setSmartSource(src);
-        }
-        for (let i = 0; i < result.nodes.length; i++) {
-          this.hub.doc.insertNode(result.nodes[i], null, i);
-        }
-        this.hub.doc.setTimelineData(result.timeline, true);
-        if (result.firstLayerId) {
-          this.hub.doc.setSelectedNodeIds([result.firstLayerId]);
-          this.hub.doc.setActiveNode(result.firstLayerId);
-        }
-        this.hub.doc.markActiveDirty();
+        this.openConvertedAsNewDocument(baseName, result);
       } else {
         const cmd = createPsdImportIntoCurrentCommand({
           doc: this.hub.doc,
@@ -1096,9 +1184,9 @@ export class PsdImportModule implements PrymaModule {
           label: `Import PSD: ${baseName}`,
         });
         this.hub.history.execute(cmd);
+        this.hub.events.emit("viewport:fit", {});
       }
 
-      this.hub.events.emit("viewport:fit", {});
       this.closeModal();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

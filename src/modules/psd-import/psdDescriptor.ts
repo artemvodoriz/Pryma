@@ -1,10 +1,19 @@
-import { packRgba, type BlendMode, type LevelsEffect } from "../../core";
+import {
+  packRgba,
+  type BlendMode,
+  type GradientMapEffect,
+  type GradientMapStop,
+  type HsbEffect,
+  type LevelsEffect,
+  type PosterizeFilter,
+} from "../../core";
 import type {
   PsdInterpStyle,
   PsdLayerTimeline,
   PsdOpacityKey,
   PsdPositionKey,
   PsdRationalTime,
+  PsdRawFilterEntry,
   PsdRawLayerMeta,
   PsdRawStyleEntry,
   PsdSmartLinkMeta,
@@ -56,8 +65,17 @@ const UNSUPPORTED_STYLE_LABELS: Record<string, string> = {
   ebbl: "Bevel & Emboss",
   ChFX: "Satin",
   patternFill: "Pattern Overlay",
-  GrFl: "Gradient Overlay",
-  gradientFillMulti: "Gradient Overlay",
+};
+
+const SMART_FILTER_LABELS: Record<string, string> = {
+  GsnB: "Gaussian Blur",
+  MtnB: "Motion Blur",
+  AdNs: "Add Noise",
+  Pstr: "Posterize",
+  "Msc ": "Mosaic",
+  HStr: "Hue/Saturation",
+  Lvls: "Levels",
+  GdMp: "Gradient Map",
 };
 
 /** Maps Photoshop 4-char blend mode keys onto Pryma's 14 blend modes. */
@@ -514,6 +532,32 @@ function parseLayerTimelineDescriptor(
   };
 }
 
+function parseDescriptorGradientStops(
+  gradVal: unknown,
+  reverse = false
+): GradientMapStop[] | null {
+  if (!gradVal || typeof gradVal !== "object") return null;
+  const g = gradVal as DescObject;
+  const rawClrs = Array.isArray(g.Clrs) ? g.Clrs : [];
+  if (rawClrs.length < 2) return null;
+
+  const stops: GradientMapStop[] = [];
+  for (const item of rawClrs) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as DescObject;
+    const lctn = typeof o.Lctn === "number" ? o.Lctn : 0;
+    const pos = Math.max(0, Math.min(1, lctn / 4096));
+    const color = parseDescriptorColor(o["Clr "]);
+    stops.push({
+      position: reverse ? 1 - pos : pos,
+      color,
+    });
+  }
+  if (stops.length < 2) return null;
+  stops.sort((a, b) => a.position - b.position);
+  return stops;
+}
+
 function parseLayerFxDescriptor(desc: DescObject): PsdRawStyleEntry[] {
   if (desc.masterFXSwitch === false) return [];
   const entries: PsdRawStyleEntry[] = [];
@@ -532,6 +576,30 @@ function parseLayerFxDescriptor(desc: DescObject): PsdRawStyleEntry[] {
         blendModeRaw: modeRaw,
         approximatedBlend: blend.approximated,
       });
+    } else if (key === "GrFl" || key === "gradientFillMulti") {
+      const stops = parseDescriptorGradientStops(obj.Grad, obj.Rvrs === true);
+      if (stops) {
+        const modeRaw = extractEnumValue(obj["Md  "]) || "norm";
+        const blend = mapPsdBlendMode(modeRaw);
+        const angleDeg = Math.round(extractUnitNumber(obj.Angl, 90));
+        entries.push({
+          kind: "gradient-overlay",
+          enabled: true,
+          stops,
+          angleDeg,
+          opacity: Math.max(0, Math.min(100, extractUnitNumber(obj.Opct, 100))),
+          blendMode: blend.mode,
+          blendModeRaw: modeRaw,
+          approximatedBlend: blend.approximated,
+        });
+      } else {
+        entries.push({
+          kind: "unsupported",
+          enabled: true,
+          rawKey: key,
+          label: "Gradient Overlay",
+        });
+      }
     } else if (key === "FrFX" || key === "frameFXMulti") {
       const styleRaw = extractEnumValue(obj["Styl"]);
       const position: "outside" | "center" | "inside" =
@@ -550,10 +618,20 @@ function parseLayerFxDescriptor(desc: DescObject): PsdRawStyleEntry[] {
       key === "IrSh" ||
       key === "innerShadowMulti" ||
       key === "OrGl" ||
-      key === "IrGl"
+      key === "outerGlowMulti" ||
+      key === "IrGl" ||
+      key === "innerGlowMulti"
     ) {
-      const isInner = key === "IrSh" || key === "innerShadowMulti" || key === "IrGl";
-      const isGlow = key === "OrGl" || key === "IrGl";
+      const isInner =
+        key === "IrSh" ||
+        key === "innerShadowMulti" ||
+        key === "IrGl" ||
+        key === "innerGlowMulti";
+      const isGlow =
+        key === "OrGl" ||
+        key === "outerGlowMulti" ||
+        key === "IrGl" ||
+        key === "innerGlowMulti";
       const dist = isGlow ? 0 : extractUnitNumber(obj.Dstn, 0);
       const angleDeg = extractUnitNumber(obj.lagl, 90);
       const rad = (angleDeg * Math.PI) / 180;
@@ -616,6 +694,231 @@ function parseLevelsBlock(bytes: Uint8Array, start: number, len: number): Levels
     outBlack: Math.max(0, Math.min(255, outBlack)),
     outWhite: Math.max(0, Math.min(255, outWhite)),
   };
+}
+
+function parseHueSatBlock(bytes: Uint8Array, start: number, len: number): HsbEffect | undefined {
+  if (len < 16) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, len);
+  const version = view.getUint16(0, false);
+  if (version !== 2) return undefined;
+  const colorize = view.getUint8(2) !== 0;
+  // Offset 4..9 = colorization (H, S, L); Offset 10..15 = master (H, S, L)
+  const baseOff = colorize ? 4 : 10;
+  let hue = view.getInt16(baseOff, false);
+  if (colorize && hue > 180) hue -= 360;
+  const sat = view.getInt16(baseOff + 2, false);
+  const light = view.getInt16(baseOff + 4, false);
+  return {
+    hue: Math.max(-180, Math.min(180, hue)),
+    saturation: Math.max(-100, Math.min(100, sat)),
+    brightness: Math.max(-100, Math.min(100, light)),
+  };
+}
+
+function parseGradientMapBlock(
+  bytes: Uint8Array,
+  start: number,
+  len: number
+): GradientMapEffect | undefined {
+  if (len < 8) return undefined;
+  const end = start + len;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, len);
+  const version = view.getUint16(0, false);
+  const reverse = view.getUint8(2) !== 0;
+  let off = start + 4; // version (2) + reverse (1) + dither (1)
+  if (version === 3) {
+    off += 4; // 4-byte interpolation method (e.g. "Gcls", "Perc", "Linr")
+  } else if (version !== 1) {
+    return undefined;
+  }
+
+  // Skip Unicode name string (uint32 char count + UTF-16BE chars)
+  if (off + 4 > end) return undefined;
+  const nameLen = view.getUint32(off - start, false);
+  off += 4 + nameLen * 2;
+  if (off + 2 > end) return undefined;
+
+  const stopCount = view.getUint16(off - start, false);
+  off += 2;
+  if (stopCount < 2 || stopCount > 256) return undefined;
+
+  const stops: GradientMapStop[] = [];
+  for (let i = 0; i < stopCount; i++) {
+    if (off + 18 > end) break;
+    const rel = off - start;
+    const location = view.getUint32(rel, false);
+    // midpoint at rel + 4 (uint32)
+    const colorSpace = view.getUint16(rel + 8, false);
+    const c0 = view.getUint16(rel + 10, false);
+    const c1 = view.getUint16(rel + 12, false);
+    const c2 = view.getUint16(rel + 14, false);
+    // c3 at rel + 16 (uint16)
+    off += 18;
+
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (colorSpace === 0) {
+      // RGB (0..65535)
+      r = Math.round((c0 / 65535) * 255);
+      g = Math.round((c1 / 65535) * 255);
+      b = Math.round((c2 / 65535) * 255);
+    } else if (colorSpace === 8) {
+      // Grayscale (0..10000)
+      const v = Math.round((c0 / 10000) * 255);
+      r = v;
+      g = v;
+      b = v;
+    } else {
+      // Approximate fallback for HSB/CMYK/Lab stops so parsing still succeeds cleanly
+      r = Math.round((c0 / 65535) * 255);
+      g = Math.round((c1 / 65535) * 255);
+      b = Math.round((c2 / 65535) * 255);
+    }
+    const pos = Math.max(0, Math.min(1, location / 4096));
+    stops.push({
+      position: reverse ? 1 - pos : pos,
+      color: packRgba(
+        Math.max(0, Math.min(255, r)),
+        Math.max(0, Math.min(255, g)),
+        Math.max(0, Math.min(255, b)),
+        255
+      ),
+    });
+  }
+
+  if (stops.length < 2) return undefined;
+  stops.sort((a, b) => a.position - b.position);
+  return {
+    stops,
+    opacity: 100,
+    blendMode: "normal",
+  };
+}
+
+function parsePosterizeBlock(
+  bytes: Uint8Array,
+  start: number,
+  len: number
+): PosterizeFilter | undefined {
+  if (len < 2) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, len);
+  const levels = view.getUint16(0, false);
+  return {
+    levels: Math.max(2, Math.min(64, levels)),
+  };
+}
+
+function parseSmartFiltersDescriptor(filterFXVal: unknown): PsdRawFilterEntry[] {
+  if (!filterFXVal || typeof filterFXVal !== "object") return [];
+  const root = filterFXVal as DescObject;
+  if (root.enab === false) return [];
+  const list = Array.isArray(root.filterFXList) ? root.filterFXList : [];
+  const out: PsdRawFilterEntry[] = [];
+
+  for (const rawItem of list) {
+    if (!rawItem || typeof rawItem !== "object") continue;
+    const item = rawItem as DescObject;
+    if (item.enab === false) continue;
+
+    const fltr = (item["Fltr"] ?? null) as DescObject | null;
+    const rawKey = String(item.filterID ?? fltr?._classID ?? "");
+    const rawName = typeof item["Nm  "] === "string" ? item["Nm  "] : "";
+    const normalizedKey = rawKey.trim();
+
+    if ((rawKey === "GsnB" || normalizedKey === "gaussianBlur") && fltr) {
+      out.push({
+        kind: "gaussian-blur",
+        enabled: true,
+        radius: Math.max(0.5, Math.min(100, extractUnitNumber(fltr["Rds "], 1))),
+      });
+    } else if ((rawKey === "MtnB" || normalizedKey === "motionBlur") && fltr) {
+      out.push({
+        kind: "motion-blur",
+        enabled: true,
+        angleDeg: Math.round(extractUnitNumber(fltr.Angl, 0)),
+        distance: Math.max(1, Math.min(200, Math.round(extractUnitNumber(fltr.Dstn, 4)))),
+      });
+    } else if ((rawKey === "AdNs" || normalizedKey === "addNoise") && fltr) {
+      out.push({
+        kind: "add-noise",
+        enabled: true,
+        amount: Math.max(0, Math.min(100, Math.round(extractUnitNumber(fltr.Nose, 10)))),
+        monochrome: Boolean(fltr.Mnch),
+        seed: typeof fltr.FlRs === "number" ? Math.round(fltr.FlRs) : 1,
+      });
+    } else if ((rawKey === "Pstr" || normalizedKey === "posterization") && fltr) {
+      out.push({
+        kind: "posterize",
+        enabled: true,
+        levels: Math.max(2, Math.min(64, Math.round(extractUnitNumber(fltr.Lvls, 4)))),
+      });
+    } else if ((rawKey === "Msc " || normalizedKey === "mosaic") && fltr) {
+      out.push({
+        kind: "mosaic",
+        enabled: true,
+        blockSize: Math.max(2, Math.min(64, Math.round(extractUnitNumber(fltr.ClSz, 4)))),
+      });
+    } else if ((rawKey === "HStr" || normalizedKey === "hueSaturation") && fltr) {
+      const adjs = Array.isArray(fltr.Adjs) ? fltr.Adjs : [];
+      const master = (adjs[0] ?? fltr) as DescObject;
+      out.push({
+        kind: "hsb",
+        enabled: true,
+        params: {
+          hue: Math.max(-180, Math.min(180, Math.round(extractUnitNumber(master["H   "], 0)))),
+          saturation: Math.max(-100, Math.min(100, Math.round(extractUnitNumber(master.Strt, 0)))),
+          brightness: Math.max(-100, Math.min(100, Math.round(extractUnitNumber(master.Lght, 0)))),
+        },
+      });
+    } else if ((rawKey === "Lvls" || normalizedKey === "levels") && fltr) {
+      const adjs = Array.isArray(fltr.Adjs) ? fltr.Adjs : [];
+      const master = (adjs[0] ?? null) as DescObject | null;
+      const inpt = Array.isArray(master?.Inpt) ? master.Inpt : [0, 255];
+      const otpt = Array.isArray(master?.Otpt) ? master.Otpt : [0, 255];
+      const gammaRaw = typeof master?.["Gmm "] === "number" ? master["Gmm "] : 1;
+      out.push({
+        kind: "levels",
+        enabled: true,
+        params: {
+          inBlack: Math.max(0, Math.min(253, Math.round(Number(inpt[0]) || 0))),
+          inWhite: Math.max(2, Math.min(255, Math.round(Number(inpt[1]) || 255))),
+          gamma: Math.max(0.1, Math.min(9.99, gammaRaw)),
+          outBlack: Math.max(0, Math.min(255, Math.round(Number(otpt[0]) || 0))),
+          outWhite: Math.max(0, Math.min(255, Math.round(Number(otpt[1]) || 255))),
+        },
+      });
+    } else if ((rawKey === "GdMp" || normalizedKey === "gradientMapEvent") && fltr) {
+      const stops = parseDescriptorGradientStops(fltr.Grad, fltr.Rvrs === true);
+      if (stops) {
+        out.push({
+          kind: "gradient-map",
+          enabled: true,
+          params: {
+            stops,
+            opacity: 100,
+            blendMode: "normal",
+          },
+        });
+      } else {
+        out.push({
+          kind: "unsupported",
+          enabled: true,
+          rawKey,
+          label: rawName || SMART_FILTER_LABELS[rawKey] || "Gradient Map",
+        });
+      }
+    } else {
+      out.push({
+        kind: "unsupported",
+        enabled: true,
+        rawKey,
+        label: rawName || SMART_FILTER_LABELS[rawKey] || normalizedKey || "Smart Filter",
+      });
+    }
+  }
+
+  return out;
 }
 
 function parseSmartObjectMeta(bytes: Uint8Array, start: number): PsdSmartObjectMeta | undefined {
@@ -862,8 +1165,12 @@ export function preScanPsdMetadata(bytes: Uint8Array): PsdPreScanResult {
     let smartMeta: PsdSmartObjectMeta | undefined;
     let adjustmentKey: string | undefined;
     let levels: LevelsEffect | undefined;
+    let hsb: HsbEffect | undefined;
+    let gradientMap: GradientMapEffect | undefined;
+    let posterize: PosterizeFilter | undefined;
     let hasLayerEffects = false;
     const styles: PsdRawStyleEntry[] = [];
+    const smartFilters: PsdRawFilterEntry[] = [];
     let timeline: PsdLayerTimeline | undefined;
     const pxScKeyOffsets: number[] = [];
 
@@ -900,6 +1207,10 @@ export function preScanPsdMetadata(bytes: Uint8Array): PsdPreScanResult {
         hasSmartObject = true;
         if (key === "SoLd" || key === "SoLE") {
           smartMeta = parseSmartObjectMeta(bytes, tStart);
+          const soDesc = parseActionDescriptor(bytes, tStart + 8);
+          if (soDesc?.filterFX) {
+            smartFilters.push(...parseSmartFiltersDescriptor(soDesc.filterFX));
+          }
         }
       } else if (key === "PxSc") {
         isVideo = true;
@@ -925,6 +1236,12 @@ export function preScanPsdMetadata(bytes: Uint8Array): PsdPreScanResult {
         adjustmentKey = key;
         if (key === "levl") {
           levels = parseLevelsBlock(bytes, tStart, tLen);
+        } else if (key === "hue2") {
+          hsb = parseHueSatBlock(bytes, tStart, tLen);
+        } else if (key === "grdm") {
+          gradientMap = parseGradientMapBlock(bytes, tStart, tLen);
+        } else if (key === "post") {
+          posterize = parsePosterizeBlock(bytes, tStart, tLen);
         }
       } else if (key === "shmd" && tLen >= 4) {
         const sCount = c.view.getUint32(tStart, false);
@@ -976,8 +1293,12 @@ export function preScanPsdMetadata(bytes: Uint8Array): PsdPreScanResult {
       smartMeta,
       adjustmentKey,
       levels,
+      hsb,
+      gradientMap,
+      posterize,
       hasLayerEffects,
       styles,
+      smartFilters,
       timeline,
       pxScKeyOffsets,
     });

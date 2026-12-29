@@ -6,7 +6,6 @@ import {
   attachFloatingWindowDrag,
   attachLabelScrub,
   computeOptimalTimelineTiming,
-  decodeRasterMediaBytes,
   deleteRecovery,
   detectRasterMediaFormat,
   extractFileNameBase,
@@ -246,22 +245,20 @@ export class FileModule implements PrymaModule {
 
     window.addEventListener("keydown", onKeyDown);
 
-    if (this.isTauriRuntime()) {
-      void listen<string>("menu-action", (event) => {
-        const action = event.payload;
-        if (action === "file-new") {
-          this.openNewDialog();
-        } else if (action === "file-open") {
-          void this.handleOpen();
-        } else if (action === "file-save") {
-          void this.handleSave(false);
-        } else if (action === "file-save-as") {
-          void this.handleSave(true);
-        }
-      }).then((unlisten) => {
-        this.unsubscribers.push(unlisten);
-      });
-    }
+    void listen<string>("menu-action", (event) => {
+      const action = event.payload;
+      if (action === "file-new") {
+        this.openNewDialog();
+      } else if (action === "file-open") {
+        void this.handleOpen();
+      } else if (action === "file-save") {
+        void this.handleSave(false);
+      } else if (action === "file-save-as") {
+        void this.handleSave(true);
+      }
+    }).then((unlisten) => {
+      this.unsubscribers.push(unlisten);
+    });
 
     this.unsubscribers.push(
       () => {
@@ -534,10 +531,6 @@ export class FileModule implements PrymaModule {
     return label;
   }
 
-  private isTauriRuntime(): boolean {
-    return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  }
-
   private async handleSave(
     forceSaveAs = false,
     targetTabId?: string
@@ -563,61 +556,36 @@ export class FileModule implements PrymaModule {
       this.hub.events.emit("viewport:sync-camera", {});
       const state = this.hub.doc.getState();
 
-      if (this.isTauriRuntime()) {
-        const existingPath = this.hub.doc.getActiveFilePath();
-        let targetPath = forceSaveAs ? null : existingPath;
-        if (!targetPath) {
-          const selected = await openSaveFileModal({
-            title: forceSaveAs ? "Save As" : "Save Pryma Project",
-            defaultName: state.name,
-            initialDir: existingPath ? getParentDir(existingPath) : null,
-          });
-          if (!selected) return false;
-          targetPath = selected;
-        }
-
-        this.hub.events.emit("file:saving", { documentId: state.id });
-        this.hub.doc.setActiveFilePath(targetPath);
-        const savedHistory = this.hub.saveHistoryInFile
-          ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
-          : undefined;
-        const bytes = await serializePrymaDocument(
-          this.hub.doc.getState(),
-          savedHistory
-        );
-        await invoke("write_pryma_file", bytes, {
-          headers: { "x-pryma-path": encodeURIComponent(targetPath) },
+      const existingPath = this.hub.doc.getActiveFilePath();
+      let targetPath = forceSaveAs ? null : existingPath;
+      if (!targetPath) {
+        const selected = await openSaveFileModal({
+          title: forceSaveAs ? "Save As" : "Save Pryma Project",
+          defaultName: state.name,
+          initialDir: existingPath ? getParentDir(existingPath) : null,
         });
-        recordRecentSaveDir(targetPath);
-        this.hub.doc.markActiveSaved();
-        this.hub.events.emit("file:saved", {
-          documentId: state.id,
-          name: this.hub.doc.getState().name,
-          filePath: targetPath,
-        });
-        return true;
+        if (!selected) return false;
+        targetPath = selected;
       }
 
-      // Web fallback
       this.hub.events.emit("file:saving", { documentId: state.id });
+      this.hub.doc.setActiveFilePath(targetPath);
       const savedHistory = this.hub.saveHistoryInFile
         ? this.hub.history.exportSerialized(this.hub.savedHistoryStates)
         : undefined;
-      const bytes = await serializePrymaDocument(state, savedHistory);
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const blob = new Blob([copy], { type: "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${state.name}.pryma`;
-      link.click();
-      URL.revokeObjectURL(url);
+      const bytes = await serializePrymaDocument(
+        this.hub.doc.getState(),
+        savedHistory
+      );
+      await invoke("write_pryma_file", bytes, {
+        headers: { "x-pryma-path": encodeURIComponent(targetPath) },
+      });
+      recordRecentSaveDir(targetPath);
       this.hub.doc.markActiveSaved();
       this.hub.events.emit("file:saved", {
         documentId: state.id,
-        name: state.name,
-        filePath: null,
+        name: this.hub.doc.getState().name,
+        filePath: targetPath,
       });
       return true;
     } finally {
@@ -627,67 +595,31 @@ export class FileModule implements PrymaModule {
 
   private async handleOpen(): Promise<void> {
     if (this.isOpeningFile || hasBlockingModalOpen()) return;
-    if (this.isTauriRuntime()) {
-      this.isOpeningFile = true;
-      let selected: string | string[] | null = null;
-      try {
-        selected = await openDialog({
-          title: "Open File",
-          multiple: false,
-          filters: [
-            {
-              name: "Supported Files",
-              extensions: ["pryma", "png", "jpg", "jpeg", "webp", "gif"],
-            },
-            { name: "Pryma Project", extensions: ["pryma"] },
-            {
-              name: "Images & Animations",
-              extensions: ["png", "jpg", "jpeg", "webp", "gif"],
-            },
-          ],
-        });
-      } finally {
-        this.isOpeningFile = false;
-      }
-      if (!selected || Array.isArray(selected)) return;
-
-      await this.openFileByPath(selected);
-      return;
+    this.isOpeningFile = true;
+    let selected: string | string[] | null = null;
+    try {
+      selected = await openDialog({
+        title: "Open File",
+        multiple: false,
+        filters: [
+          {
+            name: "Supported Files",
+            extensions: ["pryma", "psd", "psb", "png", "jpg", "jpeg", "webp", "gif"],
+          },
+          { name: "Pryma Project", extensions: ["pryma"] },
+          { name: "Photoshop Document", extensions: ["psd", "psb"] },
+          {
+            name: "Images & Animations",
+            extensions: ["png", "jpg", "jpeg", "webp", "gif"],
+          },
+        ],
+      });
+    } finally {
+      this.isOpeningFile = false;
     }
+    if (!selected || Array.isArray(selected)) return;
 
-    // Web fallback
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".pryma,.png,.jpg,.jpeg,.webp,.gif";
-    input.addEventListener("change", async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      try {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const rasterFmt = detectRasterMediaFormat(file.name);
-        if (rasterFmt) {
-          const media = await decodeRasterMediaBytes(bytes, rasterFmt);
-          this.openDecodedMediaAsDocument(extractFileNameBase(file.name), media);
-          return;
-        }
-        const docState = await deserializePrymaDocument(bytes);
-        const baseName = file.name.replace(/\.pryma$/i, "");
-        if (baseName) {
-          docState.name = baseName;
-        }
-        this.hub.doc.loadDocument(docState, null);
-      } catch (err) {
-        await showConfirmDialog({
-          title: "Failed to Open File",
-          message: err instanceof Error ? err.message : String(err),
-          buttons: [{ id: "ok", label: "OK", variant: "primary" }],
-          cancelId: "ok",
-          focusId: "ok",
-        });
-      }
-    });
-    input.click();
+    await this.openFileByPath(selected);
   }
 
   private openDecodedMediaAsDocument(baseName: string, media: DecodedMedia): void {
@@ -788,7 +720,6 @@ export class FileModule implements PrymaModule {
   }
 
   private async openFileByPath(path: string): Promise<void> {
-    if (!this.isTauriRuntime()) return;
     if (this.isOpeningFile || hasBlockingModalOpen()) return;
 
     const rasterFmt = detectRasterMediaFormat(path);
@@ -808,6 +739,11 @@ export class FileModule implements PrymaModule {
       } finally {
         this.isOpeningFile = false;
       }
+      return;
+    }
+
+    if (/\.(psd|psb)$/i.test(path)) {
+      this.hub.events.emit("psd-import:open-path-request", { path });
       return;
     }
 

@@ -36,6 +36,7 @@ import type {
   PsdLayerMaskData,
   PsdOpacityKey,
   PsdPositionKey,
+  PsdRawFilterEntry,
   PsdRawStyleEntry,
   SplitAnimationGroup,
 } from "./psdTypes";
@@ -205,6 +206,21 @@ function convertStylesToFx(
           blendMode: mapBlendWithFallback(s.blendMode, s.approximatedBlend, blendFallback),
         },
       });
+    } else if (s.kind === "gradient-overlay") {
+      out.push({
+        id: generateFxId("overlay"),
+        category: "style",
+        kind: "overlay",
+        enabled: true,
+        params: {
+          mode: "gradient",
+          color: s.stops[0]?.color ?? 0xff000000,
+          stops: s.stops.map((st) => ({ ...st })),
+          angleDeg: s.angleDeg,
+          opacity: Math.round(s.opacity),
+          blendMode: mapBlendWithFallback(s.blendMode, s.approximatedBlend, blendFallback),
+        },
+      });
     } else if (s.kind === "outline") {
       out.push({
         id: generateFxId("outline"),
@@ -236,6 +252,91 @@ function convertStylesToFx(
           blendMode: mapBlendWithFallback(s.blendMode, s.approximatedBlend, blendFallback),
         },
       });
+    }
+  }
+  return out;
+}
+
+function convertSmartFiltersToFx(filters: PsdRawFilterEntry[]): LayerFxItem[] {
+  const out: LayerFxItem[] = [];
+  for (const f of filters) {
+    if (!f.enabled || f.kind === "unsupported") continue;
+    switch (f.kind) {
+      case "gaussian-blur":
+        out.push({
+          id: generateFxId("gaussian-blur"),
+          category: "filter",
+          kind: "gaussian-blur",
+          enabled: true,
+          params: { radius: f.radius },
+        });
+        break;
+      case "motion-blur":
+        out.push({
+          id: generateFxId("motion-blur"),
+          category: "filter",
+          kind: "motion-blur",
+          enabled: true,
+          params: { angleDeg: f.angleDeg, distance: f.distance },
+        });
+        break;
+      case "add-noise":
+        out.push({
+          id: generateFxId("add-noise"),
+          category: "filter",
+          kind: "add-noise",
+          enabled: true,
+          params: { amount: f.amount, monochrome: f.monochrome, seed: f.seed },
+        });
+        break;
+      case "posterize":
+        out.push({
+          id: generateFxId("posterize"),
+          category: "filter",
+          kind: "posterize",
+          enabled: true,
+          params: { levels: f.levels },
+        });
+        break;
+      case "mosaic":
+        out.push({
+          id: generateFxId("mosaic"),
+          category: "filter",
+          kind: "mosaic",
+          enabled: true,
+          params: { blockSize: f.blockSize },
+        });
+        break;
+      case "levels":
+        out.push({
+          id: generateFxId("levels"),
+          category: "adjustment",
+          kind: "levels",
+          enabled: true,
+          params: { ...f.params },
+        });
+        break;
+      case "hsb":
+        out.push({
+          id: generateFxId("hsb"),
+          category: "adjustment",
+          kind: "hsb",
+          enabled: true,
+          params: { ...f.params },
+        });
+        break;
+      case "gradient-map":
+        out.push({
+          id: generateFxId("gradient-map"),
+          category: "adjustment",
+          kind: "gradient-map",
+          enabled: true,
+          params: {
+            ...f.params,
+            stops: f.params.stops.map((st) => ({ ...st })),
+          },
+        });
+        break;
     }
   }
   return out;
@@ -554,15 +655,48 @@ export function convertPsdToPryma(
     return false;
   };
 
-  const makeLevelsFx = (node: ParsedPsdNode): LayerFxItem | null => {
-    if (!node.levels) return null;
-    return {
-      id: generateFxId("levels"),
-      category: "adjustment",
-      kind: "levels",
-      enabled: true,
-      params: { ...node.levels },
-    };
+  const makeAdjustmentFx = (node: ParsedPsdNode): LayerFxItem | null => {
+    if (node.adjustmentKey === "levl" && node.levels) {
+      return {
+        id: generateFxId("levels"),
+        category: "adjustment",
+        kind: "levels",
+        enabled: true,
+        params: { ...node.levels },
+      };
+    }
+    if (node.adjustmentKey === "hue2" && node.hsb) {
+      return {
+        id: generateFxId("hsb"),
+        category: "adjustment",
+        kind: "hsb",
+        enabled: true,
+        params: { ...node.hsb },
+      };
+    }
+    if (node.adjustmentKey === "grdm" && node.gradientMap) {
+      return {
+        id: generateFxId("gradient-map"),
+        category: "adjustment",
+        kind: "gradient-map",
+        enabled: true,
+        params: {
+          ...node.gradientMap,
+          stops: node.gradientMap.stops.map((st) => ({ ...st })),
+          opacity: Math.max(0, Math.min(100, Math.round((node.gradientMap.opacity * node.opacity) / 100))),
+        },
+      };
+    }
+    if (node.adjustmentKey === "post" && node.posterize) {
+      return {
+        id: generateFxId("posterize"),
+        category: "filter",
+        kind: "posterize",
+        enabled: true,
+        params: { ...node.posterize },
+      };
+    }
+    return null;
   };
 
   const buildLeafLayer = (
@@ -592,7 +726,10 @@ export function convertPsdToPryma(
       }
     }
 
-    const fx = convertStylesToFx(pNode.styles, options.blendFallback);
+    const fx = [
+      ...convertSmartFiltersToFx(pNode.smartFilters),
+      ...convertStylesToFx(pNode.styles, options.blendFallback),
+    ];
     if (fx.length > 0) stats.importedFx += fx.length;
 
     // Non-destructively compensate per-frame pixel offsets when lifting a
@@ -656,20 +793,48 @@ export function convertPsdToPryma(
     const out: DocumentNode[] = [];
     const docDuration = doc.timelineInfo?.durationFrames ?? 1;
 
-    // Collect clipped Levels adjustments to attach cleanly to the previous base node
-    const pendingClippedLevels = new Map<number, ParsedPsdNode[]>();
+    // Collect clipped supported adjustments to attach cleanly to the previous base node
+    const pendingClippedAdjustments = new Map<number, ParsedPsdNode[]>();
     let lastBaseIndex = -1;
     for (let i = 0; i < rawChildren.length; i++) {
       const ch = rawChildren[i];
       if (!options.selectedNodeIds.has(ch.id) && !hasAnySelectedInSubtree(ch)) continue;
-      if (ch.isAdjustment && ch.isClipped && ch.adjustmentKey === "levl" && lastBaseIndex >= 0) {
-        const list = pendingClippedLevels.get(lastBaseIndex) ?? [];
+      if (ch.isAdjustment && ch.isClipped && makeAdjustmentFx(ch) && lastBaseIndex >= 0) {
+        const list = pendingClippedAdjustments.get(lastBaseIndex) ?? [];
         list.push(ch);
-        pendingClippedLevels.set(lastBaseIndex, list);
+        pendingClippedAdjustments.set(lastBaseIndex, list);
       } else if (!ch.isAdjustment) {
         lastBaseIndex = i;
       }
     }
+
+    const wrapLowerNodesWithAdjustment = (adjNode: ParsedPsdNode): void => {
+      if (options.unclippedAdjustmentMode === "skip" || out.length === 0) return;
+      const fxItem = makeAdjustmentFx(adjNode);
+      if (!fxItem) return;
+      const wrapId = crypto.randomUUID();
+      const lower = out.splice(0);
+      for (const child of lower) {
+        child.parentId = wrapId;
+      }
+      const wrapper: FolderNode = {
+        id: wrapId,
+        kind: "folder",
+        name: adjNode.name,
+        visible: adjNode.visible,
+        opacity: adjNode.adjustmentKey === "grdm" ? 100 : adjNode.opacity,
+        blendMode: "pass-through",
+        maskMode: "normal",
+        expanded: false,
+        parentId,
+        children: lower,
+        fx: [fxItem],
+        ...(adjNode.color ? { color: adjNode.color } : {}),
+      };
+      stats.importedFolders += 1;
+      stats.importedFx += 1;
+      out.push(wrapper);
+    };
 
     for (let i = 0; i < rawChildren.length; i++) {
       const pNode = rawChildren[i];
@@ -681,7 +846,10 @@ export function convertPsdToPryma(
       }
 
       if (pNode.isAdjustment) {
-        // Clipped Levels adjustments are attached to their base layer below
+        // Clipped adjustments are attached to their base node; unclipped ones optionally wrap lower siblings.
+        if (!pNode.isClipped) {
+          wrapLowerNodesWithAdjustment(pNode);
+        }
         continue;
       }
 
@@ -799,12 +967,15 @@ export function convertPsdToPryma(
         const makeAnimatedFolder =
           allLeafKids && selectedKids.length >= 2 && hasTrimmedOrAnimatedKids && nonOverlapping;
 
-        const fx = convertStylesToFx(pNode.styles, options.blendFallback);
-        const clippedLevels = pendingClippedLevels.get(i);
-        if (clippedLevels) {
-          for (const adj of clippedLevels) {
-            const lvl = makeLevelsFx(adj);
-            if (lvl) fx.push(lvl);
+        const fx = [
+          ...convertSmartFiltersToFx(pNode.smartFilters),
+          ...convertStylesToFx(pNode.styles, options.blendFallback),
+        ];
+        const clippedAdjustments = pendingClippedAdjustments.get(i);
+        if (clippedAdjustments) {
+          for (const adj of clippedAdjustments) {
+            const fxItem = makeAdjustmentFx(adj);
+            if (fxItem) fx.push(fxItem);
           }
         }
         if (fx.length > 0) stats.importedFx += fx.length;
@@ -944,13 +1115,13 @@ export function convertPsdToPryma(
 
       // Regular leaf layer
       const { layer, revealMask } = buildLeafLayer(pNode, parentId, false);
-      const clippedLevels = pendingClippedLevels.get(i);
-      if (clippedLevels) {
+      const clippedAdjustments = pendingClippedAdjustments.get(i);
+      if (clippedAdjustments) {
         const list = layer.fx ? [...layer.fx] : [];
-        for (const adj of clippedLevels) {
-          const lvl = makeLevelsFx(adj);
-          if (lvl) {
-            list.push(lvl);
+        for (const adj of clippedAdjustments) {
+          const fxItem = makeAdjustmentFx(adj);
+          if (fxItem) {
+            list.push(fxItem);
             stats.importedFx += 1;
           }
         }
@@ -1076,6 +1247,9 @@ export async function convertPsdToPrymaWithSmartObjects(
           const matchFolder = pNodes.find((p) => p.kind === "folder" && p.name === dn.name);
           if (matchFolder?.children) {
             mapByOrder(matchFolder.children, dn.children);
+          } else {
+            // Handle synthetic wrapper folders created for unclipped adjustment layers.
+            mapByOrder(pNodes, dn.children);
           }
           continue;
         }
@@ -1165,6 +1339,9 @@ export async function convertPsdToPrymaWithSmartObjects(
         if (mf?.children) {
           usedPsdIds.add(mf.id);
           matchTree(mf.children, dn.children);
+        } else {
+          // Handle synthetic wrapper folders created for unclipped adjustment layers.
+          matchTree(pNodes, dn.children);
         }
         continue;
       }
