@@ -3,6 +3,7 @@ import {
   VALID_SYMMETRY_PRESETS,
   cloneExportCropZone,
   cloneExportZoneSettings,
+  cloneFxList,
   cloneSmartObjectInstance,
   compressBytes,
   decodePixelBlob,
@@ -10,6 +11,7 @@ import {
   detectCompressionMethod,
   encodePixelBlob,
   hashUint32Array,
+  migrateLegacyFx,
   normalizeColorHistory,
   normalizeExportCropZone,
   normalizeExportZoneSettings,
@@ -35,6 +37,7 @@ import type {
   ExportZoneSettings,
   FolderNode,
   HsbEffect,
+  LayerFxItem,
   LayerNode,
   LevelsEffect,
   MaskMode,
@@ -90,6 +93,7 @@ interface SerializedLayer {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  fx?: LayerFxItem[];
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   text?: TextLayerData;
@@ -122,6 +126,7 @@ interface SerializedFolder {
   maskMode?: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  fx?: LayerFxItem[];
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   color?: string | null;
@@ -1123,6 +1128,7 @@ function serializeNodeV2(
       maskMode: node.maskMode,
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(node.fx && node.fx.length > 0 ? { fx: cloneFxList(node.fx) } : {}),
       ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
       ...(node.shape ? { shape: node.shape } : {}),
       ...(node.text ? { text: node.text } : {}),
@@ -1163,6 +1169,7 @@ function serializeNodeV2(
     maskMode: node.maskMode,
     ...(node.levels ? { levels: { ...node.levels } } : {}),
     ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+    ...(node.fx && node.fx.length > 0 ? { fx: cloneFxList(node.fx) } : {}),
     ...(node.cropZone ? { cropZone: cloneExportCropZone(node.cropZone) } : {}),
     color: node.color ?? null,
     isAnimated: node.isAnimated ?? false,
@@ -1263,6 +1270,10 @@ function deserializeNode(
       maskMode: node.maskMode ?? "normal",
       ...(node.levels ? { levels: { ...node.levels } } : {}),
       ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+      ...(() => {
+        const fx = migrateLegacyFx(node.fx, node.levels, node.hsb);
+        return fx ? { fx } : {};
+      })(),
       ...(cropZone ? { cropZone } : {}),
       ...(normalizedShape ? { shape: normalizedShape } : {}),
       ...(normalizedText ? { text: normalizedText } : {}),
@@ -1289,6 +1300,10 @@ function deserializeNode(
     maskMode: node.maskMode ?? "normal",
     ...(node.levels ? { levels: { ...node.levels } } : {}),
     ...(node.hsb ? { hsb: { ...node.hsb } } : {}),
+    ...(() => {
+      const fx = migrateLegacyFx(node.fx, node.levels, node.hsb);
+      return fx ? { fx } : {};
+    })(),
     ...(cropZone ? { cropZone } : {}),
     color,
     isAnimated,

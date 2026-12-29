@@ -5,6 +5,7 @@ import type {
   DocumentStore,
   ExportCropZone,
   FolderNode,
+  LayerFxItem,
   LayerNode,
   MaskMode,
   TimelineData,
@@ -227,6 +228,7 @@ export interface NodePropPatch {
   opacity?: number;
   blendMode?: BlendMode;
   maskMode?: MaskMode;
+  fx?: LayerFxItem[];
   color?: string | null;
   cropZone?: ExportCropZone;
   isAnimated?: boolean;

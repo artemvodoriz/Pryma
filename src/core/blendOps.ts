@@ -2,6 +2,8 @@ import {
   packRgba,
   type BlendMode,
   type DocumentNode,
+  type GradientMapEffect,
+  type GradientMapStop,
   type HsbEffect,
   type LayerNode,
   type LevelsEffect,
@@ -9,6 +11,21 @@ import {
   type PackedColor,
 } from "./types";
 import { buildUnifiedLayerBuffer } from "./layerOverscan";
+import { interpolateOklch, oklchToRgb, rgbToOklch } from "./colorMath";
+import {
+  applyNodeFilters,
+  computeFxPadding,
+  hasEnabledFilters,
+  hasFxPadding,
+  type FxPadding,
+} from "./fxFilters";
+import { applyNodeStyles, hasEnabledStyles } from "./fxStyles";
+import { hashUint32Array } from "./pixelBlobCodec";
+import {
+  getEffectiveNodeGradientMaps,
+  getEffectiveNodeHsb,
+  getEffectiveNodeLevels,
+} from "./fxOps";
 import type { TimelineNodeOverride } from "./timelineEval";
 
 export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
@@ -108,6 +125,384 @@ export const DEFAULT_HSB: HsbEffect = {
   saturation: 0,
   brightness: 0,
 };
+
+export const DEFAULT_GRADIENT_MAP: GradientMapEffect = {
+  stops: [
+    { position: 0, color: packRgba(0, 0, 0, 255) },
+    { position: 1, color: packRgba(255, 255, 255, 255) },
+  ],
+  opacity: 100,
+  blendMode: "normal",
+  steps: 0,
+  artistic: false,
+  hueShift: 0,
+  dither: "none",
+};
+
+export function cloneGradientMap(
+  effect?: GradientMapEffect | null
+): GradientMapEffect {
+  if (!effect || !Array.isArray(effect.stops) || effect.stops.length < 2) {
+    return {
+      stops: DEFAULT_GRADIENT_MAP.stops.map((s) => ({ ...s })),
+      opacity: DEFAULT_GRADIENT_MAP.opacity,
+      blendMode: DEFAULT_GRADIENT_MAP.blendMode,
+      steps: 0,
+      artistic: false,
+      hueShift: 0,
+      dither: "none",
+    };
+  }
+  const rawSteps = effect.steps ?? 0;
+  const steps = rawSteps >= 2 ? Math.max(2, Math.min(32, Math.round(rawSteps))) : 0;
+  const hueShift = Math.max(-90, Math.min(90, Math.round(effect.hueShift ?? 0)));
+  const dither =
+    effect.dither === "bayer2" || effect.dither === "bayer4"
+      ? effect.dither
+      : "none";
+  return {
+    stops: effect.stops.map((s) => ({
+      position: Math.max(0, Math.min(1, s.position)),
+      color: s.color >>> 0,
+    })),
+    opacity: Math.max(0, Math.min(100, Math.round(effect.opacity))),
+    blendMode: effect.blendMode ?? "normal",
+    steps,
+    artistic: Boolean(effect.artistic),
+    hueShift,
+    dither,
+  };
+}
+
+const BAYER_2X2 = [0, 2, 3, 1];
+const BAYER_4X4 = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+];
+
+/**
+ * Samples the interpolated RGB color from a Gradient Map stop list at `t` in [0, 1].
+ * Supports OKLCH artistic interpolation and shadow-to-highlight hue shifting.
+ */
+export function sampleGradientMapColor(
+  stops: GradientMapStop[],
+  t: number,
+  artistic = false,
+  hueShift = 0
+): PackedColor {
+  const sorted = [...stops].sort((a, b) => a.position - b.position);
+  if (sorted.length === 0) return packRgba(0, 0, 0, 255);
+  const clamped = Math.max(0, Math.min(1, t));
+
+  let baseColor: PackedColor;
+  if (clamped <= sorted[0].position) {
+    baseColor = sorted[0].color >>> 0;
+  } else {
+    const last = sorted[sorted.length - 1];
+    if (clamped >= last.position) {
+      baseColor = last.color >>> 0;
+    } else {
+      baseColor = last.color >>> 0;
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const a = sorted[i];
+        const b = sorted[i + 1];
+        if (clamped >= a.position && clamped <= b.position) {
+          const span = b.position - a.position;
+          const f = span > 1e-6 ? (clamped - a.position) / span : 0;
+          const ar = a.color & 0xff;
+          const ag = (a.color >>> 8) & 0xff;
+          const ab = (a.color >>> 16) & 0xff;
+          const br = b.color & 0xff;
+          const bg = (b.color >>> 8) & 0xff;
+          const bb = (b.color >>> 16) & 0xff;
+          if (artistic) {
+            const fromOklch = rgbToOklch(ar, ag, ab);
+            const toOklch = rgbToOklch(br, bg, bb);
+            const mid = interpolateOklch(fromOklch, toOklch, f);
+            const rgb = oklchToRgb(mid.l, mid.c, mid.h);
+            baseColor = packRgba(rgb.r, rgb.g, rgb.b, 255);
+          } else {
+            baseColor = packRgba(
+              Math.round(ar + (br - ar) * f),
+              Math.round(ag + (bg - ag) * f),
+              Math.round(ab + (bb - ab) * f),
+              255
+            );
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (hueShift === 0) return baseColor;
+
+  const r = baseColor & 0xff;
+  const g = (baseColor >>> 8) & 0xff;
+  const b = (baseColor >>> 16) & 0xff;
+  const ok = rgbToOklch(r, g, b);
+  const delta = (clamped - 0.5) * 2 * hueShift;
+  // Slightly enrich mid-tone chroma when hue-shifting to keep artistic ramps vibrant
+  const chromaBoost = 1 + (1 - Math.abs(clamped * 2 - 1)) * Math.min(0.28, Math.abs(hueShift) / 220);
+  const shifted = oklchToRgb(
+    ok.l,
+    Math.min(0.36, Math.max(ok.c, ok.c * chromaBoost)),
+    (ok.h + delta + 360) % 360
+  );
+  return packRgba(shifted.r, shifted.g, shifted.b, 255);
+}
+
+/**
+ * Evaluates a normalized luminance value `t` through quantization steps and optional artistic/hue-shift mode.
+ */
+function buildGradientMapLut(effect: GradientMapEffect): Uint32Array {
+  const lut = new Uint32Array(256);
+  const sorted = [...effect.stops].sort((a, b) => a.position - b.position);
+  const steps = effect.steps && effect.steps >= 2
+    ? Math.max(2, Math.min(32, Math.round(effect.steps)))
+    : 0;
+  const artistic = Boolean(effect.artistic);
+  const hueShift = effect.hueShift ?? 0;
+
+  for (let i = 0; i < 256; i++) {
+    let t = i / 255;
+    if (steps >= 2) {
+      t = Math.round(t * (steps - 1)) / (steps - 1);
+    }
+    lut[i] = sampleGradientMapColor(sorted, t, artistic, hueShift);
+  }
+  return lut;
+}
+
+/**
+ * Applies a Gradient Map adjustment to a pixel buffer in place using perceived luminance.
+ * Pass `width` so ordered Bayer dithering aligns cleanly to the pixel grid.
+ */
+export function applyGradientMapToBuffer(
+  buf: Uint32Array,
+  effect?: GradientMapEffect | null,
+  width = 0
+): void {
+  if (!effect || effect.stops.length < 2 || effect.opacity <= 0) return;
+  const lut = buildGradientMapLut(effect);
+  const alphaMix = Math.max(0, Math.min(1, effect.opacity / 100));
+  const mode = effect.blendMode;
+  const steps = effect.steps && effect.steps >= 2
+    ? Math.max(2, Math.min(32, Math.round(effect.steps)))
+    : 0;
+  const useDither =
+    steps >= 2 &&
+    width > 0 &&
+    (effect.dither === "bayer2" || effect.dither === "bayer4");
+  const ditherSpread = useDither ? 255 / steps : 0;
+
+  for (let i = 0; i < buf.length; i++) {
+    const px = buf[i];
+    if (px === 0) continue;
+    const dr = px & 0xff;
+    const dg = (px >>> 8) & 0xff;
+    const db = (px >>> 16) & 0xff;
+    let lumVal = 0.299 * dr + 0.587 * dg + 0.114 * db;
+    if (useDither) {
+      const x = i % width;
+      const y = (i / width) | 0;
+      const bayer =
+        effect.dither === "bayer2"
+          ? BAYER_2X2[((y & 1) << 1) | (x & 1)] / 4 - 0.5
+          : BAYER_4X4[((y & 3) << 2) | (x & 3)] / 16 - 0.5;
+      lumVal += bayer * ditherSpread;
+    }
+    const lum = Math.min(255, Math.max(0, Math.round(lumVal)));
+    const mapped = lut[lum];
+    const sr = mapped & 0xff;
+    const sg = (mapped >>> 8) & 0xff;
+    const sb = (mapped >>> 16) & 0xff;
+
+    let rr = sr;
+    let rg = sg;
+    let rb = sb;
+    if (mode !== "normal" && mode !== "pass-through") {
+      [rr, rg, rb] = blendRgb(dr, dg, db, sr, sg, sb, mode);
+    }
+    if (alphaMix < 1) {
+      rr = Math.round(dr + (rr - dr) * alphaMix);
+      rg = Math.round(dg + (rg - dg) * alphaMix);
+      rb = Math.round(db + (rb - db) * alphaMix);
+    }
+    buf[i] = ((px & 0xff000000) | (rb << 16) | (rg << 8) | rr) >>> 0;
+  }
+}
+
+function applyNodeAdjustments(
+  buf: Uint32Array,
+  width: number,
+  effLevels: LevelsEffect | undefined,
+  effHsb: HsbEffect | undefined,
+  gradMaps: GradientMapEffect[]
+): void {
+  if (effLevels && !isDefaultLevels(effLevels)) applyLevelsToBuffer(buf, effLevels);
+  if (effHsb && !isDefaultHsb(effHsb)) applyHsbToBuffer(buf, effHsb);
+  for (const gm of gradMaps) {
+    applyGradientMapToBuffer(buf, gm, width);
+  }
+}
+
+interface FxFilterCacheEntry {
+  key: string;
+  srcHash: number;
+  output: Uint32Array;
+}
+
+const fxFilterCache = new Map<string, FxFilterCacheEntry>();
+
+function buildFxFilterKey(
+  base: DocumentNode,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number,
+  effLevels: LevelsEffect | undefined,
+  effHsb: HsbEffect | undefined,
+  gradMaps: GradientMapEffect[]
+): string {
+  const activeFilters = (base.fx ?? []).filter(
+    (i) => i.enabled && (i.category === "filter" || i.category === "style")
+  );
+  return JSON.stringify({
+    w: width,
+    h: height,
+    dx,
+    dy,
+    f: activeFilters,
+    l: effLevels ?? null,
+    s: effHsb ?? null,
+    g: gradMaps,
+  });
+}
+
+function copyLayerIntoPaddedBuffer(
+  layer: LayerNode,
+  dst: Uint32Array,
+  extW: number,
+  extH: number,
+  width: number,
+  height: number,
+  offsetX: number,
+  offsetY: number
+): void {
+  if (!layer.overscan) {
+    for (let y = 0; y < height; y++) {
+      const dy = y + offsetY;
+      if (dy < 0 || dy >= extH) continue;
+      const srcRow = y * width;
+      const dstRow = dy * extW;
+      for (let x = 0; x < width; x++) {
+        const dx = x + offsetX;
+        if (dx >= 0 && dx < extW) dst[dstRow + dx] = layer.pixels[srcRow + x];
+      }
+    }
+    return;
+  }
+  const u = buildUnifiedLayerBuffer(layer.pixels, layer.overscan, width, height);
+  const startX = u.minX + offsetX;
+  const startY = u.minY + offsetY;
+  for (let y = 0; y < extH; y++) {
+    const uy = y - startY;
+    if (uy < 0 || uy >= u.height) continue;
+    const srcRow = uy * u.width;
+    const dstRow = y * extW;
+    for (let x = 0; x < extW; x++) {
+      const ux = x - startX;
+      if (ux >= 0 && ux < u.width) dst[dstRow + x] = u.pixels[srcRow + ux];
+    }
+  }
+}
+
+function extractCenterWindow(
+  extBuf: Uint32Array,
+  extW: number,
+  outBuf: Uint32Array,
+  width: number,
+  height: number,
+  pad: FxPadding
+): void {
+  for (let y = 0; y < height; y++) {
+    const srcRow = (y + pad.top) * extW + pad.left;
+    const dstRow = y * width;
+    outBuf.set(extBuf.subarray(srcRow, srcRow + width), dstRow);
+  }
+}
+
+/**
+ * Renders a node's filtered + adjusted buffer with automatic padding (so blurs
+ * never clip against canvas or layer bounds) and hash-validated caching.
+ */
+function renderNodeWithFilters(
+  base: DocumentNode,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number,
+  overrides: Map<string, TimelineNodeOverride> | undefined,
+  effLevels: LevelsEffect | undefined,
+  effHsb: HsbEffect | undefined,
+  gradMaps: GradientMapEffect[]
+): Uint32Array {
+  const pad = computeFxPadding(base.fx);
+  const needsPad = hasFxPadding(pad);
+  const extW = needsPad ? width + pad.left + pad.right : width;
+  const extH = needsPad ? height + pad.top + pad.bottom : height;
+  const key = buildFxFilterKey(base, width, height, dx, dy, effLevels, effHsb, gradMaps);
+
+  // Build un-filtered source buffer (only hashed to validate cache)
+  const extBuf = new Uint32Array(extW * extH);
+  if (base.kind === "layer") {
+    copyLayerIntoPaddedBuffer(
+      base,
+      extBuf,
+      extW,
+      extH,
+      width,
+      height,
+      pad.left + dx,
+      pad.top + dy
+    );
+  } else {
+    compositeNodeTree(
+      base.children,
+      extBuf,
+      extW,
+      extH,
+      1,
+      overrides,
+      pad.left + dx,
+      pad.top + dy
+    );
+  }
+
+  const srcHash = hashUint32Array(extBuf);
+  const cached = fxFilterCache.get(base.id);
+  if (cached && cached.key === key && cached.srcHash === srcHash) {
+    return cached.output;
+  }
+
+  applyNodeFilters(extBuf, extW, extH, base.fx);
+  applyNodeAdjustments(extBuf, extW, effLevels, effHsb, gradMaps);
+  applyNodeStyles(extBuf, extW, extH, base.fx, blendRgb, sampleGradientMapColor);
+
+  const outBuf = needsPad ? new Uint32Array(width * height) : extBuf;
+  if (needsPad) {
+    extractCenterWindow(extBuf, extW, outBuf, width, height, pad);
+  }
+
+  if (fxFilterCache.size > 128) {
+    fxFilterCache.clear();
+  }
+  fxFilterCache.set(base.id, { key, srcHash, output: outBuf });
+  return outBuf;
+}
 
 export function cloneHsb(hsb?: HsbEffect | null): HsbEffect {
   if (!hsb) return { ...DEFAULT_HSB };
@@ -256,33 +651,49 @@ export function compositeNodeTree(
       continue;
     }
 
-    const effLevels = baseOv?.levelsOverride ?? base.levels;
+    const effLevels = baseOv?.levelsOverride ?? getEffectiveNodeLevels(base);
     const hasLevels = Boolean(effLevels && !isDefaultLevels(effLevels));
-    const effHsb = baseOv?.hsbOverride ?? base.hsb;
+    const effHsb = baseOv?.hsbOverride ?? getEffectiveNodeHsb(base);
     const hasHsb = Boolean(effHsb && !isDefaultHsb(effHsb));
-    const hasFilter = hasLevels || hasHsb;
+    const gradMaps = getEffectiveNodeGradientMaps(base);
+    const hasFilters = hasEnabledFilters(base.fx) || hasEnabledStyles(base.fx);
+    const hasFilter = hasLevels || hasHsb || gradMaps.length > 0 || hasFilters;
 
     if (maskNodes.length === 0) {
       // Simple node without mask children above it
       if (base.kind === "folder" && base.blendMode === "pass-through" && !hasFilter) {
         compositeNodeTree(base.children, out, width, height, effOpacity, overrides, dx, dy);
+      } else if (hasFilters) {
+        const filteredBuf = renderNodeWithFilters(
+          base,
+          width,
+          height,
+          dx,
+          dy,
+          overrides,
+          effLevels,
+          effHsb,
+          gradMaps
+        );
+        const blend =
+          base.kind === "folder" && base.blendMode === "pass-through"
+            ? "normal"
+            : base.blendMode;
+        blendBufferOnto(out, filteredBuf, blend, effOpacity);
       } else if (base.kind === "folder") {
         const folderBuf = new Uint32Array(total);
         compositeNodeTree(base.children, folderBuf, width, height, 1, overrides, dx, dy);
-        if (hasLevels) applyLevelsToBuffer(folderBuf, effLevels);
-        if (hasHsb) applyHsbToBuffer(folderBuf, effHsb);
+        applyNodeAdjustments(folderBuf, width, effLevels, effHsb, gradMaps);
         const folderBlend = base.blendMode === "pass-through" ? "normal" : base.blendMode;
         blendBufferOnto(out, folderBuf, folderBlend, effOpacity);
       } else if (dx !== 0 || dy !== 0) {
         const shiftedBuf = new Uint32Array(total);
         shiftLayerInto(base, shiftedBuf, width, height, dx, dy);
-        if (hasLevels) applyLevelsToBuffer(shiftedBuf, effLevels);
-        if (hasHsb) applyHsbToBuffer(shiftedBuf, effHsb);
+        applyNodeAdjustments(shiftedBuf, width, effLevels, effHsb, gradMaps);
         blendBufferOnto(out, shiftedBuf, base.blendMode, effOpacity);
       } else if (hasFilter) {
         const adjBuf = new Uint32Array(base.pixels);
-        if (hasLevels) applyLevelsToBuffer(adjBuf, effLevels);
-        if (hasHsb) applyHsbToBuffer(adjBuf, effHsb);
+        applyNodeAdjustments(adjBuf, width, effLevels, effHsb, gradMaps);
         blendBufferOnto(out, adjBuf, base.blendMode, effOpacity);
       } else {
         blendBufferOnto(out, base.pixels, base.blendMode, effOpacity);
@@ -292,13 +703,25 @@ export function compositeNodeTree(
     }
 
     // Base has mask/clip children above it: render Base into isolated `baseBuf` first
-    const baseBuf = new Uint32Array(total);
-    renderNodeRaw(base, baseBuf, width, height, 1, overrides, parentDx, parentDy);
-    if (hasLevels) {
-      applyLevelsToBuffer(baseBuf, effLevels);
-    }
-    if (hasHsb) {
-      applyHsbToBuffer(baseBuf, effHsb);
+    let baseBuf: Uint32Array;
+    if (hasFilters) {
+      baseBuf = new Uint32Array(
+        renderNodeWithFilters(
+          base,
+          width,
+          height,
+          dx,
+          dy,
+          overrides,
+          effLevels,
+          effHsb,
+          gradMaps
+        )
+      );
+    } else {
+      baseBuf = new Uint32Array(total);
+      renderNodeRaw(base, baseBuf, width, height, 1, overrides, parentDx, parentDy);
+      applyNodeAdjustments(baseBuf, width, effLevels, effHsb, gradMaps);
     }
 
     for (const child of maskNodes) {
@@ -524,7 +947,7 @@ export function blendPackedPixel(
   return packRgba(outR, outG, outB, Math.round(outA * 255));
 }
 
-function blendRgb(
+export function blendRgb(
   dr: number,
   dg: number,
   db: number,

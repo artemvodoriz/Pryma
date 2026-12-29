@@ -10,6 +10,11 @@ import {
 } from "./layerOverscan";
 import { cloneExportCropZone, cloneExportZoneSettings } from "./exportCropZone";
 import {
+  cloneFxList,
+  deriveLegacyAdjustmentsFromFx,
+  upsertLegacyAdjustmentInFx,
+} from "./fxOps";
+import {
   createDefaultGoldenGuideSettings,
   normalizeGoldenGuideSettings,
 } from "./goldenGuide";
@@ -52,6 +57,7 @@ import {
   type ExportZoneSettings,
   type FolderNode,
   type HsbEffect,
+  type LayerFxItem,
   type LayerNode,
   type LevelsEffect,
   type MaskMode,
@@ -1084,6 +1090,7 @@ export class DocumentStore {
       maskMode?: MaskMode;
       levels?: LevelsEffect;
       hsb?: HsbEffect;
+      fx?: LayerFxItem[];
       cropZone?: ExportCropZone;
       color?: string | null;
       isAnimated?: boolean;
@@ -1111,11 +1118,20 @@ export class DocumentStore {
     if (patch.maskMode !== undefined) {
       node.maskMode = patch.maskMode;
     }
-    if ("levels" in patch) {
-      node.levels = patch.levels ? { ...patch.levels } : undefined;
-    }
-    if ("hsb" in patch) {
-      node.hsb = patch.hsb ? { ...patch.hsb } : undefined;
+    if ("fx" in patch) {
+      node.fx = cloneFxList(patch.fx);
+      const legacy = deriveLegacyAdjustmentsFromFx(node.fx);
+      node.levels = legacy.levels;
+      node.hsb = legacy.hsb;
+    } else {
+      if ("levels" in patch) {
+        node.levels = patch.levels ? { ...patch.levels } : undefined;
+        node.fx = upsertLegacyAdjustmentInFx(node.fx, "levels", node.levels);
+      }
+      if ("hsb" in patch) {
+        node.hsb = patch.hsb ? { ...patch.hsb } : undefined;
+        node.fx = upsertLegacyAdjustmentInFx(node.fx, "hsb", node.hsb);
+      }
     }
     if ("cropZone" in patch) {
       node.cropZone = patch.cropZone
@@ -1152,7 +1168,8 @@ export class DocumentStore {
       patch.blendMode !== undefined ||
       patch.maskMode !== undefined ||
       "levels" in patch ||
-      "hsb" in patch
+      "hsb" in patch ||
+      "fx" in patch
     ) {
       this.events.emit("document:dirty", {});
     }

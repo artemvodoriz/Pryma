@@ -5,6 +5,7 @@ import {
 import type { DocumentStore } from "./DocumentStore";
 import { cloneHsb, cloneLevels } from "./blendOps";
 import { cloneExportCropZone } from "./exportCropZone";
+import { cloneFxList } from "./fxOps";
 import { cloneLayerOverscan } from "./layerOverscan";
 import { cloneShapeLayerData } from "./shapeMath";
 import { cloneSmartObjectInstance } from "./smartObject";
@@ -115,6 +116,7 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
         locked: n.locked || undefined,
         levels: n.levels ? cloneLevels(n.levels) : undefined,
         hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
+        fx: cloneFxList(n.fx),
         cropZone: n.cropZone ? cloneExportCropZone(n.cropZone) : undefined,
         color: n.color ?? null,
         isAnimated: n.isAnimated,
@@ -136,6 +138,7 @@ function serializeTreeMeta(nodes: DocumentNode[]): SerializedNodeMeta[] {
       alphaLocked: n.alphaLocked || undefined,
       levels: n.levels ? cloneLevels(n.levels) : undefined,
       hsb: n.hsb ? cloneHsb(n.hsb) : undefined,
+      fx: cloneFxList(n.fx),
       cropZone: n.cropZone ? cloneExportCropZone(n.cropZone) : undefined,
       shape: n.shape ? cloneShapeLayerData(n.shape) : undefined,
       text: n.text ? cloneTextLayerData(n.text) : undefined,
@@ -264,6 +267,7 @@ function rebuildNodesFromMeta(
         locked: meta.locked,
         levels: meta.levels ? cloneLevels(meta.levels) : undefined,
         hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
+        fx: cloneFxList(meta.fx),
         cropZone: meta.cropZone ? cloneExportCropZone(meta.cropZone) : undefined,
         color: meta.color,
         isAnimated: meta.isAnimated,
@@ -288,6 +292,7 @@ function rebuildNodesFromMeta(
       alphaLocked: meta.alphaLocked,
       levels: meta.levels ? cloneLevels(meta.levels) : undefined,
       hsb: meta.hsb ? cloneHsb(meta.hsb) : undefined,
+      fx: cloneFxList(meta.fx),
       cropZone: meta.cropZone ? cloneExportCropZone(meta.cropZone) : undefined,
       shape: meta.shape ? cloneShapeLayerData(meta.shape) : undefined,
       text: meta.text ? cloneTextLayerData(meta.text) : undefined,

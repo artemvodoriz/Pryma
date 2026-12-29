@@ -65,6 +65,101 @@ export interface HsbEffect {
   brightness: number;
 }
 
+export type FxCategory = "adjustment" | "style" | "filter";
+
+export interface GradientMapStop {
+  /** Normalized position along luminance ramp (0..1) */
+  position: number;
+  /** Packed ABGR color */
+  color: PackedColor;
+}
+
+export type GradientMapDither = "none" | "bayer2" | "bayer4";
+
+export interface GradientMapEffect {
+  stops: GradientMapStop[];
+  /** Opacity in range 0..100 */
+  opacity: number;
+  blendMode: BlendMode;
+  /** Optional discrete color step count (0 = smooth, 2..32 = quantized pixel ramp). */
+  steps?: number;
+  /** When true, interpolate stops in OKLCH space for richer artistic ramps. */
+  artistic?: boolean;
+  /** Shadow-to-highlight hue shift in degrees (-90..90). */
+  hueShift?: number;
+  /** Optional ordered Bayer dithering used when `steps >= 2`. */
+  dither?: GradientMapDither;
+}
+
+export type OutlinePosition = "outside" | "center" | "inside";
+export type OutlinePixelMode = "crisp" | "smooth";
+
+export interface OutlineStyle {
+  color: PackedColor;
+  size: number;
+  position: OutlinePosition;
+  opacity: number;
+  pixelMode: OutlinePixelMode;
+}
+
+export interface OverlayStyle {
+  mode: "solid" | "gradient";
+  color: PackedColor;
+  stops?: GradientMapStop[];
+  angleDeg?: number;
+  blendMode: BlendMode;
+  opacity: number;
+}
+
+export interface ShadowGlowStyle {
+  mode: "outer" | "inner";
+  color: PackedColor;
+  offsetX: number;
+  offsetY: number;
+  blur: number;
+  spread: number;
+  opacity: number;
+  blendMode: BlendMode;
+}
+
+export interface GaussianBlurFilter {
+  radius: number;
+}
+
+export interface MotionBlurFilter {
+  angleDeg: number;
+  distance: number;
+}
+
+export interface AddNoiseFilter {
+  amount: number;
+  monochrome: boolean;
+  seed: number;
+}
+
+export interface PosterizeFilter {
+  levels: number;
+}
+
+export interface MosaicFilter {
+  blockSize: number;
+}
+
+export type LayerFxItem =
+  | { id: string; category: "adjustment"; kind: "levels"; enabled: boolean; params: LevelsEffect }
+  | { id: string; category: "adjustment"; kind: "hsb"; enabled: boolean; params: HsbEffect }
+  | { id: string; category: "adjustment"; kind: "gradient-map"; enabled: boolean; params: GradientMapEffect }
+  | { id: string; category: "style"; kind: "outline"; enabled: boolean; params: OutlineStyle }
+  | { id: string; category: "style"; kind: "overlay"; enabled: boolean; params: OverlayStyle }
+  | { id: string; category: "style"; kind: "shadow-glow"; enabled: boolean; params: ShadowGlowStyle }
+  | { id: string; category: "filter"; kind: "gaussian-blur"; enabled: boolean; params: GaussianBlurFilter }
+  | { id: string; category: "filter"; kind: "motion-blur"; enabled: boolean; params: MotionBlurFilter }
+  | { id: string; category: "filter"; kind: "add-noise"; enabled: boolean; params: AddNoiseFilter }
+  | { id: string; category: "filter"; kind: "posterize"; enabled: boolean; params: PosterizeFilter }
+  | { id: string; category: "filter"; kind: "mosaic"; enabled: boolean; params: MosaicFilter };
+
+export type LayerFxKind = LayerFxItem["kind"];
+
 export type Anchor3x3 =
   | "top-left"
   | "top-center"
@@ -163,6 +258,7 @@ export interface BaseNode {
   maskMode: MaskMode;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  fx?: LayerFxItem[];
   cropZone?: ExportCropZone;
   color?: string | null;
   isAnimated?: boolean;
@@ -915,6 +1011,7 @@ export interface SerializedNodeMeta {
   alphaLocked?: boolean;
   levels?: LevelsEffect;
   hsb?: HsbEffect;
+  fx?: LayerFxItem[];
   cropZone?: ExportCropZone;
   shape?: ShapeLayerData;
   text?: TextLayerData;

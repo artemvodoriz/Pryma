@@ -197,9 +197,9 @@ export function openHsbModal(
       );
       hub.doc.setTimelineData(nextTimeline, true);
     } else {
-      node.hsb = isDefaultHsb(hsb) ? undefined : cloneHsb(hsb);
-      hub.events.emit("layer:updated", { nodeId: node.id });
-      hub.events.emit("document:dirty", {});
+      hub.doc.updateNodeProps(node.id, {
+        hsb: isDefaultHsb(hsb) ? undefined : cloneHsb(hsb),
+      });
     }
   };
 
@@ -207,9 +207,9 @@ export function openHsbModal(
     if (isTimelineMode) {
       hub.doc.setTimelineData(structuredClone(initialTimeline), true);
     } else {
-      node.hsb = initialNodeHsb ? cloneHsb(initialNodeHsb) : undefined;
-      hub.events.emit("layer:updated", { nodeId: node.id });
-      hub.events.emit("document:dirty", {});
+      hub.doc.updateNodeProps(node.id, {
+        hsb: initialNodeHsb ? cloneHsb(initialNodeHsb) : undefined,
+      });
     }
   };
 
