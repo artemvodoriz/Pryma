@@ -1658,6 +1658,7 @@ export interface CoreEventMap {
   "crop-zones:edit-mode": { nodeId: string | null; cursor?: string | null };
   "export:changed": Record<string, never>;
   "import:open-request": { mode?: "spritesheet" | "animation" | "sequence" };
+  "psd-import:open-request": { path?: string };
   "smart-object:changed": { sourceId?: string; nodeId?: string };
   "smart-object:open-source": { nodeId: string };
   "smart-object:place-request": { kind: "embedded" | "linked" };

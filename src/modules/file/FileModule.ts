@@ -118,6 +118,11 @@ export class FileModule implements PrymaModule {
       this.hub.events.emit("import:open-request", {});
     });
 
+    const importPsdItem = this.createSimpleDropdownItem("Import PSD...", () => {
+      this.setDropdownOpen(false);
+      this.hub.events.emit("psd-import:open-request", {});
+    });
+
     const placeSep = document.createElement("div");
     placeSep.className = "pryma-menubar-sep";
 
@@ -156,6 +161,7 @@ export class FileModule implements PrymaModule {
       newItem,
       openItem,
       importItem,
+      importPsdItem,
       placeSep,
       this.placeEmbeddedMenuItem,
       this.placeLinkedMenuItem,

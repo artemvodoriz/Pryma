@@ -9271,3 +9271,376 @@ body.pryma-preview-resizing * {
   line-height: 1.35;
   font-weight: 400;
 }
+
+/* ---------- PSD Import Modal (mod-psd-import) ---------- */
+.pryma-modal.pryma-psd-modal {
+  width: 980px;
+  max-width: calc(100vw - 32px);
+  height: min(740px, calc(100vh - 36px));
+  max-height: calc(100vh - 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pryma-psd-subheader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.pryma-psd-file-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pryma-psd-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.pryma-psd-tree-col {
+  flex: 0 0 270px;
+  min-width: 220px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 6px;
+  box-sizing: border-box;
+}
+
+.pryma-psd-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-psd-col-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pryma-psd-tree-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.pryma-psd-large-hint {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.2);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.pryma-psd-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pryma-psd-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  flex: 0 0 24px;
+  padding-right: 4px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.pryma-psd-tree-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pryma-psd-tree-row.is-hidden .pryma-psd-node-name {
+  opacity: 0.45;
+}
+
+.pryma-psd-tree-row.is-video {
+  opacity: 0.55;
+}
+
+.pryma-psd-tree-arrow {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-psd-tree-cb {
+  margin: 0;
+  flex-shrink: 0;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-psd-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pryma-psd-node-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.pryma-psd-node-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pryma-psd-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pryma-psd-badge {
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.pryma-psd-badge.is-anim {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+}
+
+.pryma-psd-badge.is-smart {
+  background: rgba(168, 85, 247, 0.2);
+  color: #c084fc;
+}
+
+.pryma-psd-badge.is-fx {
+  background: rgba(244, 114, 182, 0.2);
+  color: #f472b6;
+}
+
+.pryma-psd-badge.is-shape {
+  background: rgba(52, 211, 153, 0.18);
+  color: #34d399;
+}
+
+.pryma-psd-badge.is-mask,
+.pryma-psd-badge.is-clip {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.pryma-psd-badge.is-warn {
+  background: rgba(248, 113, 113, 0.2);
+  color: #f87171;
+}
+
+.pryma-psd-preview-col {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pryma-psd-stage {
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.pryma-psd-preview-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.pryma-psd-player {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pryma-psd-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pryma-psd-scrubber {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-psd-frame-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  min-width: 52px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pryma-psd-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.pryma-psd-opts-col {
+  flex: 0 0 250px;
+  min-width: 230px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.pryma-psd-select {
+  width: 118px;
+  flex: 0 0 118px;
+}
+
+.pryma-psd-num-input {
+  width: 54px;
+  flex: 0 0 54px;
+  text-align: right;
+}
+
+.pryma-psd-split-hint {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.pryma-psd-split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.pryma-psd-split-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-primary);
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-psd-split-item input {
+  margin: 0;
+  cursor: var(--cursor-pointer);
+}
+
+.pryma-psd-report-block {
+  flex: 1 1 auto;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.pryma-psd-stats {
+  font-size: 11px;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.pryma-psd-issues {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pryma-psd-issue {
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 3px 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+}
+
+.pryma-psd-issue.is-warning {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.pryma-psd-issue.is-error {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.pryma-psd-empty,
+.pryma-psd-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding: 16px;
+}
+
+.pryma-psd-error {
+  color: #f87171;
+}
