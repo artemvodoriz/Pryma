@@ -7,8 +7,13 @@ import {
   extractSelectionWindowFromUnified,
   extractWindowFromUnified,
 } from "./layerOverscan";
+import { compositeNodeTree } from "./blendOps";
 import { cloneExportCropZone } from "./exportCropZone";
 import { cloneFxList } from "./fxOps";
+import {
+  computePlaybackEndFrame,
+  evaluateTimelineOverrides,
+} from "./timelineEval";
 import {
   cloneShapeLayerData,
   isShapeLayer,
@@ -25,6 +30,7 @@ import type {
   Anchor3x3,
   Command,
   DocumentNode,
+  DocumentState,
   ExportCropPadding,
   ExportCropZone,
   GoldenGuideRect,
@@ -848,4 +854,62 @@ export function createCanvasTransformCommand(
     execute: () => applyAll("after"),
     undo: () => applyAll("before"),
   };
+}
+
+/**
+ * Computes the tight bounding box of non-transparent composited pixels inside [0..W, 0..H].
+ * For animated documents, scans the union of all frames up to the playback end frame so no
+ * animation content is clipped. Returns null when the canvas is fully empty or already tight.
+ */
+export function computeTrimTransparentBounds(state: DocumentState): Rect | null {
+  const { width: docW, height: docH, timeline } = state;
+  if (docW <= 0 || docH <= 0) return null;
+
+  const hasAnimation = timeline.tracks.some(
+    (t) =>
+      t.cels.length > 0 ||
+      t.keyframes.length > 0 ||
+      t.opacityKeyframes.length > 0 ||
+      (t.levelsKeyframes?.length ?? 0) > 0 ||
+      (t.hsbKeyframes?.length ?? 0) > 0
+  );
+
+  const frameCount = hasAnimation
+    ? Math.max(1, computePlaybackEndFrame(timeline))
+    : 1;
+  const buf = new Uint32Array(docW * docH);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (let f = 0; f < frameCount; f++) {
+    const tl = hasAnimation ? { ...timeline, currentFrame: f } : timeline;
+    const overrides = evaluateTimelineOverrides(tl);
+    buf.fill(0);
+    compositeNodeTree(state.nodes, buf, docW, docH, 1, overrides);
+
+    for (let y = 0; y < docH; y++) {
+      const rowOff = y * docW;
+      for (let x = 0; x < docW; x++) {
+        if (((buf[rowOff + x] >>> 24) & 0xff) === 0) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+
+    // Early exit once all four canvas edges contain opaque content
+    if (minX === 0 && minY === 0 && maxX === docW - 1 && maxY === docH - 1) {
+      return null;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  if (minX === 0 && minY === 0 && w === docW && h === docH) return null;
+  return { x: minX, y: minY, w, h };
 }

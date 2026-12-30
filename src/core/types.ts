@@ -1611,6 +1611,7 @@ export interface CoreEventMap {
     flipY?: boolean;
     flipReferences?: boolean;
   };
+  "crop:apply-rect": { rect: Rect; label?: string };
   "guides:changed": {
     guides: GuideLine[];
     preview: GuideLine | null;

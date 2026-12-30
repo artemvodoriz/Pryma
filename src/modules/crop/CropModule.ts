@@ -16,6 +16,7 @@ import {
   isInputFocused,
   rasterizeShapeLayerData,
   rasterizeTextLayerData,
+  setIcon,
   translateShapeLayerData,
   translateTextLayerData,
   type AnchorPickerHandle,
@@ -93,6 +94,15 @@ export class CropModule implements PrymaModule {
   private optionsEl!: HTMLElement;
   private widthInput!: HTMLInputElement;
   private heightInput!: HTMLInputElement;
+  private aspectLinkBtn!: HTMLButtonElement;
+  private aspectLocked = false;
+  private aspectRatio = 1;
+  private sizeEditBefore: {
+    rect: Rect | null;
+    anchorDocX: number;
+    anchorDocY: number;
+  } | null = null;
+  private revertingSizeEdit = false;
   private anchorPicker!: AnchorPickerHandle;
 
   private readonly unsubscribers: Array<() => void> = [];
@@ -133,6 +143,19 @@ export class CropModule implements PrymaModule {
       },
     });
 
+    const captureSizeBefore = () => {
+      if (this.sizeEditBefore) return;
+      this.sizeEditBefore = {
+        rect: this.rect ? { ...this.rect } : null,
+        anchorDocX: this.anchorDocX,
+        anchorDocY: this.anchorDocY,
+      };
+    };
+    const clearSizeBefore = () => {
+      if (this.revertingSizeEdit) return;
+      this.sizeEditBefore = null;
+    };
+
     const wLabel = document.createElement("label");
     wLabel.className = "pryma-option-group";
     const wSpan = document.createElement("span");
@@ -142,10 +165,26 @@ export class CropModule implements PrymaModule {
     this.widthInput.min = "1";
     this.widthInput.max = "4096";
     this.widthInput.className = "pryma-input-compact pryma-crop-num-input";
-    this.widthInput.addEventListener("input", () => this.onSizeInputChange(false));
-    this.widthInput.addEventListener("change", () => this.onSizeInputChange(true));
+    this.widthInput.addEventListener("focus", captureSizeBefore);
+    this.widthInput.addEventListener("blur", clearSizeBefore);
+    this.widthInput.addEventListener("input", () => this.onSizeInputChange("w", false));
+    this.widthInput.addEventListener("change", () => this.onSizeInputChange("w", true));
     attachLabelScrub(wSpan, this.widthInput, { dispatchChangeLive: true });
     wLabel.append(wSpan, this.widthInput);
+
+    this.aspectLinkBtn = document.createElement("button");
+    this.aspectLinkBtn.type = "button";
+    this.aspectLinkBtn.className = "pryma-option-btn pryma-transform-link-btn";
+    this.aspectLinkBtn.title = "Lock current aspect ratio";
+    setIcon(this.aspectLinkBtn, "unlink");
+    this.aspectLinkBtn.addEventListener("click", () => {
+      this.aspectLocked = !this.aspectLocked;
+      if (this.aspectLocked) {
+        const base = this.rect ?? this.getDocFallbackRect();
+        this.aspectRatio = base.w / Math.max(1e-6, base.h);
+      }
+      this.syncAspectLinkBtn();
+    });
 
     const hLabel = document.createElement("label");
     hLabel.className = "pryma-option-group";
@@ -156,8 +195,10 @@ export class CropModule implements PrymaModule {
     this.heightInput.min = "1";
     this.heightInput.max = "4096";
     this.heightInput.className = "pryma-input-compact pryma-crop-num-input";
-    this.heightInput.addEventListener("input", () => this.onSizeInputChange(false));
-    this.heightInput.addEventListener("change", () => this.onSizeInputChange(true));
+    this.heightInput.addEventListener("focus", captureSizeBefore);
+    this.heightInput.addEventListener("blur", clearSizeBefore);
+    this.heightInput.addEventListener("input", () => this.onSizeInputChange("h", false));
+    this.heightInput.addEventListener("change", () => this.onSizeInputChange("h", true));
     attachLabelScrub(hSpan, this.heightInput, { dispatchChangeLive: true });
     hLabel.append(hSpan, this.heightInput);
 
@@ -178,6 +219,7 @@ export class CropModule implements PrymaModule {
     this.optionsEl.append(
       this.anchorPicker.element,
       wLabel,
+      this.aspectLinkBtn,
       hLabel,
       applyBtn,
       cancelBtn
@@ -212,6 +254,9 @@ export class CropModule implements PrymaModule {
           this.emitState();
         }
       }),
+      this.hub.events.on("crop:apply-rect", ({ rect, label }) => {
+        this.applyCropRect(rect, label);
+      }),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", (e) => this.onPointerUp(e))
@@ -226,6 +271,27 @@ export class CropModule implements PrymaModule {
           this.commitCrop();
         } else if (e.key === "Escape") {
           e.preventDefault();
+          e.stopPropagation();
+          if (
+            (e.target === this.widthInput || e.target === this.heightInput) &&
+            this.sizeEditBefore
+          ) {
+            this.rect = this.sizeEditBefore.rect
+              ? { ...this.sizeEditBefore.rect }
+              : null;
+            this.anchorDocX = this.sizeEditBefore.anchorDocX;
+            this.anchorDocY = this.sizeEditBefore.anchorDocY;
+            this.revertingSizeEdit = true;
+            try {
+              (e.target as HTMLElement).blur();
+            } finally {
+              this.revertingSizeEdit = false;
+              this.sizeEditBefore = null;
+            }
+            this.syncOptionsUI();
+            this.emitState();
+            return;
+          }
           (e.target as HTMLElement).blur();
         }
         return;
@@ -329,26 +395,51 @@ export class CropModule implements PrymaModule {
     this.syncAnchorDocFromRect();
   }
 
-  private onSizeInputChange(commit = true): void {
-    if (!this.active) return;
+  private syncAspectLinkBtn(): void {
+    this.aspectLinkBtn.classList.toggle("is-active", this.aspectLocked);
+    setIcon(this.aspectLinkBtn, this.aspectLocked ? "link" : "unlink");
+    this.aspectLinkBtn.title = this.aspectLocked
+      ? "Unlock aspect ratio"
+      : "Lock current aspect ratio";
+  }
+
+  private onSizeInputChange(axis: "w" | "h", commit = true): void {
+    if (!this.active || this.revertingSizeEdit) return;
     const base = this.rect ?? this.getDocFallbackRect();
     const parsedW = Number.parseInt(this.widthInput.value, 10);
     const parsedH = Number.parseInt(this.heightInput.value, 10);
-    if (!commit && (!Number.isFinite(parsedW) || parsedW < 1 || !Number.isFinite(parsedH) || parsedH < 1)) {
+    if (axis === "w" && !commit && (!Number.isFinite(parsedW) || parsedW < 1)) {
       return;
     }
-    const nextW = Math.max(
+    if (axis === "h" && !commit && (!Number.isFinite(parsedH) || parsedH < 1)) {
+      return;
+    }
+    let nextW = Math.max(
       1,
       Math.min(4096, Number.isFinite(parsedW) ? parsedW : base.w)
     );
-    const nextH = Math.max(
+    let nextH = Math.max(
       1,
       Math.min(4096, Number.isFinite(parsedH) ? parsedH : base.h)
     );
+    if (this.aspectLocked && this.aspectRatio > 0) {
+      if (axis === "w") {
+        nextH = Math.max(1, Math.min(4096, Math.round(nextW / this.aspectRatio)));
+        this.heightInput.value = String(nextH);
+      } else {
+        nextW = Math.max(1, Math.min(4096, Math.round(nextH * this.aspectRatio)));
+        this.widthInput.value = String(nextW);
+      }
+    }
     const nextX = Math.round(this.anchorDocX - nextW * this.anchorX) || 0;
     const nextY = Math.round(this.anchorDocY - nextH * this.anchorY) || 0;
     this.rect = { x: nextX, y: nextY, w: nextW, h: nextH };
     if (commit) {
+      this.sizeEditBefore = {
+        rect: { ...this.rect },
+        anchorDocX: this.anchorDocX,
+        anchorDocY: this.anchorDocY,
+      };
       this.pushLocalHistory();
       this.syncOptionsUI();
     }
@@ -561,13 +652,20 @@ export class CropModule implements PrymaModule {
       this.deactivate(true);
       return;
     }
+    const targetRect = { ...this.rect };
+    this.deactivate(true);
+    this.applyCropRect(targetRect);
+  }
+
+  private applyCropRect(rawRect: Rect, label?: string): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
 
     const state = this.hub.doc.getState();
     const crop = {
-      x: Math.round(this.rect.x),
-      y: Math.round(this.rect.y),
-      w: Math.max(1, Math.round(this.rect.w)),
-      h: Math.max(1, Math.round(this.rect.h)),
+      x: Math.round(rawRect.x),
+      y: Math.round(rawRect.y),
+      w: Math.max(1, Math.round(rawRect.w)),
+      h: Math.max(1, Math.round(rawRect.h)),
     };
 
     if (
@@ -576,7 +674,6 @@ export class CropModule implements PrymaModule {
       crop.w === state.width &&
       crop.h === state.height
     ) {
-      this.deactivate(true);
       return;
     }
 
@@ -813,12 +910,11 @@ export class CropModule implements PrymaModule {
 
     const cmd: Command = {
       id: crypto.randomUUID(),
-      label: `Crop (${newW}×${newH})`,
+      label: label ?? `Crop (${newW}×${newH})`,
       execute: () => applySnapshot(true),
       undo: () => applySnapshot(false),
     };
 
-    this.deactivate(true);
     this.hub.history.execute(cmd);
   }
 

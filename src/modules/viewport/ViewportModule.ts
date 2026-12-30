@@ -6,6 +6,7 @@ import {
   collectNodesWithCropZones,
   compositeNodeTree,
   computeFxPadding,
+  computeTrimTransparentBounds,
   createCanvasTransformCommand,
   createDefaultGoldenGuideSettings,
   CURSOR_AIRBRUSH,
@@ -528,11 +529,38 @@ export class ViewportModule implements PrymaModule {
     addAction("Rotate Canvas 90° CCW", "rot-ccw");
     addAction("Rotate Canvas 180°", "rot-180");
 
+    const trimSep = document.createElement("div");
+    trimSep.className = "pryma-menubar-sep";
+    dropdown.appendChild(trimSep);
+
+    const trimItem = document.createElement("button");
+    trimItem.type = "button";
+    trimItem.className = "pryma-menubar-option";
+    const trimLbl = document.createElement("span");
+    trimLbl.textContent = "Trim Transparent Pixels";
+    trimItem.appendChild(trimLbl);
+    trimItem.addEventListener("click", () => {
+      ctrl.setOpen(false);
+      this.trimTransparentPixels();
+    });
+    this.canvasMenuButtons.push(trimItem);
+    dropdown.appendChild(trimItem);
+
     wrap.append(btn, dropdown);
     hub.ui.menuBar.appendChild(wrap);
     this.canvasMenuWrap = wrap;
     this.canvasMenuCtrl = ctrl;
     this.syncCanvasMenuState();
+  }
+
+  private trimTransparentPixels(): void {
+    if (!this.hub.doc.hasActiveDocument() || this.transformOverlay) return;
+    const rect = computeTrimTransparentBounds(this.hub.doc.getState());
+    if (!rect) return;
+    this.hub.events.emit("crop:apply-rect", {
+      rect,
+      label: `Trim Transparent (${rect.w}×${rect.h})`,
+    });
   }
 
   private syncCanvasMenuState(): void {

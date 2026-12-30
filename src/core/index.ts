@@ -426,6 +426,7 @@ export {
 export { PrymaHub } from "./Hub";
 export {
   CANVAS_TRANSFORM_LABELS,
+  computeTrimTransparentBounds,
   createCanvasTransformCommand,
   type CanvasTransformOp,
 } from "./canvasTransform";
