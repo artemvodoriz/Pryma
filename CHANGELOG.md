@@ -4,6 +4,22 @@ All notable changes to **Pryma** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-30
+
+### Added
+- **FX Hub panel:** All layer adjustments, styles, and filters now live in a single non-blocking right-dock panel with a side effects list and drag-and-drop ordering.
+- **Draw Mode popover:** Combined `Symmetry` and `Tiled` (`3×3`, `5×5`, `7×7`) into one floating popover next to `Rulers & Guides`.
+- **Layer-pick glow & Viewport settings:** `Opt+Cmd+Click` layer picking highlights the selected sprite with a soft color-tinted outline and glow (toggleable in `Settings → Viewport`).
+
+### Changed
+- **Dynamic Palette redesign:** Reorganized colors into honeycomb ramps with a right-side accents group, moved the toggle beside the color HUD, and kept the palette clear of viewport panels.
+- **Cleaner layer styles:** Layer styles now build independently from the base sprite silhouette, and the FX filter cache is memory-bounded.
+- **Rulers & Guides:** Restored the popover name, switched temporarily to `Move` while editing guides, removed `Golden Shimmer`, and improved guide flag spacing.
+
+### Fixed
+- **Symmetry transform placement:** `Free Transform` now opens its gizmo in the symmetry sector where the selection was drawn or clicked while still transforming all mirrored copies together.
+- **Stability & macOS tablet input:** Hardened the macOS tablet pressure bridge against AppKit exceptions, added recoverable error reporting, and fixed cross-platform build guards.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
