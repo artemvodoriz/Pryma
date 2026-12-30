@@ -66,10 +66,14 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   // Selection
   { id: "selection.deselect", category: "Selection", label: "Deselect", defaultCombo: "Escape" },
   { id: "selection.clear", category: "Selection", label: "Clear Selected Pixels", defaultCombo: "Delete" },
+  { id: "selection.flip-h", category: "Selection", label: "Flip Selection Horizontal", defaultCombo: "Shift+KeyH" },
+  { id: "selection.flip-v", category: "Selection", label: "Flip Selection Vertical", defaultCombo: "Shift+KeyV" },
 
   // View
   { id: "view.rulers", category: "View", label: "Toggle Rulers", defaultCombo: "Mod+KeyR" },
   { id: "view.guides", category: "View", label: "Toggle Guides", defaultCombo: "Mod+KeyH" },
+  { id: "view.flip-h", category: "View", label: "Flip View Horizontal", defaultCombo: "KeyF" },
+  { id: "view.flip-v", category: "View", label: "Flip View Vertical", defaultCombo: "Shift+KeyF" },
   { id: "view.preview", category: "View", label: "Toggle Preview Window", defaultCombo: "Mod+Shift+KeyP", moduleId: "mod-preview" },
   { id: "app.settings", category: "View", label: "Open Settings", defaultCombo: "Mod+Comma" },
 

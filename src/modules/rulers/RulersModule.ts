@@ -297,7 +297,7 @@ export class RulersModule implements PrymaModule {
     this.settingsBtn = document.createElement("button");
     this.settingsBtn.type = "button";
     this.settingsBtn.className = "pryma-ruler-fab";
-    setIcon(this.settingsBtn, "ruler", { size: 24 });
+    setIcon(this.settingsBtn, "ruler", { size: 18, strokeWidth: 1.75 });
     this.settingsBtn.title = "Rulers & Guides";
     this.settingsBtn.setAttribute("aria-label", "Rulers & Guides");
     this.settingsBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -1729,7 +1729,9 @@ export class RulersModule implements PrymaModule {
     clientCoord: number
   ): GuideLine | null {
     const rect = this.hub.ui.viewport.getBoundingClientRect();
-    const { panX, panY, zoom } = this.transform;
+    const { panX, panY, zoom, flipX, flipY, docWidth, docHeight } = this.transform;
+    const docW = docWidth ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().width : 0);
+    const docH = docHeight ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().height : 0);
     const threshold = 5;
 
     for (const g of this.guides) {
@@ -1737,10 +1739,18 @@ export class RulersModule implements PrymaModule {
         continue;
       }
       if (g.axis !== axis) continue;
+      const mappedPos =
+        axis === "x"
+          ? flipX
+            ? docW - g.pos
+            : g.pos
+          : flipY
+            ? docH - g.pos
+            : g.pos;
       const screenCoord =
         axis === "x"
-          ? rect.left + panX + g.pos * zoom
-          : rect.top + panY + g.pos * zoom;
+          ? rect.left + panX + mappedPos * zoom
+          : rect.top + panY + mappedPos * zoom;
       if (Math.abs(clientCoord - screenCoord) <= threshold) {
         return g;
       }
@@ -1754,14 +1764,16 @@ export class RulersModule implements PrymaModule {
   ): GuideLine | null {
     if (!this.hub.doc.hasActiveDocument()) return null;
     const rect = this.hub.ui.viewport.getBoundingClientRect();
-    const { panX, panY, zoom } = this.transform;
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
+    const { panX, panY, zoom, flipX, flipY } = this.transform;
     const drawX = Math.round(panX);
     const drawY = Math.round(panY);
     const doc = this.hub.doc.getState();
     const drawW = doc.width * zoom;
     const drawH = doc.height * zoom;
+    let mx = clientX - rect.left;
+    let my = clientY - rect.top;
+    if (flipX) mx = 2 * (drawX + drawW / 2) - mx;
+    if (flipY) my = 2 * (drawY + drawH / 2) - my;
 
     this.topCtx.save();
     this.topCtx.font = GUIDE_FLAG_FONT;
@@ -1794,9 +1806,13 @@ export class RulersModule implements PrymaModule {
     }
 
     const rect = this.hub.ui.viewport.getBoundingClientRect();
-    const { panX, panY, zoom } = this.transform;
-    const startDocX = (e.clientX - rect.left - panX) / zoom;
-    const startDocY = (e.clientY - rect.top - panY) / zoom;
+    const { panX, panY, zoom, flipX, flipY, docWidth, docHeight } = this.transform;
+    const docW = docWidth ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().width : 0);
+    const docH = docHeight ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().height : 0);
+    const rawDocX = (e.clientX - rect.left - panX) / zoom;
+    const rawDocY = (e.clientY - rect.top - panY) / zoom;
+    const startDocX = flipX ? docW - rawDocX : rawDocX;
+    const startDocY = flipY ? docH - rawDocY : rawDocY;
 
     this.dragGuide = {
       guide,
@@ -1830,7 +1846,9 @@ export class RulersModule implements PrymaModule {
   private updateGuideDrag(e: PointerEvent): void {
     if (!this.dragGuide) return;
     const rect = this.hub.ui.viewport.getBoundingClientRect();
-    const { panX, panY, zoom } = this.transform;
+    const { panX, panY, zoom, flipX, flipY, docWidth, docHeight } = this.transform;
+    const docW = docWidth ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().width : 0);
+    const docH = docHeight ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().height : 0);
     const { guide, startClientX, startClientY, startDocX, startDocY } =
       this.dragGuide;
 
@@ -1841,8 +1859,10 @@ export class RulersModule implements PrymaModule {
     const isAngled = isAngledGuide(guide);
 
     if (isAngled) {
-      const currDocX = (e.clientX - rect.left - panX) / zoom;
-      const currDocY = (e.clientY - rect.top - panY) / zoom;
+      const rawDocX = (e.clientX - rect.left - panX) / zoom;
+      const rawDocY = (e.clientY - rect.top - panY) / zoom;
+      const currDocX = flipX ? docW - rawDocX : rawDocX;
+      const currDocY = flipY ? docH - rawDocY : rawDocY;
       let nextX = this.dragGuide.origPos + (currDocX - startDocX);
       let nextY = this.dragGuide.origAnchorY + (currDocY - startDocY);
       if (e.shiftKey) {
@@ -1857,8 +1877,12 @@ export class RulersModule implements PrymaModule {
     } else {
       const currDoc =
         guide.axis === "x"
-          ? (e.clientX - rect.left - panX) / zoom
-          : (e.clientY - rect.top - panY) / zoom;
+          ? flipX
+            ? docW - (e.clientX - rect.left - panX) / zoom
+            : (e.clientX - rect.left - panX) / zoom
+          : flipY
+            ? docH - (e.clientY - rect.top - panY) / zoom
+            : (e.clientY - rect.top - panY) / zoom;
       // Use drag delta for existing guides so grabbing a label flag never jumps the line
       const rawFloat = this.dragGuide.isNew
         ? currDoc
@@ -2601,6 +2625,9 @@ export class RulersModule implements PrymaModule {
 
     const docState = this.hub.doc.getState();
     const docWidth = Math.max(1, docState.width);
+    const flipX = Boolean(this.transform.flipX);
+    const docToRulerX = (px: number) =>
+      offsetPanX + (flipX ? docWidth - px : px) * zoom;
 
     ctx.strokeStyle = "#4b4b57";
     ctx.fillStyle = "#9ca3af";
@@ -2612,13 +2639,16 @@ export class RulersModule implements PrymaModule {
     if (this.unit === "percent") {
       const majorPct = this.pickMajorPercentStep(zoom, docWidth);
       const minorPct = majorPct >= 5 ? majorPct / 5 : majorPct === 2 ? 1 : 0.5;
-      const startPct =
-        Math.floor(((-offsetPanX / zoom / docWidth) * 100) / minorPct) * minorPct;
-      const endPct = Math.ceil(((width - offsetPanX) / zoom / docWidth) * 100);
+      const boundA = (-offsetPanX / zoom / docWidth) * 100;
+      const boundB = ((width - offsetPanX) / zoom / docWidth) * 100;
+      const minPct = flipX ? 100 - boundB : boundA;
+      const maxPct = flipX ? 100 - boundA : boundB;
+      const startPct = Math.floor(minPct / minorPct) * minorPct;
+      const endPct = Math.ceil(maxPct);
       for (let pct = startPct; pct <= endPct + 1e-6; pct += minorPct) {
         const roundedPct = Math.round(pct * 100) / 100;
         const px = (roundedPct / 100) * docWidth;
-        const sx = Math.round(offsetPanX + px * zoom) + 0.5;
+        const sx = Math.round(docToRulerX(px)) + 0.5;
         if (sx < 0 || sx > width) continue;
         const isMajor = Math.abs(roundedPct % majorPct) < 1e-4;
         ctx.moveTo(sx, isMajor ? 2 : RULER_SIZE - 5);
@@ -2630,12 +2660,15 @@ export class RulersModule implements PrymaModule {
     } else {
       const majorStep = this.pickMajorStep(zoom);
       const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
-
-      const startDoc = Math.floor(-offsetPanX / zoom / minorStep) * minorStep;
-      const endDoc = Math.ceil((width - offsetPanX) / zoom);
+      const boundA = -offsetPanX / zoom;
+      const boundB = (width - offsetPanX) / zoom;
+      const minDoc = flipX ? docWidth - boundB : boundA;
+      const maxDoc = flipX ? docWidth - boundA : boundB;
+      const startDoc = Math.floor(minDoc / minorStep) * minorStep;
+      const endDoc = Math.ceil(maxDoc);
 
       for (let px = startDoc; px <= endDoc; px += minorStep) {
-        const sx = Math.round(offsetPanX + px * zoom) + 0.5;
+        const sx = Math.round(docToRulerX(px)) + 0.5;
         if (sx < 0 || sx > width) continue;
         const isMajor = px % majorStep === 0;
         ctx.moveTo(sx, isMajor ? 2 : RULER_SIZE - 5);
@@ -2654,13 +2687,13 @@ export class RulersModule implements PrymaModule {
       }
       if (g.axis !== "x") continue;
       ctx.fillStyle = resolveUiColor(g.color ?? this.guideColor);
-      const gx = Math.round(offsetPanX + g.pos * zoom);
+      const gx = Math.round(docToRulerX(g.pos));
       ctx.fillRect(gx - 1, RULER_SIZE - 5, 3, 5);
     }
 
     // Cursor indicator
     if (this.cursor.inViewport) {
-      const cx = Math.round(offsetPanX + (this.cursor.x + 0.5) * zoom) + 0.5;
+      const cx = Math.round(docToRulerX(this.cursor.x + 0.5)) + 0.5;
       ctx.strokeStyle = "#4f8ff7";
       ctx.beginPath();
       ctx.moveTo(cx, 0);
@@ -2700,6 +2733,9 @@ export class RulersModule implements PrymaModule {
 
     const docState = this.hub.doc.getState();
     const docHeight = Math.max(1, docState.height);
+    const flipY = Boolean(this.transform.flipY);
+    const docToRulerY = (py: number) =>
+      offsetPanY + (flipY ? docHeight - py : py) * zoom;
 
     ctx.strokeStyle = "#4b4b57";
     ctx.fillStyle = "#9ca3af";
@@ -2716,13 +2752,16 @@ export class RulersModule implements PrymaModule {
     if (this.unit === "percent") {
       const majorPct = this.pickMajorPercentStep(zoom, docHeight);
       const minorPct = majorPct >= 5 ? majorPct / 5 : majorPct === 2 ? 1 : 0.5;
-      const startPct =
-        Math.floor(((-offsetPanY / zoom / docHeight) * 100) / minorPct) * minorPct;
-      const endPct = Math.ceil(((height - offsetPanY) / zoom / docHeight) * 100);
+      const boundA = (-offsetPanY / zoom / docHeight) * 100;
+      const boundB = ((height - offsetPanY) / zoom / docHeight) * 100;
+      const minPct = flipY ? 100 - boundB : boundA;
+      const maxPct = flipY ? 100 - boundA : boundB;
+      const startPct = Math.floor(minPct / minorPct) * minorPct;
+      const endPct = Math.ceil(maxPct);
       for (let pct = startPct; pct <= endPct + 1e-6; pct += minorPct) {
         const roundedPct = Math.round(pct * 100) / 100;
         const py = (roundedPct / 100) * docHeight;
-        const sy = Math.round(offsetPanY + py * zoom) + 0.5;
+        const sy = Math.round(docToRulerY(py)) + 0.5;
         if (sy < 0 || sy > height) continue;
         const isMajor = Math.abs(roundedPct % majorPct) < 1e-4;
         ctx.moveTo(isMajor ? majorTickEndX : minorTickEndX, sy);
@@ -2739,12 +2778,15 @@ export class RulersModule implements PrymaModule {
     } else {
       const majorStep = this.pickMajorStep(zoom);
       const minorStep = majorStep >= 5 ? majorStep / 5 : 1;
-
-      const startDoc = Math.floor(-offsetPanY / zoom / minorStep) * minorStep;
-      const endDoc = Math.ceil((height - offsetPanY) / zoom);
+      const boundA = -offsetPanY / zoom;
+      const boundB = (height - offsetPanY) / zoom;
+      const minDoc = flipY ? docHeight - boundB : boundA;
+      const maxDoc = flipY ? docHeight - boundA : boundB;
+      const startDoc = Math.floor(minDoc / minorStep) * minorStep;
+      const endDoc = Math.ceil(maxDoc);
 
       for (let py = startDoc; py <= endDoc; py += minorStep) {
-        const sy = Math.round(offsetPanY + py * zoom) + 0.5;
+        const sy = Math.round(docToRulerY(py)) + 0.5;
         if (sy < 0 || sy > height) continue;
         const isMajor = py % majorStep === 0;
         ctx.moveTo(isMajor ? majorTickEndX : minorTickEndX, sy);
@@ -2769,13 +2811,13 @@ export class RulersModule implements PrymaModule {
       }
       if (g.axis !== "y") continue;
       ctx.fillStyle = resolveUiColor(g.color ?? this.guideColor);
-      const gy = Math.round(offsetPanY + g.pos * zoom);
+      const gy = Math.round(docToRulerY(g.pos));
       ctx.fillRect(markerX, gy - 1, 5, 3);
     }
 
     // Cursor indicator
     if (this.cursor.inViewport) {
-      const cy = Math.round(offsetPanY + (this.cursor.y + 0.5) * zoom) + 0.5;
+      const cy = Math.round(docToRulerY(this.cursor.y + 0.5)) + 0.5;
       ctx.strokeStyle = "#4f8ff7";
       ctx.beginPath();
       ctx.moveTo(0, cy);

@@ -829,9 +829,15 @@ export class RefBoardModule implements PrymaModule {
         ev.clientY >= vpRect.top &&
         ev.clientY <= vpRect.bottom
       ) {
-        const { panX, panY, zoom } = this.viewportTransform;
-        const docX = (ev.clientX - vpRect.left - panX) / zoom;
-        const docY = (ev.clientY - vpRect.top - panY) / zoom;
+        const { panX, panY, zoom, flipX, flipY, flipReferences, docWidth, docHeight } = this.viewportTransform;
+        const doFlipX = Boolean(flipX && flipReferences !== false);
+        const doFlipY = Boolean(flipY && flipReferences !== false);
+        const docW = docWidth ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().width : 0);
+        const docH = docHeight ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().height : 0);
+        const rawX = (ev.clientX - vpRect.left - panX) / zoom;
+        const rawY = (ev.clientY - vpRect.top - panY) / zoom;
+        const docX = doFlipX ? docW - rawX : rawX;
+        const docY = doFlipY ? docH - rawY : rawY;
 
         const snapshotBeforeDrop: ReferenceItem = { ...ref };
         if (!ref.placed) {
@@ -1152,9 +1158,16 @@ export class RefBoardModule implements PrymaModule {
 
   private docToClient(docX: number, docY: number): { x: number; y: number } {
     const rect = this.hub.ui.viewport.getBoundingClientRect();
+    const { panX, panY, zoom, flipX, flipY, flipReferences, docWidth, docHeight } = this.viewportTransform;
+    const doFlipX = Boolean(flipX && flipReferences !== false);
+    const doFlipY = Boolean(flipY && flipReferences !== false);
+    const docW = docWidth ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().width : 0);
+    const docH = docHeight ?? (this.hub.doc.hasActiveDocument() ? this.hub.doc.getState().height : 0);
+    const mappedX = doFlipX ? docW - docX : docX;
+    const mappedY = doFlipY ? docH - docY : docY;
     return {
-      x: rect.left + this.viewportTransform.panX + docX * this.viewportTransform.zoom,
-      y: rect.top + this.viewportTransform.panY + docY * this.viewportTransform.zoom,
+      x: rect.left + panX + mappedX * zoom,
+      y: rect.top + panY + mappedY * zoom,
     };
   }
 

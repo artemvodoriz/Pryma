@@ -358,6 +358,8 @@ export class TransformModule implements PrymaModule {
   private skewYInput!: HTMLInputElement;
   private flipXBtn!: HTMLButtonElement;
   private flipYBtn!: HTMLButtonElement;
+  private rotateCcwBtn!: HTMLButtonElement;
+  private rotateCwBtn!: HTMLButtonElement;
   private warpBtn!: HTMLButtonElement;
   private warpGridGroupEl!: HTMLElement;
   private warpGridDropdown!: SelectDropdownHandle<string>;
@@ -589,7 +591,30 @@ export class TransformModule implements PrymaModule {
       this.pushLocalSnapshot();
     });
 
-    flipGroup.append(this.flipXBtn, this.flipYBtn);
+    this.rotateCcwBtn = document.createElement("button");
+    this.rotateCcwBtn.type = "button";
+    this.rotateCcwBtn.className = "pryma-option-btn";
+    this.rotateCcwBtn.title = "Rotate 90° CCW";
+    setIcon(this.rotateCcwBtn, "rotateCcw");
+    this.rotateCcwBtn.addEventListener("click", () => {
+      this.rotateBy(-90);
+    });
+
+    this.rotateCwBtn = document.createElement("button");
+    this.rotateCwBtn.type = "button";
+    this.rotateCwBtn.className = "pryma-option-btn";
+    this.rotateCwBtn.title = "Rotate 90° CW";
+    setIcon(this.rotateCwBtn, "rotateCw");
+    this.rotateCwBtn.addEventListener("click", () => {
+      this.rotateBy(90);
+    });
+
+    flipGroup.append(
+      this.flipXBtn,
+      this.flipYBtn,
+      this.rotateCcwBtn,
+      this.rotateCwBtn
+    );
 
     this.warpBtn = document.createElement("button");
     this.warpBtn.type = "button";
@@ -4063,6 +4088,16 @@ export class TransformModule implements PrymaModule {
     };
   }
 
+  private rotateBy(deltaDeg: number): void {
+    if (!this.active) return;
+    this.setAngleAroundAnchor(
+      this.active,
+      this.normalizeAngle(this.active.angleDeg + deltaDeg)
+    );
+    this.applyPreview();
+    this.pushLocalSnapshot();
+  }
+
   private setAngleAroundAnchor(tr: ActiveTransform, nextAngleDeg: number): void {
     const anchor = this.getAnchorWorld(tr);
     const ox = (tr.anchorRatioX - 0.5) * tr.width;
@@ -4193,6 +4228,10 @@ export class TransformModule implements PrymaModule {
       this.applyPreview();
       this.pushLocalSnapshot();
     });
+
+    addItem("Rotate 90° CCW", () => this.rotateBy(-90));
+    addItem("Rotate 90° CW", () => this.rotateBy(90));
+    addItem("Rotate 180°", () => this.rotateBy(180));
 
     const modeDiv = document.createElement("div");
     modeDiv.className = "pryma-context-divider";

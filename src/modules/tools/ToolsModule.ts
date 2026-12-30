@@ -2,6 +2,7 @@ import {
   attachLabelScrub,
   blendPackedPixel,
   buildUnifiedLayerBuffer,
+  buildUnifiedSelectionBuffer,
   cloneExportCropZone,
   cloneLayerOverscan,
   cloneSelectionLayerMasks,
@@ -15,6 +16,7 @@ import {
   ensureUnifiedBounds,
   evaluateTimelineOverrides,
   evaluateTransformAtFrame,
+  extractSelectionWindowFromUnified,
   extractWindowFromUnified,
   getAirbrushMask,
   getBrushMask,
@@ -112,8 +114,10 @@ import {
   buildRectMask,
   buildWandMask,
   combineSelectionWithLayers,
+  computeSelectionMaskWorldBounds,
   createMoveCommand,
   createSelectionCommand,
+  flipSelectionMaskInBounds,
   normalizeRect,
   shiftSelectionLayerMasksTiled,
   shiftSelectionResultTiled,
@@ -240,7 +244,10 @@ export class ToolsModule implements PrymaModule {
   private selectionHudEl!: HTMLElement;
   private cropToLayerBtn!: HTMLButtonElement;
   private copyToLayerBtn!: HTMLButtonElement;
+  private deselectSelectionBtn!: HTMLButtonElement;
   private invertSelectionBtn!: HTMLButtonElement;
+  private flipHSelectionBtn!: HTMLButtonElement;
+  private flipVSelectionBtn!: HTMLButtonElement;
   private transformSelectionBtn!: HTMLButtonElement;
   private deleteSelectionBtn!: HTMLButtonElement;
   private selectionContextMenu: HTMLElement | null = null;
@@ -1099,6 +1106,31 @@ export class ToolsModule implements PrymaModule {
       }
 
       if (
+        this.hub.hotkeys.matches(e, "selection.flip-h") ||
+        this.hub.hotkeys.matches(e, "selection.flip-v")
+      ) {
+        const target = e.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (
+          !this.isTransforming &&
+          this.hub.doc.hasActiveDocument() &&
+          this.hub.doc.getState().hasSelection
+        ) {
+          e.preventDefault();
+          const axis = this.hub.hotkeys.matches(e, "selection.flip-h") ? "h" : "v";
+          this.flipSelection(axis);
+        }
+        return;
+      }
+
+      if (
         this.hub.hotkeys.matches(e, "selection.clear") ||
         (!e.ctrlKey &&
           !e.metaKey &&
@@ -1292,6 +1324,7 @@ export class ToolsModule implements PrymaModule {
           this.closeSelectionContextMenu();
           this.clearShiftLinePreview();
         }
+        this.syncOptionsWrapVisibility();
         this.syncSelectionHud();
       }),
       this.hub.events.on("tool:select", ({ toolId }) => {
@@ -1470,7 +1503,7 @@ export class ToolsModule implements PrymaModule {
     const hideForText =
       optionsTool === "text" ||
       (isDrawingTool && active !== null && isTextLayer(active));
-    this.optionsWrap.style.display = hideForText ? "none" : "";
+    this.optionsWrap.style.display = this.isTransforming || hideForText ? "none" : "";
   }
 
   private getBrushSizeForTool(toolId: ToolId = this.activeTool): number {
@@ -4348,6 +4381,14 @@ export class ToolsModule implements PrymaModule {
         title: "Transform selected area (Cmd/Ctrl+T)",
       }
     );
+    addItem("Flip Horizontal", () => this.flipSelection("h"), {
+      disabled: drawableTargets.length === 0,
+      title: "Flip selected area horizontally (Shift+H)",
+    });
+    addItem("Flip Vertical", () => this.flipSelection("v"), {
+      disabled: drawableTargets.length === 0,
+      title: "Flip selected area vertically (Shift+V)",
+    });
 
     addDivider();
 
@@ -5624,26 +5665,18 @@ export class ToolsModule implements PrymaModule {
       e.stopPropagation();
     });
 
-    this.cropToLayerBtn = document.createElement("button");
-    this.cropToLayerBtn.type = "button";
-    this.cropToLayerBtn.className = "pryma-btn-compact";
-    this.cropToLayerBtn.textContent = "Crop to Layer";
-    this.cropToLayerBtn.title = "Cut selected pixels into a new layer";
-    this.cropToLayerBtn.addEventListener("click", () =>
-      this.extractSelectionToLayer("cut")
-    );
+    const makeSep = () => {
+      const s = document.createElement("div");
+      s.className = "pryma-selection-hud-sep";
+      return s;
+    };
 
-    this.copyToLayerBtn = document.createElement("button");
-    this.copyToLayerBtn.type = "button";
-    this.copyToLayerBtn.className = "pryma-btn-compact";
-    this.copyToLayerBtn.textContent = "Copy to Layer";
-    this.copyToLayerBtn.title = "Copy selected pixels into a new layer";
-    this.copyToLayerBtn.addEventListener("click", () =>
-      this.extractSelectionToLayer("copy")
-    );
-
-    const sep = document.createElement("div");
-    sep.className = "pryma-selection-hud-sep";
+    this.deselectSelectionBtn = document.createElement("button");
+    this.deselectSelectionBtn.type = "button";
+    this.deselectSelectionBtn.className = "pryma-btn-compact";
+    this.deselectSelectionBtn.textContent = "Deselect";
+    this.deselectSelectionBtn.title = "Clear active selection (Esc)";
+    this.deselectSelectionBtn.addEventListener("click", () => this.deselect());
 
     this.invertSelectionBtn = document.createElement("button");
     this.invertSelectionBtn.type = "button";
@@ -5663,6 +5696,42 @@ export class ToolsModule implements PrymaModule {
       this.hub.events.emit("transform:start", {})
     );
 
+    this.flipHSelectionBtn = document.createElement("button");
+    this.flipHSelectionBtn.type = "button";
+    this.flipHSelectionBtn.className = "pryma-btn-compact pryma-selection-hud-icon-btn";
+    this.flipHSelectionBtn.title = "Flip Horizontal (Shift+H)";
+    setIcon(this.flipHSelectionBtn, "flipH", { size: 13 });
+    this.flipHSelectionBtn.addEventListener("click", () =>
+      this.flipSelection("h")
+    );
+
+    this.flipVSelectionBtn = document.createElement("button");
+    this.flipVSelectionBtn.type = "button";
+    this.flipVSelectionBtn.className = "pryma-btn-compact pryma-selection-hud-icon-btn";
+    this.flipVSelectionBtn.title = "Flip Vertical (Shift+V)";
+    setIcon(this.flipVSelectionBtn, "flipV", { size: 13 });
+    this.flipVSelectionBtn.addEventListener("click", () =>
+      this.flipSelection("v")
+    );
+
+    this.copyToLayerBtn = document.createElement("button");
+    this.copyToLayerBtn.type = "button";
+    this.copyToLayerBtn.className = "pryma-btn-compact";
+    this.copyToLayerBtn.textContent = "Copy to Layer";
+    this.copyToLayerBtn.title = "Copy selected pixels into a new layer";
+    this.copyToLayerBtn.addEventListener("click", () =>
+      this.extractSelectionToLayer("copy")
+    );
+
+    this.cropToLayerBtn = document.createElement("button");
+    this.cropToLayerBtn.type = "button";
+    this.cropToLayerBtn.className = "pryma-btn-compact";
+    this.cropToLayerBtn.textContent = "Crop to Layer";
+    this.cropToLayerBtn.title = "Cut selected pixels into a new layer";
+    this.cropToLayerBtn.addEventListener("click", () =>
+      this.extractSelectionToLayer("cut")
+    );
+
     this.deleteSelectionBtn = document.createElement("button");
     this.deleteSelectionBtn.type = "button";
     this.deleteSelectionBtn.className = "pryma-btn-compact is-danger-subtle";
@@ -5673,11 +5742,16 @@ export class ToolsModule implements PrymaModule {
     );
 
     this.selectionHudEl.append(
-      this.cropToLayerBtn,
-      this.copyToLayerBtn,
-      sep,
+      this.deselectSelectionBtn,
       this.invertSelectionBtn,
+      makeSep(),
       this.transformSelectionBtn,
+      this.flipHSelectionBtn,
+      this.flipVSelectionBtn,
+      makeSep(),
+      this.copyToLayerBtn,
+      this.cropToLayerBtn,
+      makeSep(),
       this.deleteSelectionBtn
     );
     this.hub.ui.viewport.appendChild(this.selectionHudEl);
@@ -5708,9 +5782,13 @@ export class ToolsModule implements PrymaModule {
       isSmartObjectLayer(layer);
     this.copyToLayerBtn.disabled = !hasLayerContent;
     this.cropToLayerBtn.disabled = lockedOrShape || !hasLayerContent;
+    this.deselectSelectionBtn.disabled = false;
     this.invertSelectionBtn.disabled = false;
-    this.transformSelectionBtn.disabled = !this.canTransformSelection();
     const drawableTargets = this.getDrawableTargetLayers();
+    const canFlip = drawableTargets.length > 0;
+    this.flipHSelectionBtn.disabled = !canFlip;
+    this.flipVSelectionBtn.disabled = !canFlip;
+    this.transformSelectionBtn.disabled = !this.canTransformSelection();
     this.deleteSelectionBtn.disabled =
       drawableTargets.length === 0 ||
       !drawableTargets.some((l) => this.hasSelectionContentInNode(l));
@@ -6036,6 +6114,381 @@ export class ToolsModule implements PrymaModule {
         })),
       })),
     };
+  }
+
+  /**
+   * Mirrors the selected pixels and selection mask(s) in-place along the given axis
+   * without entering Free Transform. Preserves overscan, per-layer Wand masks, and symmetry.
+   */
+  private flipSelection(axis: "h" | "v"): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    const state = this.hub.doc.getState();
+    if (!state.hasSelection) return;
+
+    const layers = this.getDrawableTargetLayers();
+    if (layers.length === 0) return;
+
+    const {
+      width,
+      height,
+      selectionMask,
+      selectionOverscan,
+      selectionLayerMasks,
+      selectionSymmetrySector,
+    } = state;
+
+    const beforeMask = new Uint8Array(selectionMask);
+    const beforeSelOverscan = cloneSelectionOverscan(selectionOverscan);
+    const beforeLayerMasks = cloneSelectionLayerMasks(selectionLayerMasks);
+    const beforeSymmetrySector = selectionSymmetrySector;
+
+    const activeSym = this.hub.doc.getActiveSymmetrySource();
+    let sectorFilter: ((wx: number, wy: number) => boolean) | undefined;
+    let symmetryMapper:
+      | ((wx: number, wy: number) => Array<{ x: number; y: number }>)
+      | undefined;
+
+    if (activeSym) {
+      let primarySector = 0;
+      const fullBounds = computeSelectionMaskWorldBounds(
+        selectionMask,
+        selectionOverscan,
+        width,
+        height
+      );
+      if (fullBounds) {
+        let found = false;
+        if (selectionSymmetrySector !== undefined) {
+          outerPref: for (
+            let y = fullBounds.y;
+            y < fullBounds.y + fullBounds.h;
+            y++
+          ) {
+            for (let x = fullBounds.x; x < fullBounds.x + fullBounds.w; x++) {
+              if (
+                isSelectionPixelSet(
+                  selectionMask,
+                  selectionOverscan,
+                  width,
+                  height,
+                  x,
+                  y
+                ) &&
+                isPointInSymmetrySector(x, y, selectionSymmetrySector, activeSym)
+              ) {
+                primarySector = selectionSymmetrySector;
+                found = true;
+                break outerPref;
+              }
+            }
+          }
+        }
+        if (!found) {
+          outerAny: for (
+            let y = fullBounds.y;
+            y < fullBounds.y + fullBounds.h;
+            y++
+          ) {
+            for (let x = fullBounds.x; x < fullBounds.x + fullBounds.w; x++) {
+              if (
+                isSelectionPixelSet(
+                  selectionMask,
+                  selectionOverscan,
+                  width,
+                  height,
+                  x,
+                  y
+                )
+              ) {
+                primarySector = getSymmetrySectorIndex(x, y, activeSym);
+                break outerAny;
+              }
+            }
+          }
+        }
+      }
+      sectorFilter = (wx, wy) =>
+        isPointInSymmetrySector(wx, wy, primarySector, activeSym);
+      symmetryMapper = (wx, wy) => mapSymmetryPoints(wx, wy, activeSym, true);
+    }
+
+    // Compute exact flip bounding box (sector-local when symmetry is active)
+    const bbox = computeSelectionMaskWorldBounds(
+      selectionMask,
+      selectionOverscan,
+      width,
+      height,
+      sectorFilter
+    );
+    if (!bbox) return;
+
+    // Include full selection bounds for clearing mirrored copies in symmetry mode
+    const clearBounds =
+      computeSelectionMaskWorldBounds(
+        selectionMask,
+        selectionOverscan,
+        width,
+        height
+      ) ?? bbox;
+
+    const snaps: Array<{
+      layer: LayerNode;
+      beforePixels: Uint32Array;
+      beforeOverscan: LayerOverscan | undefined;
+      afterPixels: Uint32Array;
+      afterOverscan: LayerOverscan | undefined;
+    }> = [];
+
+    for (const layer of layers) {
+      const layerSel = getLayerSelectionMask(
+        selectionMask,
+        selectionOverscan,
+        selectionLayerMasks,
+        layer.id
+      );
+      const lifted: Array<{ x: number; y: number; px: PackedColor }> = [];
+      let writeMinX = Math.min(clearBounds.x, bbox.x);
+      let writeMinY = Math.min(clearBounds.y, bbox.y);
+      let writeMaxX = Math.max(
+        clearBounds.x + clearBounds.w - 1,
+        bbox.x + bbox.w - 1
+      );
+      let writeMaxY = Math.max(
+        clearBounds.y + clearBounds.h - 1,
+        bbox.y + bbox.h - 1
+      );
+
+      const u = buildUnifiedLayerBuffer(layer.pixels, layer.overscan, width, height);
+      let hasAnySelectedPixel = false;
+
+      // Lift opaque pixels inside bbox (and primary sector when symmetry is active)
+      for (let wy = bbox.y; wy < bbox.y + bbox.h; wy++) {
+        for (let wx = bbox.x; wx < bbox.x + bbox.w; wx++) {
+          if (sectorFilter && !sectorFilter(wx, wy)) continue;
+          if (
+            !isSelectionPixelSet(
+              layerSel.mask,
+              layerSel.overscan,
+              width,
+              height,
+              wx,
+              wy
+            )
+          ) {
+            continue;
+          }
+          if (
+            wx < u.minX ||
+            wy < u.minY ||
+            wx >= u.minX + u.width ||
+            wy >= u.minY + u.height
+          ) {
+            continue;
+          }
+          const px = u.pixels[(wy - u.minY) * u.width + (wx - u.minX)];
+          if (px === 0) continue;
+          hasAnySelectedPixel = true;
+          const mx =
+            axis === "h" ? bbox.x + bbox.w - 1 - (wx - bbox.x) : wx;
+          const my =
+            axis === "v" ? bbox.y + bbox.h - 1 - (wy - bbox.y) : wy;
+          if (symmetryMapper) {
+            const pts = symmetryMapper(mx, my);
+            for (let i = 0; i < pts.length; i++) {
+              const p = pts[i];
+              if (p.x < writeMinX) writeMinX = p.x;
+              if (p.y < writeMinY) writeMinY = p.y;
+              if (p.x > writeMaxX) writeMaxX = p.x;
+              if (p.y > writeMaxY) writeMaxY = p.y;
+              lifted.push({ x: p.x, y: p.y, px });
+            }
+          } else {
+            lifted.push({ x: mx, y: my, px });
+          }
+        }
+      }
+
+      if (!hasAnySelectedPixel) continue;
+
+      const beforePixels = new Uint32Array(layer.pixels);
+      const beforeOverscan = cloneLayerOverscan(layer.overscan);
+
+      ensureUnifiedBounds(
+        u,
+        writeMinX,
+        writeMinY,
+        writeMaxX + 1,
+        writeMaxY + 1,
+        0
+      );
+
+      // Clear source selected positions across full clearBounds
+      for (let wy = clearBounds.y; wy < clearBounds.y + clearBounds.h; wy++) {
+        const rowOff = (wy - u.minY) * u.width - u.minX;
+        for (let wx = clearBounds.x; wx < clearBounds.x + clearBounds.w; wx++) {
+          if (
+            isSelectionPixelSet(
+              layerSel.mask,
+              layerSel.overscan,
+              width,
+              height,
+              wx,
+              wy
+            )
+          ) {
+            u.pixels[rowOff + wx] = 0;
+          }
+        }
+      }
+
+      // Stamp lifted opaque pixels at mirrored positions (transparent padding leaves bg intact)
+      for (let i = 0; i < lifted.length; i++) {
+        const item = lifted[i];
+        u.pixels[(item.y - u.minY) * u.width + (item.x - u.minX)] = item.px;
+      }
+
+      const next = extractWindowFromUnified(u, { x: 0, y: 0, w: width, h: height });
+      layer.pixels = next.pixels;
+      layer.overscan = next.overscan;
+      snaps.push({
+        layer,
+        beforePixels,
+        beforeOverscan,
+        afterPixels: new Uint32Array(next.pixels),
+        afterOverscan: cloneLayerOverscan(next.overscan),
+      });
+    }
+
+    // Mirror the selection mask(s) inside the same bounding box
+    let afterMask: Uint8Array;
+    let afterSelOverscan: SelectionOverscan | undefined;
+    let afterLayerMasks: Map<string, LayerSelectionMask> | undefined;
+
+    if (selectionLayerMasks) {
+      const targetIds = new Set(layers.map((l) => l.id));
+      afterLayerMasks = new Map<string, LayerSelectionMask>();
+      let unionMinX = 0;
+      let unionMinY = 0;
+      let unionMaxX = width - 1;
+      let unionMaxY = height - 1;
+
+      for (const [layerId, entry] of selectionLayerMasks) {
+        const nextEntry = targetIds.has(layerId)
+          ? flipSelectionMaskInBounds(
+              entry.mask,
+              entry.overscan,
+              width,
+              height,
+              bbox,
+              axis,
+              { sectorFilter, symmetryMapper }
+            )
+          : {
+              mask: new Uint8Array(entry.mask),
+              overscan: cloneSelectionOverscan(entry.overscan),
+            };
+        afterLayerMasks.set(layerId, nextEntry);
+        if (nextEntry.overscan) {
+          const ov = nextEntry.overscan;
+          unionMinX = Math.min(unionMinX, -ov.offsetX);
+          unionMinY = Math.min(unionMinY, -ov.offsetY);
+          unionMaxX = Math.max(unionMaxX, -ov.offsetX + ov.width - 1);
+          unionMaxY = Math.max(unionMaxY, -ov.offsetY + ov.height - 1);
+        }
+      }
+
+      const unionW = unionMaxX - unionMinX + 1;
+      const unionH = unionMaxY - unionMinY + 1;
+      const unionMask = new Uint8Array(unionW * unionH);
+      for (const entry of afterLayerMasks.values()) {
+        const src = buildUnifiedSelectionBuffer(
+          entry.mask,
+          entry.overscan,
+          width,
+          height
+        );
+        for (let uy = 0; uy < src.height; uy++) {
+          const dstRow = (src.minY + uy - unionMinY) * unionW + (src.minX - unionMinX);
+          const srcRow = uy * src.width;
+          for (let ux = 0; ux < src.width; ux++) {
+            if (src.mask[srcRow + ux] !== 0) {
+              unionMask[dstRow + ux] = 1;
+            }
+          }
+        }
+      }
+      const unionExtracted = extractSelectionWindowFromUnified(
+        { minX: unionMinX, minY: unionMinY, width: unionW, height: unionH, mask: unionMask },
+        { x: 0, y: 0, w: width, h: height }
+      );
+      afterMask = unionExtracted.mask;
+      afterSelOverscan = unionExtracted.overscan;
+    } else {
+      const flipped = flipSelectionMaskInBounds(
+        selectionMask,
+        selectionOverscan,
+        width,
+        height,
+        bbox,
+        axis,
+        { sectorFilter, symmetryMapper }
+      );
+      afterMask = flipped.mask;
+      afterSelOverscan = flipped.overscan;
+    }
+
+    const maskChanged =
+      !selectionMasksEqual(
+        beforeMask,
+        beforeSelOverscan,
+        afterMask,
+        afterSelOverscan,
+        width,
+        height
+      ) ||
+      !selectionLayerMasksEqual(beforeLayerMasks, afterLayerMasks, width, height);
+    if (snaps.length === 0 && !maskChanged) return;
+
+    const afterSymmetrySector = beforeSymmetrySector;
+    const doc = this.hub.doc;
+    doc.setSelectionMask(
+      afterMask,
+      afterSelOverscan,
+      afterLayerMasks,
+      afterSymmetrySector
+    );
+    doc.markDirty();
+
+    this.hub.history.pushExecuted({
+      id: crypto.randomUUID(),
+      label: axis === "h" ? "Flip Selection Horizontal" : "Flip Selection Vertical",
+      execute() {
+        for (const s of snaps) {
+          s.layer.pixels = new Uint32Array(s.afterPixels);
+          s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
+        }
+        doc.setSelectionMask(
+          afterMask,
+          cloneSelectionOverscan(afterSelOverscan),
+          cloneSelectionLayerMasks(afterLayerMasks),
+          afterSymmetrySector
+        );
+        doc.markDirty();
+      },
+      undo() {
+        for (const s of snaps) {
+          s.layer.pixels = new Uint32Array(s.beforePixels);
+          s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
+        }
+        doc.setSelectionMask(
+          beforeMask,
+          cloneSelectionOverscan(beforeSelOverscan),
+          cloneSelectionLayerMasks(beforeLayerMasks),
+          beforeSymmetrySector
+        );
+        doc.markDirty();
+      },
+    });
   }
 
   private clearSelectionPixels(clearSelectionAfter = false): void {

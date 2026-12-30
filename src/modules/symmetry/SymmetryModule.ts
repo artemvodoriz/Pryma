@@ -27,14 +27,15 @@ import {
   type ViewportTransform,
 } from "../../core";
 
-type DrawModeTab = "symmetry" | "tiled";
+type DrawModeTab = "symmetry" | "tiled" | "view";
 
 const DEFAULT_SYMMETRY_COLOR = "#38bdf8";
 
 /**
- * Draw Mode module (`mod-symmetry`):
+ * Draw Assist module (`mod-symmetry`):
  * Provides a floating top-left canvas button and popover combining Symmetry
- * (integer-aligned mirror/rotational axes) and Tiled Mode (seamless preview).
+ * (integer-aligned mirror/rotational axes), Tiled Mode (seamless preview),
+ * and non-destructive Flip View controls.
  */
 export class SymmetryModule implements PrymaModule {
   readonly id = "mod-symmetry";
@@ -47,6 +48,14 @@ export class SymmetryModule implements PrymaModule {
   private readonly popoverTabBtns = new Map<DrawModeTab, HTMLButtonElement>();
   private symmetryPageEl!: HTMLElement;
   private tiledPageEl!: HTMLElement;
+  private viewPageEl!: HTMLElement;
+  private flipViewXSwitch!: ToggleSwitchHandle;
+  private flipViewYSwitch!: ToggleSwitchHandle;
+  private flipReferencesSwitch!: ToggleSwitchHandle;
+  private flipViewResetBtn!: HTMLButtonElement;
+  private flipViewX = false;
+  private flipViewY = false;
+  private flipReferences = true;
 
   private showSymmetrySwitch!: ToggleSwitchHandle;
   private addBtn!: HTMLButtonElement;
@@ -116,8 +125,8 @@ export class SymmetryModule implements PrymaModule {
     this.fabBtn.type = "button";
     this.fabBtn.className = "pryma-ruler-fab pryma-draw-mode-fab";
     setIcon(this.fabBtn, "symmetryPanel", { size: 18, strokeWidth: 1.75 });
-    this.fabBtn.title = "Draw Mode (Symmetry & Tiled)";
-    this.fabBtn.setAttribute("aria-label", "Draw Mode");
+    this.fabBtn.title = "Draw Assist (Symmetry, Tiled & View)";
+    this.fabBtn.setAttribute("aria-label", "Draw Assist");
     this.fabBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.fabBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -131,14 +140,15 @@ export class SymmetryModule implements PrymaModule {
 
     const title = document.createElement("div");
     title.className = "pryma-ruler-popover-title";
-    title.textContent = "Draw Mode";
+    title.textContent = "Draw Assist";
 
     const tabsRow = document.createElement("div");
-    tabsRow.className = "pryma-viewport-popover-tabs is-cols-2";
+    tabsRow.className = "pryma-viewport-popover-tabs is-cols-3";
     tabsRow.setAttribute("role", "tablist");
     const tabs: Array<{ id: DrawModeTab; label: string }> = [
       { id: "symmetry", label: "Symmetry" },
       { id: "tiled", label: "Tiled" },
+      { id: "view", label: "View" },
     ];
     for (const def of tabs) {
       const btn = document.createElement("button");
@@ -402,10 +412,71 @@ export class SymmetryModule implements PrymaModule {
     this.tiledPageEl.className = "pryma-modal-form";
     this.tiledPageEl.append(tiledModeBlock, tiledPreviewBlock);
 
-    this.popoverEl.append(title, tabsRow, this.symmetryPageEl, this.tiledPageEl);
+    // View tab (non-destructive Flip View preview)
+    this.flipViewXSwitch = createToggleSwitch({
+      label: "Flip Horizontal (F)",
+      checked: this.flipViewX,
+      title: "Mirror the canvas view horizontally without changing pixels (tap F to toggle, hold F to peek)",
+      onChange: (checked) => {
+        this.hub.events.emit("viewport:set-flip-view", { flipX: checked });
+      },
+    });
+
+    this.flipViewYSwitch = createToggleSwitch({
+      label: "Flip Vertical (Shift+F)",
+      checked: this.flipViewY,
+      title: "Mirror the canvas view vertically without changing pixels (tap Shift+F to toggle, hold Shift+F to peek)",
+      onChange: (checked) => {
+        this.hub.events.emit("viewport:set-flip-view", { flipY: checked });
+      },
+    });
+
+    this.flipReferencesSwitch = createToggleSwitch({
+      label: "Flip References",
+      checked: this.flipReferences,
+      title: "Also mirror RefBoard images when Flip View is active",
+      onChange: (checked) => {
+        this.hub.events.emit("viewport:set-flip-view", {
+          flipReferences: checked,
+        });
+      },
+    });
+
+    this.flipViewResetBtn = document.createElement("button");
+    this.flipViewResetBtn.type = "button";
+    this.flipViewResetBtn.className = "pryma-btn-compact pryma-ruler-clear-btn";
+    this.flipViewResetBtn.textContent = "Reset Flip View";
+    this.flipViewResetBtn.disabled = true;
+    this.flipViewResetBtn.addEventListener("click", () => {
+      this.hub.events.emit("viewport:set-flip-view", {
+        flipX: false,
+        flipY: false,
+      });
+    });
+
+    const flipViewBlock = createBlock(
+      "Flip View",
+      this.flipViewXSwitch.row,
+      this.flipViewYSwitch.row,
+      this.flipReferencesSwitch.row,
+      this.flipViewResetBtn
+    );
+
+    this.viewPageEl = document.createElement("div");
+    this.viewPageEl.className = "pryma-modal-form";
+    this.viewPageEl.append(flipViewBlock);
+
+    this.popoverEl.append(
+      title,
+      tabsRow,
+      this.symmetryPageEl,
+      this.tiledPageEl,
+      this.viewPageEl
+    );
     this.hub.ui.viewport.append(this.fabBtn, this.popoverEl);
     this.setPopoverTab(this.popoverTab);
     this.syncTiledUI();
+    this.syncViewUI();
   }
 
   private setPopoverOpen(open: boolean): void {
@@ -424,6 +495,15 @@ export class SymmetryModule implements PrymaModule {
     }
     this.symmetryPageEl.style.display = tab === "symmetry" ? "flex" : "none";
     this.tiledPageEl.style.display = tab === "tiled" ? "flex" : "none";
+    this.viewPageEl.style.display = tab === "view" ? "flex" : "none";
+  }
+
+  private syncViewUI(): void {
+    if (!this.flipViewXSwitch) return;
+    this.flipViewXSwitch.setChecked(this.flipViewX);
+    this.flipViewYSwitch.setChecked(this.flipViewY);
+    this.flipReferencesSwitch.setChecked(this.flipReferences);
+    this.flipViewResetBtn.disabled = !this.flipViewX && !this.flipViewY;
   }
 
   private syncFabIndicators(): void {
@@ -432,7 +512,11 @@ export class SymmetryModule implements PrymaModule {
     const sym = hasDoc ? this.hub.doc.getSymmetryState() : null;
     const symActive = Boolean(sym && sym.enabled && sym.sources.length > 0);
     const tiledActive = hasDoc && this.tiledMode !== "off";
-    this.fabBtn.classList.toggle("has-draw-mode", symActive || tiledActive);
+    const flipActive = hasDoc && (this.flipViewX || this.flipViewY);
+    this.fabBtn.classList.toggle(
+      "has-draw-mode",
+      symActive || tiledActive || flipActive
+    );
   }
 
   private loadTiledFromDocument(): void {
@@ -639,6 +723,16 @@ export class SymmetryModule implements PrymaModule {
       this.hub.events.on("viewport:transform", (t) => {
         this.viewportTransform = t;
       }),
+      this.hub.events.on(
+        "viewport:flip-view-changed",
+        ({ flipX, flipY, flipReferences }) => {
+          this.flipViewX = flipX;
+          this.flipViewY = flipY;
+          this.flipReferences = flipReferences;
+          this.syncViewUI();
+          this.syncFabIndicators();
+        }
+      ),
       this.hub.events.on("viewport:pointerdown", (e) => this.onPointerDown(e)),
       this.hub.events.on("viewport:pointermove", (e) => this.onPointerMove(e)),
       this.hub.events.on("viewport:pointerup", () => this.onPointerUp())

@@ -6,6 +6,7 @@ import {
   collectNodesWithCropZones,
   compositeNodeTree,
   computeFxPadding,
+  createCanvasTransformCommand,
   createDefaultGoldenGuideSettings,
   CURSOR_AIRBRUSH,
   CURSOR_AIRBRUSH_ALPHA_LOCK,
@@ -79,6 +80,7 @@ import {
   hitTestGoldenGuide,
   isAngledGuide,
   isInsideTiledPreviewBounds,
+  isInputFocused,
   isNodeHiddenByTimeline,
   isSelectionPixelSet,
   isShapeLayer,
@@ -239,6 +241,23 @@ export class ViewportModule implements PrymaModule {
   private panX = 0;
   private panY = 0;
   private zoom = 1;
+  private flipViewX = false;
+  private flipViewY = false;
+  private flipReferences = true;
+  private readonly tabFlipState = new Map<
+    string,
+    { flipX: boolean; flipY: boolean }
+  >();
+  private flipPeek: {
+    axis: "x" | "y";
+    code: string;
+    startTime: number;
+    usedAction: boolean;
+  } | null = null;
+  private flipViewBadgeEl!: HTMLButtonElement;
+  private canvasMenuWrap: HTMLElement | null = null;
+  private canvasMenuCtrl: { setOpen: (open: boolean) => void; dispose: () => void } | null = null;
+  private readonly canvasMenuButtons: HTMLButtonElement[] = [];
 
   private gridMode: PixelGridMode = "off";
   private tiledMode: TiledMode = "off";
@@ -412,6 +431,21 @@ export class ViewportModule implements PrymaModule {
     this.saveIndicatorEl.setAttribute("aria-hidden", "true");
     setIcon(this.saveIndicatorEl, "save", { size: 16 });
     hub.ui.viewport.appendChild(this.saveIndicatorEl);
+
+    this.flipViewBadgeEl = document.createElement("button");
+    this.flipViewBadgeEl.type = "button";
+    this.flipViewBadgeEl.className = "pryma-flip-view-badge";
+    this.flipViewBadgeEl.style.display = "none";
+    this.flipViewBadgeEl.title = "Click to reset Flip View";
+    this.flipViewBadgeEl.addEventListener("pointerdown", (e) =>
+      e.stopPropagation()
+    );
+    this.flipViewBadgeEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setFlipView({ flipX: false, flipY: false });
+    });
+    hub.ui.viewport.appendChild(this.flipViewBadgeEl);
+    this.mountCanvasMenu(hub);
     this.mountControls(hub);
     this.allocateOffscreenBuffers();
 
@@ -446,7 +480,98 @@ export class ViewportModule implements PrymaModule {
 
     this.canvas.remove();
     this.saveIndicatorEl.remove();
+    this.flipViewBadgeEl.remove();
+    this.canvasMenuCtrl?.dispose();
+    this.canvasMenuCtrl = null;
+    this.canvasMenuWrap?.remove();
+    this.canvasMenuWrap = null;
+    this.canvasMenuButtons.length = 0;
     this.zoomOptionsWrap.remove();
+  }
+
+  private mountCanvasMenu(hub: PrymaHub): void {
+    const wrap = document.createElement("div");
+    wrap.className = "pryma-menubar-item";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pryma-menubar-btn";
+    btn.textContent = "Canvas";
+
+    const dropdown = document.createElement("div");
+    dropdown.className = "pryma-menubar-dropdown";
+    const ctrl = hub.ui.registerMenuDropdown(btn, dropdown);
+
+    const addAction = (label: string, op: "flip-h" | "flip-v" | "rot-cw" | "rot-ccw" | "rot-180") => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "pryma-menubar-option";
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      item.appendChild(lbl);
+      item.addEventListener("click", () => {
+        ctrl.setOpen(false);
+        this.applyCanvasTransform(op);
+      });
+      this.canvasMenuButtons.push(item);
+      dropdown.appendChild(item);
+    };
+
+    addAction("Flip Canvas Horizontal", "flip-h");
+    addAction("Flip Canvas Vertical", "flip-v");
+
+    const sep = document.createElement("div");
+    sep.className = "pryma-menubar-sep";
+    dropdown.appendChild(sep);
+
+    addAction("Rotate Canvas 90° CW", "rot-cw");
+    addAction("Rotate Canvas 90° CCW", "rot-ccw");
+    addAction("Rotate Canvas 180°", "rot-180");
+
+    wrap.append(btn, dropdown);
+    hub.ui.menuBar.appendChild(wrap);
+    this.canvasMenuWrap = wrap;
+    this.canvasMenuCtrl = ctrl;
+    this.syncCanvasMenuState();
+  }
+
+  private syncCanvasMenuState(): void {
+    const hasDoc = this.hub.doc.hasActiveDocument();
+    for (const btn of this.canvasMenuButtons) {
+      btn.disabled = !hasDoc;
+    }
+  }
+
+  private applyCanvasTransform(
+    op: "flip-h" | "flip-v" | "rot-cw" | "rot-ccw" | "rot-180"
+  ): void {
+    if (!this.hub.doc.hasActiveDocument()) return;
+    if (this.transformOverlay) return;
+    const cmd = createCanvasTransformCommand(
+      this.hub.doc,
+      op,
+      (nextW, nextH, hasSmart) => {
+        const s = this.hub.doc.getState();
+        // Keep the rotated canvas centered at the same zoom when dimensions swap
+        if (s.camera) {
+          s.camera = {
+            zoom: this.zoom,
+            panX: Math.round((this.viewWidth - nextW * this.zoom) / 2),
+            panY: Math.round((this.viewHeight - nextH * this.zoom) / 2),
+          };
+        }
+        this.hub.events.emit("document:created", {
+          documentId: s.id,
+          width: nextW,
+          height: nextH,
+        });
+        this.hub.events.emit("symmetry:changed", { state: s.symmetry });
+        if (hasSmart) {
+          this.hub.events.emit("smart-object:changed", {});
+        }
+      }
+    );
+    this.hub.history.execute(cmd);
   }
 
   private mountControls(hub: PrymaHub): void {
@@ -680,6 +805,17 @@ export class ViewportModule implements PrymaModule {
       this.tiledOpacity = normalizeTiledOpacity(docState.rulers.tiledOpacity);
       this.tiledShowBorder = docState.rulers.tiledShowBorder ?? true;
 
+      const savedFlip = this.tabFlipState.get(docState.id);
+      this.flipViewX = savedFlip?.flipX ?? false;
+      this.flipViewY = savedFlip?.flipY ?? false;
+      this.flipPeek = null;
+      this.syncFlipViewBadge();
+      this.hub.events.emit("viewport:flip-view-changed", {
+        flipX: this.flipViewX,
+        flipY: this.flipViewY,
+        flipReferences: this.flipReferences,
+      });
+
       const savedCamera = docState.camera;
       if (savedCamera) {
         this.setZoom(savedCamera.zoom);
@@ -689,6 +825,7 @@ export class ViewportModule implements PrymaModule {
       } else {
         this.fitToViewport();
       }
+      this.syncCanvasMenuState();
       this.updateCursorStyle();
       this.scheduleRender();
     };
@@ -836,6 +973,12 @@ export class ViewportModule implements PrymaModule {
           this.scheduleRender();
         }
       ),
+      this.hub.events.on("viewport:set-flip-view", (patch) => {
+        this.setFlipView(patch);
+      }),
+      this.hub.events.on("tabs:changed", () => {
+        this.syncCanvasMenuState();
+      }),
       this.hub.events.on("tool:brush-size", ({ size }) => {
         this.brushSize = Math.max(1, size);
         this.scheduleRender();
@@ -1071,6 +1214,9 @@ export class ViewportModule implements PrymaModule {
     );
 
     const onPointerDown = (e: PointerEvent) => {
+      if (this.flipPeek) {
+        this.flipPeek.usedAction = true;
+      }
       if (
         e.button === 1 ||
         (e.button === 0 && (this.isSpaceDown || this.activeTool === "hand"))
@@ -1602,12 +1748,57 @@ export class ViewportModule implements PrymaModule {
         this.updateCursorStyle();
         this.scheduleRender();
       }
+      this.flipPeek = null;
+    };
+
+    const onFlipKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (isInputFocused(e.target)) return;
+      if (this.transformOverlay) return;
+      if (!this.hub.doc.hasActiveDocument()) return;
+
+      const isFlipH = this.hub.hotkeys.matches(e, "view.flip-h");
+      const isFlipV = this.hub.hotkeys.matches(e, "view.flip-v");
+      if (!isFlipH && !isFlipV) return;
+
+      e.preventDefault();
+      if (this.flipPeek) return;
+
+      const axis: "x" | "y" = isFlipV ? "y" : "x";
+      this.setFlipView(
+        axis === "x"
+          ? { flipX: !this.flipViewX }
+          : { flipY: !this.flipViewY }
+      );
+      this.flipPeek = {
+        axis,
+        code: e.code,
+        startTime: Date.now(),
+        usedAction: false,
+      };
+    };
+
+    const onFlipKeyUp = (e: KeyboardEvent) => {
+      if (!this.flipPeek || e.code !== this.flipPeek.code) return;
+      const peek = this.flipPeek;
+      this.flipPeek = null;
+      const heldMs = Date.now() - peek.startTime;
+      // Spring-loaded peek: revert when held >= 250ms or used while drawing
+      if (heldMs >= 250 || peek.usedAction) {
+        this.setFlipView(
+          peek.axis === "x"
+            ? { flipX: !this.flipViewX }
+            : { flipY: !this.flipViewY }
+        );
+      }
     };
 
     window.addEventListener("keydown", onSpaceKeyDown);
     window.addEventListener("keyup", onSpaceKeyUp);
     window.addEventListener("keydown", onModKeyDown);
     window.addEventListener("keyup", onModKeyUp);
+    window.addEventListener("keydown", onFlipKeyDown);
+    window.addEventListener("keyup", onFlipKeyUp);
     window.addEventListener("blur", onWindowBlur);
 
     this.canvas.addEventListener("pointerdown", onPointerDown);
@@ -1624,6 +1815,8 @@ export class ViewportModule implements PrymaModule {
       window.removeEventListener("keyup", onSpaceKeyUp);
       window.removeEventListener("keydown", onModKeyDown);
       window.removeEventListener("keyup", onModKeyUp);
+      window.removeEventListener("keydown", onFlipKeyDown);
+      window.removeEventListener("keyup", onFlipKeyUp);
       window.removeEventListener("blur", onWindowBlur);
       this.canvas.removeEventListener("pointerdown", onPointerDown);
       this.canvas.removeEventListener("pointermove", onPointerMove);
@@ -1665,9 +1858,12 @@ export class ViewportModule implements PrymaModule {
     let bestDist = hitRadius;
     let nextCursor: string | null = null;
 
+    const { width: symDocW, height: symDocH } = this.hub.doc.getState();
     for (const s of sym.sources) {
-      const sx = rect.left + drawX + s.cx * this.zoom;
-      const sy = rect.top + drawY + s.cy * this.zoom;
+      const mx = this.flipViewX ? symDocW - s.cx : s.cx;
+      const my = this.flipViewY ? symDocH - s.cy : s.cy;
+      const sx = rect.left + drawX + mx * this.zoom;
+      const sy = rect.top + drawY + my * this.zoom;
       const d = Math.hypot(clientX - sx, clientY - sy);
       if (d <= bestDist) {
         bestDist = d;
@@ -2094,15 +2290,74 @@ export class ViewportModule implements PrymaModule {
     this.setCanvasCursor(nextCursor);
   }
 
+  private setFlipView(patch: {
+    flipX?: boolean;
+    flipY?: boolean;
+    flipReferences?: boolean;
+  }): void {
+    let changed = false;
+    if (patch.flipX !== undefined && patch.flipX !== this.flipViewX) {
+      this.flipViewX = patch.flipX;
+      changed = true;
+    }
+    if (patch.flipY !== undefined && patch.flipY !== this.flipViewY) {
+      this.flipViewY = patch.flipY;
+      changed = true;
+    }
+    if (
+      patch.flipReferences !== undefined &&
+      patch.flipReferences !== this.flipReferences
+    ) {
+      this.flipReferences = patch.flipReferences;
+      changed = true;
+    }
+    if (!changed) return;
+    if (this.hub.doc.hasActiveDocument()) {
+      this.tabFlipState.set(this.hub.doc.getState().id, {
+        flipX: this.flipViewX,
+        flipY: this.flipViewY,
+      });
+    }
+    this.syncFlipViewBadge();
+    this.hub.events.emit("viewport:flip-view-changed", {
+      flipX: this.flipViewX,
+      flipY: this.flipViewY,
+      flipReferences: this.flipReferences,
+    });
+    this.scheduleRender();
+  }
+
+  private syncFlipViewBadge(): void {
+    if (!this.flipViewBadgeEl) return;
+    const fx = this.flipViewX;
+    const fy = this.flipViewY;
+    if (!fx && !fy) {
+      this.flipViewBadgeEl.style.display = "none";
+      return;
+    }
+    const label = fx && fy ? "Flip H+V" : fx ? "Flip H" : "Flip V";
+    this.flipViewBadgeEl.textContent = label;
+    this.flipViewBadgeEl.style.display = "inline-flex";
+  }
+
   private clientToDocCoords(
     clientX: number,
     clientY: number
   ): { px: number; py: number; exactX: number; exactY: number } {
     const rect = this.canvas.getBoundingClientRect();
-    const localX = clientX - rect.left;
-    const localY = clientY - rect.top;
+    let localX = clientX - rect.left;
+    let localY = clientY - rect.top;
     const drawX = Math.round(this.panX);
     const drawY = Math.round(this.panY);
+    if ((this.flipViewX || this.flipViewY) && this.hub.doc.hasActiveDocument()) {
+      const { width, height } = this.hub.doc.getState();
+      if (this.flipViewX) {
+        localX = 2 * (drawX + (width * this.zoom) / 2) - localX;
+      }
+      if (this.flipViewY) {
+        localY = 2 * (drawY + (height * this.zoom) / 2) - localY;
+      }
+    }
     return {
       px: Math.floor((localX - this.panX) / this.zoom),
       py: Math.floor((localY - this.panY) / this.zoom),
@@ -2215,6 +2470,33 @@ export class ViewportModule implements PrymaModule {
     ctx.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
     ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
 
+    const txKey = `${drawX},${drawY},${this.zoom},${this.viewWidth},${this.viewHeight},${this.flipViewX ? 1 : 0},${this.flipViewY ? 1 : 0},${this.flipReferences ? 1 : 0},${docW},${docH}`;
+    if (txKey !== this.lastTransformKey) {
+      this.lastTransformKey = txKey;
+      this.hub.events.emit("viewport:transform", {
+        panX: drawX,
+        panY: drawY,
+        zoom: this.zoom,
+        viewWidth: this.viewWidth,
+        viewHeight: this.viewHeight,
+        flipX: this.flipViewX,
+        flipY: this.flipViewY,
+        flipReferences: this.flipReferences,
+        docWidth: docW,
+        docHeight: docH,
+      });
+    }
+
+    const isFlippedView = this.flipViewX || this.flipViewY;
+    ctx.save();
+    if (isFlippedView) {
+      const fcx = drawX + drawW / 2;
+      const fcy = drawY + drawH / 2;
+      ctx.translate(fcx, fcy);
+      ctx.scale(this.flipViewX ? -1 : 1, this.flipViewY ? -1 : 1);
+      ctx.translate(-fcx, -fcy);
+    }
+
     if (this.pasteboardReveal50) {
       this.renderOffCanvasReveal(
         ctx,
@@ -2227,18 +2509,6 @@ export class ViewportModule implements PrymaModule {
         drawH,
         [pr, pg, pb]
       );
-    }
-
-    const txKey = `${drawX},${drawY},${this.zoom},${this.viewWidth},${this.viewHeight}`;
-    if (txKey !== this.lastTransformKey) {
-      this.lastTransformKey = txKey;
-      this.hub.events.emit("viewport:transform", {
-        panX: drawX,
-        panY: drawY,
-        zoom: this.zoom,
-        viewWidth: this.viewWidth,
-        viewHeight: this.viewHeight,
-      });
     }
 
     // 2. Transparency checkerboard inside document bounds (and surrounding tiles)
@@ -2305,6 +2575,7 @@ export class ViewportModule implements PrymaModule {
 
     // 3.2. Floating Reference Board images (above canvas & pasteboard)
     if (
+      this.flipReferences &&
       state.references.length > 0 &&
       this.hub.registry.isLoaded("mod-refboard")
     ) {
@@ -2547,16 +2818,28 @@ export class ViewportModule implements PrymaModule {
           state.primaryColor
         );
       }
-    } else if (
+    }
+
+    const showEyedropperLoupe =
+      !this.resizePreview &&
+      !this.transformOverlay &&
+      !this.refTransformOverlay &&
+      !(this.cropOverlay?.active && this.cropOverlay.rect) &&
+      !this.moveOverlay &&
       !this.isPanning &&
       !this.isSpaceDown &&
       !this.symmetryEditMode &&
       !this.goldenEditMode &&
       this.activeTool === "eyedropper" &&
-      this.cursorInViewport
-    ) {
-      this.renderEyedropperLoupe(ctx, docW, docH, state.primaryColor);
+      this.cursorInViewport;
+    if (showEyedropperLoupe) {
+      // Drawn after mirror restore so hex codes and labels stay upright
     } else if (
+      !this.resizePreview &&
+      !this.transformOverlay &&
+      !this.refTransformOverlay &&
+      !(this.cropOverlay?.active && this.cropOverlay.rect) &&
+      !this.moveOverlay &&
       !this.isPanning &&
       !this.isSpaceDown &&
       !this.symmetryEditMode &&
@@ -2672,6 +2955,21 @@ export class ViewportModule implements PrymaModule {
         }
         ctx.restore();
       }
+    }
+
+    // Restore from Flip View mirror before drawing screen-space overlays
+    ctx.restore();
+
+    if (
+      !this.flipReferences &&
+      state.references.length > 0 &&
+      this.hub.registry.isLoaded("mod-refboard")
+    ) {
+      this.renderReferences(ctx, drawX, drawY, state.references);
+    }
+
+    if (showEyedropperLoupe) {
+      this.renderEyedropperLoupe(ctx, docW, docH, state.primaryColor);
     }
 
     ctx.restore();
@@ -6388,6 +6686,14 @@ export class ViewportModule implements PrymaModule {
     const hasRefs =
       state.references.length > 0 && this.hub.registry.isLoaded("mod-refboard");
     const onRefReady = () => this.scheduleRender();
+    const refDocX = (px: number) =>
+      this.flipReferences || !this.flipViewX
+        ? px + 0.5
+        : docW - (px + 0.5);
+    const refDocY = (py: number) =>
+      this.flipReferences || !this.flipViewY
+        ? py + 0.5
+        : docH - (py + 0.5);
 
     const sampleAt = (px: number, py: number): number => {
       const pt =
@@ -6405,15 +6711,15 @@ export class ViewportModule implements PrymaModule {
           : 0;
         if (((rawPx >>> 24) & 0xff) > 0) return rawPx;
         return hasRefs
-          ? sampleReferenceColorAt(state.references, px + 0.5, py + 0.5, onRefReady)
+          ? sampleReferenceColorAt(state.references, refDocX(px), refDocY(py), onRefReady)
           : 0;
       }
 
       if (hasRefs) {
         const refPx = sampleReferenceColorAt(
           state.references,
-          px + 0.5,
-          py + 0.5,
+          refDocX(px),
+          refDocY(py),
           onRefReady
         );
         const refAlpha = (refPx >>> 24) & 0xff;

@@ -1457,6 +1457,11 @@ export interface ViewportTransform {
   zoom: number;
   viewWidth: number;
   viewHeight: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  flipReferences?: boolean;
+  docWidth?: number;
+  docHeight?: number;
 }
 
 export interface CropOverlayState {
@@ -1595,6 +1600,16 @@ export interface CoreEventMap {
     gridSize: TiledGridSize;
     opacity: number;
     showBorder: boolean;
+  };
+  "viewport:flip-view-changed": {
+    flipX: boolean;
+    flipY: boolean;
+    flipReferences: boolean;
+  };
+  "viewport:set-flip-view": {
+    flipX?: boolean;
+    flipY?: boolean;
+    flipReferences?: boolean;
   };
   "guides:changed": {
     guides: GuideLine[];

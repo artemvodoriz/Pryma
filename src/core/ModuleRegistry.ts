@@ -122,7 +122,7 @@ const BUILTIN_META: Record<string, ModuleMeta> = {
     locked: false,
   },
   "mod-symmetry": {
-    name: "Draw Mode (Symmetry & Tiled)",
+    name: "Draw Assist (Symmetry, Tiled & View)",
     description:
       "Mirror/rotational symmetry sources and seamless tiled mode for drawing and transforms.",
     builtin: true,

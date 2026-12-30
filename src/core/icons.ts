@@ -327,7 +327,7 @@ const ICON_DEFS = {
   },
   ruler: {
     tabler:
-      '<path d="M17 3l4 4l-14 14l-4 -4l14 -14" /><path d="M16 7l-1.5 -1.5" /><path d="M13 10l-1.5 -1.5" /><path d="M10 13l-1.5 -1.5" /><path d="M7 16l-1.5 -1.5" />',
+      '<path d="M5 4h14a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-7a1 1 0 0 0 -1 1v7a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1" /><path d="M4 8l2 0" /><path d="M4 12l3 0" /><path d="M4 16l2 0" /><path d="M8 4l0 2" /><path d="M12 4l0 3" /><path d="M16 4l0 2" />',
     tablerStroke: 1.75,
   },
   save: {
@@ -354,6 +354,16 @@ const ICON_DEFS = {
       '<path d="M8 7l4 -4l4 4"/><path d="M16 17l-4 4l-4 -4"/><path d="M12 3v18"/>',
     tablerStroke: 1.8,
   },
+  rotateCcw: {
+    tabler:
+      '<path d="M5 9v-4m0 4h4"/><path d="M5 9a8 8 0 1 1 -1 5.5"/>',
+    tablerStroke: 1.8,
+  },
+  rotateCw: {
+    tabler:
+      '<path d="M19 9v-4m0 4h-4"/><path d="M19 9a8 8 0 1 0 1 5.5"/>',
+    tablerStroke: 1.8,
+  },
   dockCollapse: {
     tabler:
       '<path d="M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M15 4v16"/><path d="M9 10l2 2l-2 2"/>',
@@ -375,7 +385,7 @@ const ICON_DEFS = {
   },
   symmetryPanel: {
     tabler:
-      '<path d="M12 3v18" stroke-dasharray="2.5 2.5" /><path d="M9 6l-5 6l5 6z" /><path d="M15 6l5 6l-5 6z" />',
+      '<path d="M7 21l4 -12m2 0l1.48 4.439m.949 2.847l1.571 4.714" /><path d="M10 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M4 12c1.526 2.955 4.588 5 8 5c3.41 0 6.473 -2.048 8 -5" /><path d="M12 5v-2" />',
   },
   fxPanel: {
     tabler:

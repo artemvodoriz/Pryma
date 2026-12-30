@@ -425,6 +425,11 @@ export {
 } from "./HotkeysRegistry";
 export { PrymaHub } from "./Hub";
 export {
+  CANVAS_TRANSFORM_LABELS,
+  createCanvasTransformCommand,
+  type CanvasTransformOp,
+} from "./canvasTransform";
+export {
   ModuleRegistry,
   STORAGE_ENABLED_MODULES_KEY,
   type ModuleConfig,

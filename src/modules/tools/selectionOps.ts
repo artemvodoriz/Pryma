@@ -1011,3 +1011,122 @@ export function createMoveCommand(
     },
   };
 }
+
+/**
+ * Computes the tight world bounding box of all set pixels in a selection mask + overscan.
+ * When `filterFn` is provided, only pixels satisfying it are included.
+ */
+export function computeSelectionMaskWorldBounds(
+  mask: Uint8Array,
+  overscan: SelectionOverscan | undefined,
+  docW: number,
+  docH: number,
+  filterFn?: (wx: number, wy: number) => boolean
+): Rect | null {
+  const u = buildUnifiedSelectionBuffer(mask, overscan, docW, docH);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (let uy = 0; uy < u.height; uy++) {
+    const wy = u.minY + uy;
+    const rowOff = uy * u.width;
+    for (let ux = 0; ux < u.width; ux++) {
+      if (u.mask[rowOff + ux] === 0) continue;
+      const wx = u.minX + ux;
+      if (filterFn && !filterFn(wx, wy)) continue;
+      if (wx < minX) minX = wx;
+      if (wy < minY) minY = wy;
+      if (wx > maxX) maxX = wx;
+      if (wy > maxY) maxY = wy;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+/**
+ * Mirrors a selection mask (with optional overscan) inside `bbox` along the given axis.
+ * When `symmetryMapper` is supplied, flips pixels matching `sectorFilter` and re-mirrors
+ * the flipped sector across all symmetry points.
+ */
+export function flipSelectionMaskInBounds(
+  mask: Uint8Array,
+  overscan: SelectionOverscan | undefined,
+  docW: number,
+  docH: number,
+  bbox: Rect,
+  axis: "h" | "v",
+  options?: {
+    sectorFilter?: (wx: number, wy: number) => boolean;
+    symmetryMapper?: (wx: number, wy: number) => Array<{ x: number; y: number }>;
+  }
+): { mask: Uint8Array; overscan: SelectionOverscan | undefined } {
+  const src = buildUnifiedSelectionBuffer(mask, overscan, docW, docH);
+  let minX = Math.min(0, src.minX, bbox.x);
+  let minY = Math.min(0, src.minY, bbox.y);
+  let maxX = Math.max(docW - 1, src.minX + src.width - 1, bbox.x + bbox.w - 1);
+  let maxY = Math.max(docH - 1, src.minY + src.height - 1, bbox.y + bbox.h - 1);
+
+  const sectorFilter = options?.sectorFilter;
+  const symmetryMapper = options?.symmetryMapper;
+
+  const lifted: Array<{ x: number; y: number }> = [];
+  for (let uy = 0; uy < src.height; uy++) {
+    const wy = src.minY + uy;
+    if (wy < bbox.y || wy >= bbox.y + bbox.h) continue;
+    const rowOff = uy * src.width;
+    for (let ux = 0; ux < src.width; ux++) {
+      if (src.mask[rowOff + ux] === 0) continue;
+      const wx = src.minX + ux;
+      if (wx < bbox.x || wx >= bbox.x + bbox.w) continue;
+      if (sectorFilter && !sectorFilter(wx, wy)) continue;
+      const mx = axis === "h" ? bbox.x + bbox.w - 1 - (wx - bbox.x) : wx;
+      const my = axis === "v" ? bbox.y + bbox.h - 1 - (wy - bbox.y) : wy;
+      if (symmetryMapper) {
+        const pts = symmetryMapper(mx, my);
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+          lifted.push(p);
+        }
+      } else {
+        lifted.push({ x: mx, y: my });
+      }
+    }
+  }
+
+  const outW = maxX - minX + 1;
+  const outH = maxY - minY + 1;
+  const outMask = new Uint8Array(outW * outH);
+
+  // If flipping without symmetry, preserve any set pixels outside bbox
+  if (!symmetryMapper) {
+    for (let uy = 0; uy < src.height; uy++) {
+      const wy = src.minY + uy;
+      const rowOff = uy * src.width;
+      const inY = wy >= bbox.y && wy < bbox.y + bbox.h;
+      for (let ux = 0; ux < src.width; ux++) {
+        if (src.mask[rowOff + ux] === 0) continue;
+        const wx = src.minX + ux;
+        if (inY && wx >= bbox.x && wx < bbox.x + bbox.w) continue;
+        outMask[(wy - minY) * outW + (wx - minX)] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < lifted.length; i++) {
+    const p = lifted[i];
+    outMask[(p.y - minY) * outW + (p.x - minX)] = 1;
+  }
+
+  return extractSelectionWindowFromUnified(
+    { minX, minY, width: outW, height: outH, mask: outMask },
+    { x: 0, y: 0, w: docW, h: docH }
+  );
+}
