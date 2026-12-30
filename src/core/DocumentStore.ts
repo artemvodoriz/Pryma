@@ -1237,7 +1237,8 @@ export class DocumentStore {
   setSelectionMask(
     mask: Uint8Array,
     overscan?: import("./types").SelectionOverscan,
-    layerMasks?: Map<string, import("./types").LayerSelectionMask>
+    layerMasks?: Map<string, import("./types").LayerSelectionMask>,
+    symmetrySector?: number
   ): void {
     const expectedLen = this.state.width * this.state.height;
     if (mask.length !== expectedLen) {
@@ -1248,6 +1249,7 @@ export class DocumentStore {
     this.state.selectionMask.set(mask);
     this.state.selectionOverscan = cloneSelectionOverscan(overscan);
     this.state.selectionLayerMasks = cloneSelectionLayerMasks(layerMasks);
+    this.state.selectionSymmetrySector = symmetrySector;
     this.recomputeSelectionBounds();
     this.events.emit("selection:changed", {
       hasSelection: this.state.hasSelection,
@@ -1259,13 +1261,15 @@ export class DocumentStore {
     if (
       !this.state.hasSelection &&
       !this.state.selectionOverscan &&
-      !this.state.selectionLayerMasks
+      !this.state.selectionLayerMasks &&
+      this.state.selectionSymmetrySector === undefined
     ) {
       return;
     }
     this.state.selectionMask.fill(0);
     this.state.selectionOverscan = undefined;
     this.state.selectionLayerMasks = undefined;
+    this.state.selectionSymmetrySector = undefined;
     this.state.hasSelection = false;
     this.state.selectionBounds = null;
     this.events.emit("selection:changed", {
@@ -1468,6 +1472,8 @@ export class DocumentStore {
     if (dimChanged) {
       this.state.selectionMask = new Uint8Array(width * height);
       this.state.selectionOverscan = undefined;
+      this.state.selectionLayerMasks = undefined;
+      this.state.selectionSymmetrySector = undefined;
       this.state.hasSelection = false;
       this.state.selectionBounds = null;
       this.events.emit("document:created", {
@@ -1591,6 +1597,7 @@ export class DocumentStore {
     if (maxX < minX || maxY < minY) {
       this.state.selectionOverscan = undefined;
       this.state.selectionLayerMasks = undefined;
+      this.state.selectionSymmetrySector = undefined;
       this.state.hasSelection = false;
       this.state.selectionBounds = null;
     } else {

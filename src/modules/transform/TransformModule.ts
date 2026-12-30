@@ -1053,18 +1053,55 @@ export class TransformModule implements PrymaModule {
       );
     }
 
-    // Choose a deterministic primary sector when symmetry is active
+    // Prefer the symmetry sector where the selection was actually drawn/clicked
     let primarySector = 0;
     if (sym) {
       let foundAnchor = false;
-      if (state.hasSelection) {
-        outerSel: for (let y = 0; y < docH; y++) {
-          const rowOff = y * docW;
-          for (let x = 0; x < docW; x++) {
-            if (state.selectionMask[rowOff + x] !== 0) {
-              primarySector = getSymmetrySectorIndex(x, y, sym);
-              foundAnchor = true;
-              break outerSel;
+      if (state.hasSelection && state.selectionBounds) {
+        const sb = state.selectionBounds;
+        const bx0 = sb.x;
+        const by0 = sb.y;
+        const bx1 = sb.x + sb.w - 1;
+        const by1 = sb.y + sb.h - 1;
+        const preferredSector = state.selectionSymmetrySector;
+        if (preferredSector !== undefined) {
+          outerPref: for (let y = by0; y <= by1; y++) {
+            for (let x = bx0; x <= bx1; x++) {
+              if (
+                isSelectionPixelSet(
+                  state.selectionMask,
+                  state.selectionOverscan,
+                  docW,
+                  docH,
+                  x,
+                  y
+                ) &&
+                isPointInSymmetrySector(x, y, preferredSector, sym)
+              ) {
+                primarySector = preferredSector;
+                foundAnchor = true;
+                break outerPref;
+              }
+            }
+          }
+        }
+        if (!foundAnchor) {
+          outerSel: for (let y = by0; y <= by1; y++) {
+            for (let x = bx0; x <= bx1; x++) {
+              if (
+                isSelectionPixelSet(
+                  state.selectionMask,
+                  state.selectionOverscan,
+                  docW,
+                  docH,
+                  x,
+                  y
+                )
+              ) {
+                primarySector = getSymmetrySectorIndex(x, y, sym);
+                foundAnchor = true;
+                break outerSel;
+              }
             }
           }
         }

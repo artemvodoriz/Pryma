@@ -369,6 +369,7 @@ export class ToolsModule implements PrymaModule {
   private moveMaskBefore: Uint8Array | null = null;
   private moveOverscanBefore: SelectionOverscan | undefined = undefined;
   private moveLayerMasksBefore: Map<string, LayerSelectionMask> | undefined = undefined;
+  private moveSymmetrySectorBefore: number | undefined = undefined;
 
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -3949,6 +3950,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
     const afterMask = new Uint8Array(state.width * state.height);
     this.hub.history.execute(
       createSelectionCommand(
@@ -3959,6 +3961,8 @@ export class ToolsModule implements PrymaModule {
         beforeOverscan,
         undefined,
         beforeLayerMasks,
+        undefined,
+        beforeSymmetrySector,
         undefined
       )
     );
@@ -3971,6 +3975,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
     const afterMask = new Uint8Array(beforeMask.length);
     for (let i = 0; i < beforeMask.length; i++) {
       afterMask[i] = beforeMask[i] === 0 ? 1 : 0;
@@ -3984,7 +3989,9 @@ export class ToolsModule implements PrymaModule {
         beforeOverscan,
         undefined,
         beforeLayerMasks,
-        undefined
+        undefined,
+        beforeSymmetrySector,
+        beforeSymmetrySector
       )
     );
   }
@@ -4133,6 +4140,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
     const activeSel = getLayerSelectionMask(
       beforeMask,
       beforeOverscan,
@@ -4218,6 +4226,8 @@ export class ToolsModule implements PrymaModule {
         beforeOverscan,
         undefined,
         beforeLayerMasks,
+        undefined,
+        beforeSymmetrySector,
         undefined
       )
     );
@@ -4538,6 +4548,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
 
     let incomingMask: Uint8Array;
     const isClickWithoutDrag =
@@ -4615,6 +4626,9 @@ export class ToolsModule implements PrymaModule {
         : this.isPolygonalSelecting
           ? "Polygonal Lasso Select"
           : "Lasso Select";
+    const afterSymmetrySector = this.selectSymmetry
+      ? this.selectSymmetrySector
+      : undefined;
 
     this.cancelSelectionDrag();
     this.hub.history.execute(
@@ -4626,7 +4640,9 @@ export class ToolsModule implements PrymaModule {
         beforeOverscan,
         after.overscan,
         beforeLayerMasks,
-        after.layerMasks
+        after.layerMasks,
+        beforeSymmetrySector,
+        afterSymmetrySector
       )
     );
   }
@@ -4735,6 +4751,13 @@ export class ToolsModule implements PrymaModule {
     const cmdToggle = e.metaKey || e.ctrlKey;
     const contiguous = cmdToggle ? !this.wandContiguous : this.wandContiguous;
     const activeSym = this.hub.doc.getActiveSymmetrySource();
+    const clickPt =
+      tiledMode !== "off"
+        ? wrapTilePoint(e.x, e.y, state.width, state.height, tiledMode)
+        : { x: e.x, y: e.y };
+    const afterSymmetrySector = activeSym
+      ? getSymmetrySectorIndex(clickPt.x, clickPt.y, activeSym)
+      : undefined;
     const incoming = buildWandMask(
       targets,
       state.width,
@@ -4751,6 +4774,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
     const after = combineSelectionWithLayers(
       beforeMask,
       beforeOverscan,
@@ -4763,6 +4787,7 @@ export class ToolsModule implements PrymaModule {
       state.height
     );
     if (
+      beforeSymmetrySector === afterSymmetrySector &&
       selectionMasksEqual(
         beforeMask,
         beforeOverscan,
@@ -4790,7 +4815,9 @@ export class ToolsModule implements PrymaModule {
         beforeOverscan,
         after.overscan,
         beforeLayerMasks,
-        after.layerMasks
+        after.layerMasks,
+        beforeSymmetrySector,
+        afterSymmetrySector
       )
     );
   }
@@ -4912,6 +4939,7 @@ export class ToolsModule implements PrymaModule {
       this.moveLayerMasksBefore = cloneSelectionLayerMasks(
         state.selectionLayerMasks
       );
+      this.moveSymmetrySectorBefore = state.selectionSymmetrySector;
 
       if (Number.isFinite(minX)) {
         const bounds = {
@@ -5205,7 +5233,8 @@ export class ToolsModule implements PrymaModule {
       this.hub.doc.setSelectionMask(
         shifted.mask,
         shifted.overscan,
-        shiftedLayerMasks
+        shiftedLayerMasks,
+        this.moveSymmetrySectorBefore
       );
       this.hub.doc.markDirty();
       return;
@@ -5424,6 +5453,8 @@ export class ToolsModule implements PrymaModule {
         const afterLayerMasks = cloneSelectionLayerMasks(
           state.selectionLayerMasks
         );
+        const beforeSymmetrySector = this.moveSymmetrySectorBefore;
+        const afterSymmetrySector = state.selectionSymmetrySector;
         const doc = this.hub.doc;
 
         this.hub.history.pushExecuted({
@@ -5435,7 +5466,12 @@ export class ToolsModule implements PrymaModule {
               s.layer.overscan = cloneLayerOverscan(s.afterOverscan);
             }
             if (afterMask) {
-              doc.setSelectionMask(afterMask, afterSelOverscan, afterLayerMasks);
+              doc.setSelectionMask(
+                afterMask,
+                afterSelOverscan,
+                afterLayerMasks,
+                afterSymmetrySector
+              );
             }
             doc.markDirty();
           },
@@ -5445,7 +5481,12 @@ export class ToolsModule implements PrymaModule {
               s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
             }
             if (beforeMask) {
-              doc.setSelectionMask(beforeMask, beforeSelOverscan, beforeLayerMasks);
+              doc.setSelectionMask(
+                beforeMask,
+                beforeSelOverscan,
+                beforeLayerMasks,
+                beforeSymmetrySector
+              );
             }
             doc.markDirty();
           },
@@ -5489,6 +5530,7 @@ export class ToolsModule implements PrymaModule {
     this.moveMaskBefore = null;
     this.moveOverscanBefore = undefined;
     this.moveLayerMasksBefore = undefined;
+    this.moveSymmetrySectorBefore = undefined;
   }
 
   private collectSelectedCropZoneTargets(): Array<{
@@ -5693,6 +5735,7 @@ export class ToolsModule implements PrymaModule {
     const beforeMask = new Uint8Array(state.selectionMask);
     const beforeSelOverscan = cloneSelectionOverscan(state.selectionOverscan);
     const beforeLayerMasks = cloneSelectionLayerMasks(state.selectionLayerMasks);
+    const beforeSymmetrySector = state.selectionSymmetrySector;
     const layerSel = getLayerSelectionMask(
       beforeMask,
       beforeSelOverscan,
@@ -5815,7 +5858,8 @@ export class ToolsModule implements PrymaModule {
         this.hub.doc.setSelectionMask(
           beforeMask,
           beforeSelOverscan,
-          beforeLayerMasks
+          beforeLayerMasks,
+          beforeSymmetrySector
         );
         this.hub.doc.markDirty();
       },
@@ -6091,6 +6135,7 @@ export class ToolsModule implements PrymaModule {
       const beforeMask = new Uint8Array(selectionMask);
       const beforeSelOv = cloneSelectionOverscan(selectionOverscan);
       const beforeLayerMasks = cloneSelectionLayerMasks(selectionLayerMasks);
+      const beforeSymmetrySector = state.selectionSymmetrySector;
       const doc = this.hub.doc;
       if (clearSelectionAfter) {
         doc.clearSelection();
@@ -6112,7 +6157,12 @@ export class ToolsModule implements PrymaModule {
             s.layer.overscan = cloneLayerOverscan(s.beforeOverscan);
           }
           if (clearSelectionAfter) {
-            doc.setSelectionMask(beforeMask, beforeSelOv, beforeLayerMasks);
+            doc.setSelectionMask(
+              beforeMask,
+              beforeSelOv,
+              beforeLayerMasks,
+              beforeSymmetrySector
+            );
           }
           doc.markDirty();
         },
@@ -6203,6 +6253,7 @@ export class ToolsModule implements PrymaModule {
     if (clearSelectionAfter) {
       const beforeMask = new Uint8Array(selectionMask);
       const beforeLayerMasks = cloneSelectionLayerMasks(selectionLayerMasks);
+      const beforeSymmetrySector = state.selectionSymmetrySector;
       const emptyMask = new Uint8Array(width * height);
       this.hub.doc.clearSelection();
       this.hub.history.pushExecuted(
@@ -6215,6 +6266,8 @@ export class ToolsModule implements PrymaModule {
           undefined,
           undefined,
           beforeLayerMasks,
+          undefined,
+          beforeSymmetrySector,
           undefined
         )
       );

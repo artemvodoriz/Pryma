@@ -948,6 +948,8 @@ export interface DocumentState {
   selectionOverscan?: SelectionOverscan;
   /** Optional per-layer selection masks produced by multi-layer Magic Wand selections. */
   selectionLayerMasks?: Map<string, LayerSelectionMask>;
+  /** Transient symmetry sector index where the current selection was last drawn/clicked. */
+  selectionSymmetrySector?: number;
   hasSelection: boolean;
   selectionBounds: Rect | null;
   primaryColor: PackedColor;

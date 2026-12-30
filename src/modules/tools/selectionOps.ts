@@ -946,7 +946,9 @@ export function createSelectionCommand(
   beforeOverscan?: SelectionOverscan,
   afterOverscan?: SelectionOverscan,
   beforeLayerMasks?: Map<string, LayerSelectionMask>,
-  afterLayerMasks?: Map<string, LayerSelectionMask>
+  afterLayerMasks?: Map<string, LayerSelectionMask>,
+  beforeSymmetrySector?: number,
+  afterSymmetrySector?: number
 ): Command {
   const bOv = cloneSelectionOverscan(beforeOverscan);
   const aOv = cloneSelectionOverscan(afterOverscan);
@@ -956,10 +958,10 @@ export function createSelectionCommand(
     id: crypto.randomUUID(),
     label,
     execute(): void {
-      doc.setSelectionMask(afterMask, aOv, aLayers);
+      doc.setSelectionMask(afterMask, aOv, aLayers, afterSymmetrySector);
     },
     undo(): void {
-      doc.setSelectionMask(beforeMask, bOv, bLayers);
+      doc.setSelectionMask(beforeMask, bOv, bLayers, beforeSymmetrySector);
     },
   };
 }
@@ -980,7 +982,9 @@ export function createMoveCommand(
   beforeOverscan?: SelectionOverscan,
   afterOverscan?: SelectionOverscan,
   beforeLayerMasks?: Map<string, LayerSelectionMask>,
-  afterLayerMasks?: Map<string, LayerSelectionMask>
+  afterLayerMasks?: Map<string, LayerSelectionMask>,
+  beforeSymmetrySector?: number,
+  afterSymmetrySector?: number
 ): Command {
   const bOv = cloneSelectionOverscan(beforeOverscan);
   const aOv = cloneSelectionOverscan(afterOverscan);
@@ -994,7 +998,7 @@ export function createMoveCommand(
         doc.applyPixelPatch(p.layerId, p.rect, p.after);
       }
       if (afterMask) {
-        doc.setSelectionMask(afterMask, aOv, aLayers);
+        doc.setSelectionMask(afterMask, aOv, aLayers, afterSymmetrySector);
       }
     },
     undo(): void {
@@ -1002,7 +1006,7 @@ export function createMoveCommand(
         doc.applyPixelPatch(p.layerId, p.rect, p.before);
       }
       if (beforeMask) {
-        doc.setSelectionMask(beforeMask, bOv, bLayers);
+        doc.setSelectionMask(beforeMask, bOv, bLayers, beforeSymmetrySector);
       }
     },
   };
