@@ -328,10 +328,13 @@ export class LayersModule implements PrymaModule {
     this.treeEl.addEventListener("click", (e) => {
       if (e.target !== this.treeEl) return;
       this.selectedIds.clear();
+      this.selectedCloneCelIds.clear();
       this.lastClickedId = null;
       this.hub.doc.setSelectedNodeIds([]);
       this.hub.doc.setActiveNode(null);
       this.renderTree();
+      this.emitSelectionChanged();
+      this.syncDeleteButton();
       this.syncTopToolbarButtons();
     });
 
@@ -410,13 +413,13 @@ export class LayersModule implements PrymaModule {
         this.isTimelinePlaying = playing;
         this.updateDrawEditableIconsInDom();
       }),
-      this.hub.events.on("layer:selected", ({ nodeId, fromTimelineScrub }) => {
+      this.hub.events.on("layer:selected", ({ nodeId, fromTimelineScrub, explicit }) => {
         if (this.isSyncingMultiSelection) return;
         if (fromTimelineScrub) {
           this.updateDrawEditableIconsInDom();
           return;
         }
-        if (nodeId && !this.selectedIds.has(nodeId)) {
+        if (nodeId && (explicit || !this.selectedIds.has(nodeId))) {
           this.selectedCloneCelIds.clear();
           this.selectedIds.clear();
           this.selectedIds.add(nodeId);
@@ -437,6 +440,7 @@ export class LayersModule implements PrymaModule {
         }
         if (expandedChanged) {
           this.renderTree();
+          this.emitSelectionChanged();
         } else {
           this.updateSelectionClasses();
         }
@@ -685,13 +689,15 @@ export class LayersModule implements PrymaModule {
     this.openFxEditor(target.id, "hsb");
   }
 
-  private handleDeleteActive(): void {
+  private handleDeleteActive(explicitTargetIds?: string[]): void {
     const state = this.hub.doc.getState();
 
     // Delete any selected clone cels cleanly without touching original source layers
     const hadOnlyCloneSelection =
-      this.selectedCloneCelIds.size > 0 && this.selectedIds.size === 0;
-    if (this.selectedCloneCelIds.size > 0) {
+      !explicitTargetIds &&
+      this.selectedCloneCelIds.size > 0 &&
+      this.selectedIds.size === 0;
+    if (!explicitTargetIds && this.selectedCloneCelIds.size > 0) {
       const removeSet = new Set(this.selectedCloneCelIds);
       const beforeTl = state.timeline;
       const beforeSnap: TimelineData = {
@@ -736,13 +742,9 @@ export class LayersModule implements PrymaModule {
       }
     }
 
-    const active = this.hub.doc.getActiveNode();
-    const targetIds =
-      this.selectedIds.size > 1
-        ? Array.from(this.selectedIds)
-        : active
-          ? [active.id]
-          : [];
+    const targetIds = explicitTargetIds
+      ? [...explicitTargetIds]
+      : Array.from(this.selectedIds);
     if (targetIds.length === 0) return;
 
     const targetSet = new Set(targetIds);
@@ -775,16 +777,21 @@ export class LayersModule implements PrymaModule {
         this.hub.history.execute(createRemoveNodeCommand(this.hub.doc, id));
       }
     }
+    this.emitSelectionChanged();
   }
 
   private syncDeleteButton(): void {
     const state = this.hub.doc.getState();
-    const active = this.hub.doc.getActiveNode();
+    const hasDeletableSelectedNode = Array.from(this.selectedIds).some((id) => {
+      const node = this.hub.doc.findNode(id);
+      return (
+        node !== null &&
+        !this.hub.doc.isNodeLocked(node) &&
+        !(state.nodes.length <= 1 && node.parentId === null)
+      );
+    });
     const canDelete =
-      this.selectedCloneCelIds.size > 0 ||
-      (active !== null &&
-        !this.hub.doc.isNodeLocked(active) &&
-        !(state.nodes.length <= 1 && active.parentId === null));
+      this.selectedCloneCelIds.size > 0 || hasDeletableSelectedNode;
     this.deleteBtn.disabled = !canDelete;
   }
 
@@ -2635,12 +2642,12 @@ export class LayersModule implements PrymaModule {
     };
 
     const selectedLayers: LayerNode[] = [];
-    let hasSelectedFolder = false;
+    const selectedFolders: FolderNode[] = [];
     for (const id of this.selectedIds) {
       const node = this.hub.doc.findNode(id);
       if (!node) continue;
       if (node.kind === "folder") {
-        hasSelectedFolder = true;
+        selectedFolders.push(node);
       } else {
         selectedLayers.push(node);
       }
@@ -2661,7 +2668,17 @@ export class LayersModule implements PrymaModule {
       }
     }
 
-    if (hasSelectedFolder && selectedLayers.length === 0 && this.selectedCloneCelIds.size === 0) {
+    if (selectedFolders.length > 0 && selectedLayers.length === 0 && this.selectedCloneCelIds.size === 0) {
+      if (selectedFolders.length === 1 && selectedFolders[0].isAnimated) {
+        const active = this.hub.doc.getActiveNode();
+        if (
+          active?.kind === "layer" &&
+          this.hub.doc.isLayerInAnimatedFolder(active, selectedFolders[0]) &&
+          this.hub.doc.isLayerDrawableAtFrame(active, overrides)
+        ) {
+          markActiveLayerOrClone(active);
+        }
+      }
       return { editableLayerIds, editableCloneIds };
     }
 
@@ -3022,14 +3039,6 @@ export class LayersModule implements PrymaModule {
       if (!validCloneIds.has(cid)) {
         this.selectedCloneCelIds.delete(cid);
       }
-    }
-    if (
-      this.selectedIds.size === 0 &&
-      this.selectedCloneCelIds.size === 0 &&
-      state.activeNodeId &&
-      valid.has(state.activeNodeId)
-    ) {
-      this.selectedIds.add(state.activeNodeId);
     }
     this.hub.doc.setSelectedNodeIds(Array.from(this.selectedIds));
   }
@@ -3444,8 +3453,10 @@ export class LayersModule implements PrymaModule {
       addItem(
         "Delete",
         () => {
-          this.hub.doc.setActiveNode(node.id);
-          this.handleDeleteActive();
+          const targets = this.selectedIds.has(node.id)
+            ? Array.from(this.selectedIds)
+            : [node.id];
+          this.handleDeleteActive(targets);
         },
         !canDelete,
         false,

@@ -1523,7 +1523,11 @@ export interface CoreEventMap {
   "layer:removed": { nodeId: string };
   "layer:updated": { nodeId: string };
   "layer:reordered": { nodeId: string; parentId: string | null; index: number };
-  "layer:selected": { nodeId: string | null; fromTimelineScrub?: boolean };
+  "layer:selected": {
+    nodeId: string | null;
+    fromTimelineScrub?: boolean;
+    explicit?: boolean;
+  };
   "selection:changed": { hasSelection: boolean; bounds: Rect | null };
   "selection:preview": SelectionPreview;
   "color:changed": { primary: PackedColor; secondary: PackedColor };

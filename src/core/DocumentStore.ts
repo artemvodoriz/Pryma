@@ -609,13 +609,20 @@ export class DocumentStore {
     return node && node.kind === "layer" ? node : null;
   }
 
-  setActiveNode(nodeId: string | null, options?: { fromTimelineScrub?: boolean }): void {
+  setActiveNode(
+    nodeId: string | null,
+    options?: { fromTimelineScrub?: boolean; explicit?: boolean }
+  ): void {
     if (nodeId !== null && !this.findNode(nodeId)) return;
-    if (this.state.activeNodeId === nodeId) return;
+    if (!options?.explicit && this.state.activeNodeId === nodeId) return;
     this.state.activeNodeId = nodeId;
+    if (options?.explicit) {
+      this.selectedNodeIds = nodeId ? [nodeId] : [];
+    }
     this.events.emit("layer:selected", {
       nodeId,
       fromTimelineScrub: options?.fromTimelineScrub,
+      explicit: options?.explicit,
     });
   }
 
@@ -729,32 +736,66 @@ export class DocumentStore {
   }
 
   /**
+   * Returns true if `layer` belongs to the given animated folder (as a descendant
+   * or as a cel/clone referenced on that folder's timeline track).
+   */
+  isLayerInAnimatedFolder(layer: LayerNode, folder: FolderNode): boolean {
+    if (!folder.isAnimated) return false;
+    if (this.isDescendant(folder, layer.id)) return true;
+    const track = this.state.timeline.tracks.find((t) => t.nodeId === folder.id);
+    return Boolean(track?.cels.some((c) => c.layerId === layer.id));
+  }
+
+  /**
    * Returns raster LayerNodes eligible for direct drawing or bucket filling at the current frame.
-   * Folders and non-destructive vector shape layers never resolve to implicit drawable targets.
+   * Non-animated folders and non-destructive vector/smart layers never resolve to implicit targets;
+   * a single selected animated folder allows drawing into the scrub-active cel inside it.
    */
   getDrawableTargetLayers(): LayerNode[] {
     const overrides = evaluateTimelineOverrides(this.state.timeline);
     const selectedIds = this.getSelectedNodeIds();
 
     const selectedLayers: LayerNode[] = [];
-    let hasBlockedSelection = false;
+    const selectedFolders: FolderNode[] = [];
+    let hasOtherBlockedSelection = false;
     for (const id of selectedIds) {
       const node = this.findNode(id);
       if (!node) continue;
-      if (
-        node.kind === "folder" ||
+      if (node.kind === "folder") {
+        selectedFolders.push(node);
+      } else if (
         isShapeLayer(node) ||
         isTextLayer(node) ||
         isSmartObjectLayer(node)
       ) {
-        hasBlockedSelection = true;
+        hasOtherBlockedSelection = true;
       } else {
         selectedLayers.push(node);
       }
     }
 
-    // Never draw into a folder's children, a shape layer, or a smart object implicitly
-    if (hasBlockedSelection && selectedLayers.length === 0) {
+    if (
+      (selectedFolders.length > 0 || hasOtherBlockedSelection) &&
+      selectedLayers.length === 0
+    ) {
+      if (
+        !hasOtherBlockedSelection &&
+        selectedFolders.length === 1 &&
+        selectedFolders[0].isAnimated
+      ) {
+        const active = this.getActiveNode();
+        if (
+          active &&
+          active.kind === "layer" &&
+          !isShapeLayer(active) &&
+          !isTextLayer(active) &&
+          !isSmartObjectLayer(active) &&
+          this.isLayerInAnimatedFolder(active, selectedFolders[0]) &&
+          this.isLayerDrawableAtFrame(active, overrides)
+        ) {
+          return [active];
+        }
+      }
       return [];
     }
 
@@ -1033,9 +1074,8 @@ export class DocumentStore {
       this.state.activeNodeId === nodeId ||
       (node.kind === "folder" && this.isDescendant(node, this.state.activeNodeId))
     ) {
-      const fallback = this.findFirstLayer(this.state.nodes);
-      this.state.activeNodeId = fallback ? fallback.id : null;
-      this.events.emit("layer:selected", { nodeId: this.state.activeNodeId });
+      this.state.activeNodeId = null;
+      this.events.emit("layer:selected", { nodeId: null });
     }
 
     this.events.emit("layer:removed", { nodeId });
@@ -1823,14 +1863,5 @@ export class DocumentStore {
     const base = filePath.split(/[\\/]/).pop();
     if (!base) return null;
     return base.replace(/\.pryma$/i, "") || null;
-  }
-
-  private findFirstLayer(nodes: DocumentNode[]): LayerNode | null {
-    for (const node of nodes) {
-      if (node.kind === "layer") return node;
-      const nested = this.findFirstLayer(node.children);
-      if (nested) return nested;
-    }
-    return null;
   }
 }

@@ -1101,7 +1101,7 @@ export class ViewportModule implements PrymaModule {
         const { px, py } = this.clientToDocPixel(e.clientX, e.clientY);
         const hitLayerId = this.findTopLayerAtPixel(px, py);
         if (hitLayerId) {
-          this.hub.doc.setActiveNode(hitLayerId);
+          this.hub.doc.setActiveNode(hitLayerId, { explicit: true });
           if (this.highlightPickedLayer) {
             const { exactX, exactY } = this.clientToDocCoords(
               e.clientX,
@@ -3746,18 +3746,31 @@ export class ViewportModule implements PrymaModule {
     const overrides = evaluateTimelineOverrides(state.timeline);
     const selectedIds = this.hub.doc.getSelectedNodeIds();
     const selectedLayers: LayerNode[] = [];
-    let hasSelectedFolder = false;
+    const selectedFolders: FolderNode[] = [];
     for (const id of selectedIds) {
       const node = this.hub.doc.findNode(id);
       if (!node) continue;
       if (node.kind === "folder") {
-        hasSelectedFolder = true;
+        selectedFolders.push(node);
       } else {
         selectedLayers.push(node);
       }
     }
 
-    if (hasSelectedFolder && selectedLayers.length === 0) return [];
+    if (selectedFolders.length > 0 && selectedLayers.length === 0) {
+      if (selectedFolders.length === 1 && selectedFolders[0].isAnimated) {
+        const active = this.hub.doc.getActiveNode();
+        if (
+          active &&
+          active.kind === "layer" &&
+          this.hub.doc.isLayerInAnimatedFolder(active, selectedFolders[0]) &&
+          this.hub.doc.isLayerDrawableAtFrame(active, overrides)
+        ) {
+          return [active.id];
+        }
+      }
+      return [];
+    }
     if (selectedLayers.length > 1) {
       return selectedLayers
         .filter((l) => this.hub.doc.isLayerDrawableAtFrame(l, overrides))
