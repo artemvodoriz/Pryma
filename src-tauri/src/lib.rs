@@ -3,9 +3,10 @@ mod tablet_pressure;
 mod user_fonts;
 mod webp_decoder;
 mod webp_encoder;
+mod window_appearance;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use user_fonts::{
   delete_user_font, list_system_fonts, list_user_fonts, read_user_font, save_user_font,
 };
@@ -244,6 +245,11 @@ fn reveal_in_file_manager(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_window_controls_side() -> &'static str {
+  window_appearance::controls_side()
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
   ALLOW_EXIT.store(true, Ordering::SeqCst);
   diagnostics::mark_clean_exit("quit_app");
@@ -377,6 +383,7 @@ pub fn run() {
       delete_user_font,
       path_exists,
       reveal_in_file_manager,
+      get_window_controls_side,
       quit_app,
       restart_app,
       open_external_url,
@@ -446,9 +453,38 @@ pub fn run() {
         app.set_menu(menu)?;
       }
 
-      if let Some(main_window) = app.get_webview_window("main") {
-        tablet_pressure::install(main_window);
+      let mut window_builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+      )
+      .title("Pryma")
+      .inner_size(1280.0, 800.0)
+      .min_inner_size(800.0, 600.0)
+      .resizable(true)
+      .fullscreen(false)
+      .theme(Some(tauri::Theme::Dark))
+      .background_color(tauri::window::Color(0x14, 0x14, 0x18, 0xff));
+
+      #[cfg(target_os = "macos")]
+      {
+        window_builder = window_builder
+          .decorations(true)
+          .title_bar_style(tauri::TitleBarStyle::Overlay)
+          .hidden_title(true)
+          .traffic_light_position(tauri::LogicalPosition::new(12.0, 19.0));
       }
+
+      #[cfg(not(target_os = "macos"))]
+      {
+        window_builder = window_builder
+          .decorations(false)
+          .shadow(true);
+      }
+
+      let main_window = window_builder.build()?;
+      window_appearance::apply(&main_window);
+      tablet_pressure::install(main_window);
 
       if cfg!(debug_assertions) {
         app.handle().plugin(

@@ -1,5 +1,8 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { DocumentStore } from "./DocumentStore";
 import type { EventBus } from "./EventBus";
+import { setIcon } from "./icons";
 import { initOverlayScrollbars } from "./OverlayScrollbars";
 import { RightDockManager } from "./RightDockManager";
 import {
@@ -10,6 +13,11 @@ import {
   type MenuDropdownController,
   type ToolId,
 } from "./types";
+
+const GALLERY_TAB_COLOR = "#FFD000";
+const DEFAULT_TAB_COLOR = "#A1A1AA";
+// Blend colored tab fills onto a solid dark base so underlying glow does not bleed through.
+const TAB_BASE_RGB: [number, number, number] = [0x14, 0x14, 0x18];
 
 const TOOL_LABELS: Record<ToolId, string> = {
   pencil: "Pencil (B)",
@@ -36,7 +44,9 @@ const TOOL_LABELS: Record<ToolId, string> = {
 export class AppShell {
   readonly slots: LayoutSlots;
 
+  private readonly titleBar: HTMLElement;
   private readonly menuBar: HTMLElement;
+  private readonly workspaceTop: HTMLElement;
   private readonly tabsBar: HTMLElement;
   private readonly toolOptions: HTMLElement;
   private readonly workspace: HTMLElement;
@@ -59,6 +69,10 @@ export class AppShell {
   } | null = null;
   private readonly disposeScrollbars: () => void;
   private tabContextMenu: HTMLElement | null = null;
+  private glowInner = "rgba(255, 255, 255, 0.085)";
+  private glowOuter = "rgba(255, 255, 255, 0.025)";
+  private glowRaf = 0;
+  private unlistenWindowResize: (() => void) | null = null;
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
@@ -69,8 +83,22 @@ export class AppShell {
     root.innerHTML = "";
     root.classList.add("pryma-shell");
 
+    const osKind = this.detectOs();
+    root.classList.add(`is-os-${osKind}`);
+
+    this.titleBar = document.createElement("header");
+    this.titleBar.className = "pryma-titlebar";
+    this.titleBar.setAttribute("data-tauri-drag-region", "");
+
+    const titleBarDrag = document.createElement("div");
+    titleBarDrag.className = "pryma-titlebar-drag";
+    titleBarDrag.setAttribute("data-tauri-drag-region", "");
+
     this.menuBar = document.createElement("div");
     this.menuBar.className = "pryma-menubar";
+
+    this.titleBar.append(this.menuBar, titleBarDrag);
+    this.setupWindowControls(osKind);
 
     const topMenu = document.createElement("div");
     topMenu.className = "pryma-top-menu";
@@ -83,8 +111,13 @@ export class AppShell {
       e.stopPropagation();
     });
 
+    this.workspaceTop = document.createElement("div");
+    this.workspaceTop.className = "pryma-workspace-top";
+
     this.tabsBar = document.createElement("nav");
     this.tabsBar.className = "pryma-tabs-bar";
+    this.tabsBar.dataset.overlayScrollbarHPosition = "top";
+    this.workspaceTop.appendChild(this.tabsBar);
 
     this.workspace = document.createElement("div");
     this.workspace.className = "pryma-workspace";
@@ -122,11 +155,15 @@ export class AppShell {
 
     const leftCol = document.createElement("div");
     leftCol.className = "pryma-workspace-left";
-    leftCol.append(this.tabsBar, this.galleryHost, this.centerCol);
+    leftCol.append(this.galleryHost, this.centerCol);
 
     this.rightPanels = document.createElement("aside");
     this.rightPanels.className = "pryma-right-panels";
-    this.rightDock = new RightDockManager(this.rightPanels, viewport);
+    this.rightDock = new RightDockManager(
+      this.rightPanels,
+      viewport,
+      this.workspaceTop
+    );
 
     this.workspace.append(leftCol, this.rightPanels);
 
@@ -149,7 +186,8 @@ export class AppShell {
     );
 
     root.append(
-      this.menuBar,
+      this.titleBar,
+      this.workspaceTop,
       this.workspace,
       this.statusBar
     );
@@ -189,6 +227,12 @@ export class AppShell {
   }
 
   dispose(): void {
+    if (this.glowRaf) {
+      cancelAnimationFrame(this.glowRaf);
+      this.glowRaf = 0;
+    }
+    this.unlistenWindowResize?.();
+    this.unlistenWindowResize = null;
     this.optionsObserver.disconnect();
     this.rightDock.destroy();
     this.disposeScrollbars();
@@ -291,6 +335,18 @@ export class AppShell {
 
   private bindEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Tab") {
+        const tabs = this.doc.getTabs();
+        if (tabs.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const order: Array<string | null> = [null, ...tabs.map((t) => t.id)];
+        const currentIdx = order.indexOf(this.doc.getActiveTabId());
+        const dir = e.shiftKey ? -1 : 1;
+        const nextIdx = (currentIdx + dir + order.length) % order.length;
+        this.doc.switchTab(order[nextIdx]);
+        return;
+      }
       if (e.key === "Escape" && this.activeMenuEntry) {
         e.preventDefault();
         this.activeMenuEntry.setOpen(false);
@@ -310,12 +366,21 @@ export class AppShell {
         this.activeMenuEntry.setOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    const onTabsScroll = () => this.scheduleActiveTabGlow();
+    const onWinResize = () => this.scheduleActiveTabGlow();
+    const onDockIconsChanged = () => this.scheduleActiveTabGlow();
+    this.tabsBar.addEventListener("scroll", onTabsScroll, { passive: true });
+    this.workspaceTop.addEventListener("pryma:dock-icons-changed", onDockIconsChanged);
+    window.addEventListener("resize", onWinResize);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onMenuOutsidePointer);
 
     this.unsubscribers.push(
       () => {
-        window.removeEventListener("keydown", onKeyDown);
+        this.tabsBar.removeEventListener("scroll", onTabsScroll);
+        this.workspaceTop.removeEventListener("pryma:dock-icons-changed", onDockIconsChanged);
+        window.removeEventListener("resize", onWinResize);
+        window.removeEventListener("keydown", onKeyDown, true);
         window.removeEventListener("pointerdown", onMenuOutsidePointer);
       },
       this.events.on("settings:color-scheme-changed", () => {
@@ -323,6 +388,7 @@ export class AppShell {
       }),
       this.events.on("settings:handedness-changed", () => {
         this.rightDock.refreshHandedness();
+        this.scheduleActiveTabGlow();
       }),
       this.events.on("tabs:changed", ({ tabs, activeTabId }) => {
         this.renderTabs(tabs, activeTabId);
@@ -378,11 +444,20 @@ export class AppShell {
     const galleryTab = document.createElement("button");
     galleryTab.type = "button";
     galleryTab.className = "pryma-tab pryma-tab-pinned";
-    if (activeTabId === null) galleryTab.classList.add("is-active");
-    galleryTab.textContent = "Gallery";
+    const isGalleryActive = activeTabId === null;
+    if (isGalleryActive) galleryTab.classList.add("is-active");
+    const galleryIcon = document.createElement("span");
+    galleryIcon.className = "pryma-tab-gallery-icon";
+    setIcon(galleryIcon, "gallery", { size: 13 });
+    galleryTab.append(galleryIcon, document.createTextNode("Gallery"));
     galleryTab.title = "Project Gallery";
+    this.applyTabColorStripe(galleryTab, GALLERY_TAB_COLOR, isGalleryActive);
     galleryTab.addEventListener("click", () => {
       this.doc.switchTab(null);
+    });
+    galleryTab.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
     });
     this.tabsBar.appendChild(galleryTab);
 
@@ -392,14 +467,11 @@ export class AppShell {
       if (tab.id === activeTabId) tabEl.classList.add("is-active");
       tabEl.title = tab.filePath ?? tab.name;
 
-      if (tab.tabColor) {
-        const resolvedColor = resolveUiColor(tab.tabColor);
-        tabEl.style.boxShadow = `inset 0 2px 0 0 ${resolvedColor}`;
-        tabEl.style.backgroundColor =
-          tab.id === activeTabId
-            ? this.hexToRgba(resolvedColor, 0.2)
-            : this.hexToRgba(resolvedColor, 0.1);
-      }
+      const isActive = tab.id === activeTabId;
+      const stripeColor = tab.tabColor
+        ? resolveUiColor(tab.tabColor)
+        : DEFAULT_TAB_COLOR;
+      this.applyTabColorStripe(tabEl, stripeColor, isActive);
 
       tabEl.addEventListener("contextmenu", (e) => {
         e.preventDefault();
@@ -446,6 +518,107 @@ export class AppShell {
       this.events.emit("file:new-request", {});
     });
     this.tabsBar.appendChild(addBtn);
+
+    const activeTabEl = this.tabsBar.querySelector<HTMLElement>(".pryma-tab.is-active");
+    activeTabEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+    if (activeTabId === null) {
+      this.applyActiveTabGlowColors(GALLERY_TAB_COLOR, false);
+    } else {
+      const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+      this.applyActiveTabGlowColors(activeTab?.tabColor ?? null, true);
+    }
+    this.scheduleActiveTabGlow();
+  }
+
+  private applyTabColorStripe(
+    el: HTMLElement,
+    color: string,
+    isActive: boolean
+  ): void {
+    const stripeColor = isActive ? color : this.hexToRgba(color, 0.5);
+    el.style.borderTopColor = stripeColor;
+    el.style.boxShadow = `inset 0 1px 0 0 ${stripeColor}`;
+    el.style.backgroundImage = "none";
+    el.style.backgroundColor = this.tabFillColor(color, isActive ? 0.3 : 0.1);
+  }
+
+  private tabFillColor(hex: string, alpha: number): string {
+    const clean = hex.replace("#", "");
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    const [br, bg, bb] = TAB_BASE_RGB;
+    const outR = Math.round(br * (1 - alpha) + r * alpha);
+    const outG = Math.round(bg * (1 - alpha) + g * alpha);
+    const outB = Math.round(bb * (1 - alpha) + b * alpha);
+    return `rgb(${outR}, ${outG}, ${outB})`;
+  }
+
+  private applyActiveTabGlowColors(
+    tabColor: string | null,
+    resolveScheme = true
+  ): void {
+    if (tabColor) {
+      const resolved = resolveScheme ? resolveUiColor(tabColor) : tabColor;
+      this.glowInner = this.hexToRgba(resolved, 0.24);
+      this.glowOuter = this.hexToRgba(resolved, 0.08);
+    } else {
+      this.glowInner = "rgba(212, 212, 216, 0.22)";
+      this.glowOuter = "rgba(212, 212, 216, 0.07)";
+    }
+  }
+
+  private scheduleActiveTabGlow(): void {
+    if (this.glowRaf) return;
+    this.glowRaf = requestAnimationFrame(() => {
+      this.glowRaf = 0;
+      this.updateActiveTabGlowPosition();
+    });
+  }
+
+  private updateActiveTabGlowPosition(): void {
+    const titleRect = this.titleBar.getBoundingClientRect();
+    const topRowRect = this.workspaceTop.getBoundingClientRect();
+
+    const titleGradients: string[] = [];
+    const topRowGradients: string[] = [];
+
+    const activeEl = this.tabsBar.querySelector<HTMLElement>(".pryma-tab.is-active");
+    if (activeEl) {
+      const tabRect = activeEl.getBoundingClientRect();
+      const cx = tabRect.left + tabRect.width / 2;
+      const cy = tabRect.bottom;
+      titleGradients.push(
+        `radial-gradient(ellipse 360px 88px at ${(cx - titleRect.left).toFixed(2)}px ${(cy - titleRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
+      );
+      topRowGradients.push(
+        `radial-gradient(ellipse 360px 88px at ${(cx - topRowRect.left).toFixed(2)}px ${(cy - topRowRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
+      );
+    }
+
+    const iconWrap = this.workspaceTop.querySelector<HTMLElement>(
+      ".pryma-right-icon-wrap"
+    );
+    if (iconWrap && !iconWrap.hidden) {
+      const activeBtns = iconWrap.querySelectorAll<HTMLElement>(
+        ".pryma-right-icon-btn.is-active"
+      );
+      for (const btn of activeBtns) {
+        const btnRect = btn.getBoundingClientRect();
+        const cx = btnRect.left + btnRect.width / 2;
+        const cy = btnRect.top + btnRect.height / 2;
+        titleGradients.push(
+          `radial-gradient(ellipse 140px 64px at ${(cx - titleRect.left).toFixed(2)}px ${(cy - titleRect.top).toFixed(2)}px, rgba(79, 143, 247, 0.24) 0%, rgba(79, 143, 247, 0.08) 52%, transparent 100%)`
+        );
+        topRowGradients.push(
+          `radial-gradient(ellipse 140px 64px at ${(cx - topRowRect.left).toFixed(2)}px ${(cy - topRowRect.top).toFixed(2)}px, rgba(79, 143, 247, 0.24) 0%, rgba(79, 143, 247, 0.08) 52%, transparent 100%)`
+        );
+      }
+    }
+
+    this.titleBar.style.backgroundImage = titleGradients.join(", ") || "none";
+    this.workspaceTop.style.backgroundImage = topRowGradients.join(", ") || "none";
   }
 
   private openTabColorMenu(
@@ -554,5 +727,104 @@ export class AppShell {
     const g = parseInt(clean.slice(2, 4), 16);
     const b = parseInt(clean.slice(4, 6), 16);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  private detectOs(): "macos" | "windows" | "linux" {
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes("mac")) return "macos";
+    if (ua.includes("win")) return "windows";
+    return "linux";
+  }
+
+  private setupWindowControls(osKind: "macos" | "windows" | "linux"): void {
+    const isTauri =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!isTauri) return;
+
+    const appWindow = getCurrentWindow();
+
+    if (osKind === "macos") {
+      const syncFullscreen = async () => {
+        try {
+          const isFs = await appWindow.isFullscreen();
+          this.titleBar.classList.toggle("is-fullscreen", isFs);
+        } catch {
+          // Ignore transient window state errors
+        }
+      };
+      void syncFullscreen();
+      void appWindow.onResized(() => {
+        void syncFullscreen();
+      }).then((unlisten) => {
+        this.unlistenWindowResize = unlisten;
+      });
+      return;
+    }
+
+    const controls = document.createElement("div");
+    controls.className = "pryma-titlebar-win-controls";
+
+    const minBtn = document.createElement("button");
+    minBtn.type = "button";
+    minBtn.className = "pryma-titlebar-win-btn is-minimize";
+    minBtn.title = "Minimize";
+    minBtn.setAttribute("aria-label", "Minimize window");
+    setIcon(minBtn, "winMinimize");
+    minBtn.addEventListener("click", () => {
+      void appWindow.minimize();
+    });
+
+    const maxBtn = document.createElement("button");
+    maxBtn.type = "button";
+    maxBtn.className = "pryma-titlebar-win-btn is-maximize";
+    maxBtn.title = "Maximize";
+    maxBtn.setAttribute("aria-label", "Maximize window");
+    setIcon(maxBtn, "winMaximize");
+    maxBtn.addEventListener("click", () => {
+      void appWindow.toggleMaximize();
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "pryma-titlebar-win-btn is-close";
+    closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close window");
+    setIcon(closeBtn, "close");
+    closeBtn.addEventListener("click", () => {
+      void appWindow.close();
+    });
+
+    controls.append(minBtn, maxBtn, closeBtn);
+    this.titleBar.append(controls);
+
+    if (osKind === "linux") {
+      void invoke<string>("get_window_controls_side")
+        .then((side) => {
+          this.titleBar.classList.toggle("is-controls-left", side === "left");
+        })
+        .catch(() => {
+          // Default to right-side controls when desktop layout cannot be queried
+        });
+    }
+
+    const syncMaximized = async () => {
+      try {
+        const maximized = await appWindow.isMaximized();
+        setIcon(maxBtn, maximized ? "winRestore" : "winMaximize");
+        maxBtn.title = maximized ? "Restore" : "Maximize";
+        maxBtn.setAttribute(
+          "aria-label",
+          maximized ? "Restore window" : "Maximize window"
+        );
+      } catch {
+        // Ignore transient window state errors
+      }
+    };
+    void syncMaximized();
+    void appWindow.onResized(() => {
+      void syncMaximized();
+    }).then((unlisten) => {
+      this.unlistenWindowResize = unlisten;
+    });
   }
 }

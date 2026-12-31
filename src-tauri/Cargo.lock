@@ -70,6 +70,7 @@ version = "0.6.1"
 dependencies = [
  "block2",
  "cc",
+ "gtk",
  "image-webp",
  "log",
  "objc2",

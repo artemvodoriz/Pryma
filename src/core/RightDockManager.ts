@@ -65,7 +65,8 @@ export class RightDockManager {
 
   constructor(
     private readonly hostEl: HTMLElement,
-    private readonly viewportEl?: HTMLElement
+    private readonly viewportEl?: HTMLElement,
+    private readonly topIconHostEl?: HTMLElement
   ) {
     this.savedLayout = this.loadLayout();
     this.dockWidth = this.clampDockWidth(this.savedLayout.dockWidth ?? MIN_DOCK_WIDTH);
@@ -101,7 +102,12 @@ export class RightDockManager {
     this.rightEdgeDropEl.className = "pryma-right-drop-edge";
     this.rightEdgeDropEl.hidden = true;
 
-    this.hostEl.append(this.iconDockWrap, this.pinnedDockEl, this.rightEdgeDropEl);
+    if (this.topIconHostEl) {
+      this.topIconHostEl.appendChild(this.iconDockWrap);
+      this.hostEl.append(this.pinnedDockEl, this.rightEdgeDropEl);
+    } else {
+      this.hostEl.append(this.iconDockWrap, this.pinnedDockEl, this.rightEdgeDropEl);
+    }
     this.hostEl.addEventListener("contextmenu", (e) => e.preventDefault());
     document.body.appendChild(this.flyoutEl);
 
@@ -118,6 +124,7 @@ export class RightDockManager {
     iconBtn.type = "button";
     iconBtn.className = "pryma-right-icon-btn";
     iconBtn.title = config.title;
+    iconBtn.setAttribute("aria-label", config.title);
     if (config.iconId) {
       setIcon(iconBtn, config.iconId);
     } else {
@@ -186,8 +193,8 @@ export class RightDockManager {
     this.canvasActive = active;
     if (!active) {
       this.openFlyoutId = null;
-      this.render();
     }
+    this.render();
   }
 
   private isDockable(panelId: string): boolean {
@@ -442,42 +449,26 @@ export class RightDockManager {
     let targetZone: DockZone | null = null;
     let targetIndex = 0;
 
-    if (hasPinned) {
-      const leftHanded = this.isLeftHanded();
-      const overIcon =
-        clientY >= iconRect.top - 12 &&
-        clientY <= iconRect.bottom + 8 &&
-        (leftHanded ? clientX <= iconRect.right + 16 : clientX >= iconRect.left - 16);
-      const overPinned =
-        canPin &&
-        (leftHanded ? clientX <= pinnedRect.right + 16 : clientX >= pinnedRect.left - 16) &&
-        clientY > iconRect.bottom + 8;
+    const leftHanded = this.isLeftHanded();
+    const overIcon =
+      clientY >= iconRect.top - 12 &&
+      clientY <= iconRect.bottom + 8 &&
+      (leftHanded ? clientX <= iconRect.right + 16 : clientX >= iconRect.left - 16);
+    const overPinned =
+      hasPinned &&
+      canPin &&
+      (leftHanded ? clientX <= pinnedRect.right + 16 : clientX >= pinnedRect.left - 16) &&
+      clientY > iconRect.bottom + 8;
 
-      if (overIcon) {
-        targetZone = "icon";
-        targetIndex = this.computeInsertIndex(iconGroup, clientX, clientY, "icon");
-      } else if (
-        overPinned ||
-        (canPin && (leftHanded ? clientX <= 48 : clientX >= window.innerWidth - 48))
-      ) {
-        targetZone = "pinned";
-        targetIndex = this.computeInsertIndex(this.pinnedOrder, clientX, clientY, "pinned");
-      }
-    } else {
-      const leftHanded = this.isLeftHanded();
-      // Collapsed vertical icon strip: only dockable panels can be pinned to the dock edge
-      if (
-        canPin &&
-        (leftHanded
-          ? clientX <= iconRect.left + 4 || clientX <= 18
-          : clientX >= iconRect.right - 4 || clientX >= window.innerWidth - 18)
-      ) {
-        targetZone = "pinned";
-        targetIndex = 0;
-      } else if (clientX >= iconRect.left - 24 && clientX <= iconRect.right + 12) {
-        targetZone = "icon";
-        targetIndex = this.computeInsertIndex(iconGroup, clientX, clientY, "icon");
-      }
+    if (overIcon) {
+      targetZone = "icon";
+      targetIndex = this.computeInsertIndex(iconGroup, clientX, clientY, "icon");
+    } else if (
+      overPinned ||
+      (canPin && (leftHanded ? clientX <= 48 : clientX >= window.innerWidth - 48))
+    ) {
+      targetZone = "pinned";
+      targetIndex = this.computeInsertIndex(this.pinnedOrder, clientX, clientY, "pinned");
     }
 
     this.dragState.targetZone = targetZone;
@@ -515,7 +506,7 @@ export class RightDockManager {
       return;
     }
 
-    const isHorizontalIcon = zone === "icon" && this.pinnedOrder.length > 0;
+    const isHorizontalIcon = zone === "icon";
     lineEl.classList.toggle("is-vertical", isHorizontalIcon);
 
     const filtered = order.filter((id) => id !== this.dragState?.panelId);
@@ -577,7 +568,7 @@ export class RightDockManager {
     clientY: number,
     zone: DockZone
   ): number {
-    const isHorizontalIcon = zone === "icon" && this.pinnedOrder.length > 0;
+    const isHorizontalIcon = zone === "icon";
     let idx = 0;
     for (const id of order) {
       if (id === this.dragState?.panelId) continue;
@@ -601,7 +592,7 @@ export class RightDockManager {
     this.rightEdgeDropEl.hidden = true;
     this.iconInsertLineEl.hidden = true;
     this.pinnedInsertLineEl.hidden = true;
-    this.iconDockWrap.hidden = this.iconOrder.length === 0;
+    this.iconDockWrap.hidden = !this.canvasActive || this.iconOrder.length === 0;
   }
 
   private positionFlyout(): void {
@@ -658,9 +649,9 @@ export class RightDockManager {
     const hasPinned = this.pinnedOrder.length > 0;
     this.hostEl.classList.toggle("has-pinned", hasPinned);
 
-    // 1. Render icon strip:
-    // - Collapsed (vertical): dockable buttons (e.g. Layers) at the very top
-    // - Open (horizontal): dockable buttons (e.g. Layers) at the far right
+    // 1. Render icon strip (always horizontal in the top row beside tabs):
+    // Right-handed: flyout icons | separator | dockable icons (e.g. Layers at far right)
+    // Left-handed: dockable icons (at far left) | separator | flyout icons
     this.iconDockEl.innerHTML = "";
     const dockableIcons = this.iconOrder.filter((id) => this.isDockable(id));
     const flyoutIcons = this.iconOrder.filter((id) => !this.isDockable(id));
@@ -685,23 +676,18 @@ export class RightDockManager {
       this.iconDockEl.appendChild(sep);
     };
 
-    if (hasPinned) {
-      if (this.isLeftHanded()) {
-        dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
-        if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();
-        for (const id of flyoutIcons) appendIcon(id);
-      } else {
-        for (const id of flyoutIcons) appendIcon(id);
-        if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
-        dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
-      }
-    } else {
+    if (this.isLeftHanded()) {
       dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
       if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();
       for (const id of flyoutIcons) appendIcon(id);
+    } else {
+      for (const id of flyoutIcons) appendIcon(id);
+      if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
+      dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
     }
     this.iconDockEl.appendChild(this.iconInsertLineEl);
-    this.iconDockWrap.hidden = this.iconOrder.length === 0;
+    this.iconDockWrap.hidden = !this.canvasActive || this.iconOrder.length === 0;
+    this.topIconHostEl?.dispatchEvent(new CustomEvent("pryma:dock-icons-changed"));
 
     const nextVisibleIds = new Set<string>();
     const activeFlyout =

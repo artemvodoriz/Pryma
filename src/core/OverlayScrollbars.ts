@@ -183,13 +183,17 @@ export function initOverlayScrollbars(): () => void {
         entry.hTrack = hTrack;
         entry.hThumb = hThumb;
       }
+      const isHTop = el.dataset.overlayScrollbarHPosition === "top";
+      entry.hTrack.classList.toggle("is-top", isHTop);
       const trackLeft = rect.left + EDGE_INSET_PX;
       const trackWidth = Math.max(
         MIN_THUMB_PX,
         rect.width - EDGE_INSET_PX * 2 - (showV ? 10 : 0)
       );
       entry.hTrack.style.left = `${trackLeft}px`;
-      entry.hTrack.style.top = `${rect.bottom - 10 - EDGE_INSET_PX}px`;
+      entry.hTrack.style.top = isHTop
+        ? `${rect.top}px`
+        : `${rect.bottom - 10 - EDGE_INSET_PX}px`;
       entry.hTrack.style.width = `${trackWidth}px`;
       entry.hTrack.style.zIndex = zIndex;
 

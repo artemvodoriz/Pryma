@@ -193,9 +193,12 @@ export class SymmetryModule implements PrymaModule {
     this.addBtn.title = "Add a new symmetry axis at canvas center";
     this.addBtn.addEventListener("click", () => this.addSource());
 
+    const symmetryToggleBlock = document.createElement("div");
+    symmetryToggleBlock.className = "pryma-modal-field is-stacked";
+    symmetryToggleBlock.appendChild(this.showSymmetrySwitch.row);
+
     const axesBlock = createBlock(
       "Axes",
-      this.showSymmetrySwitch.row,
       this.listEl,
       this.addBtn
     );
@@ -319,7 +322,7 @@ export class SymmetryModule implements PrymaModule {
 
     this.symmetryPageEl = document.createElement("div");
     this.symmetryPageEl.className = "pryma-modal-form pryma-symmetry-page";
-    this.symmetryPageEl.append(axesBlock, this.controlsEl);
+    this.symmetryPageEl.append(symmetryToggleBlock, axesBlock, this.controlsEl);
 
     // Tiled tab
     const tiledModeRow = document.createElement("div");
@@ -695,7 +698,31 @@ export class SymmetryModule implements PrymaModule {
       this.hub.events.on("tool:changed", ({ toolId }) => {
         this.activeTool = toolId;
       }),
-      this.hub.events.on("symmetry:changed", () => this.render()),
+      this.hub.events.on("symmetry:changed", ({ state }) => {
+        if (!state.enabled && this.editMode) {
+          this.setEditMode(false);
+        }
+        this.render();
+      }),
+      this.hub.events.on(
+        "viewport:tiled-changed",
+        ({ mode, gridSize, opacity, showBorder }) => {
+          if (
+            this.tiledMode === mode &&
+            this.tiledGridSize === gridSize &&
+            this.tiledOpacity === opacity &&
+            this.tiledShowBorder === showBorder
+          ) {
+            return;
+          }
+          this.tiledMode = mode;
+          this.tiledGridSize = normalizeTiledGridSize(gridSize);
+          this.tiledOpacity = normalizeTiledOpacity(opacity);
+          this.tiledShowBorder = showBorder;
+          this.syncTiledUI();
+          this.syncFabIndicators();
+        }
+      ),
       this.hub.events.on("document:created", () => {
         this.lastActiveTabId = this.hub.doc.getActiveTabId();
         this.draggingSourceId = null;

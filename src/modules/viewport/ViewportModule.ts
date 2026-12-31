@@ -255,7 +255,10 @@ export class ViewportModule implements PrymaModule {
     startTime: number;
     usedAction: boolean;
   } | null = null;
+  private modeBadgesEl!: HTMLElement;
   private flipViewBadgeEl!: HTMLButtonElement;
+  private symmetryBadgeEl!: HTMLButtonElement;
+  private tiledBadgeEl!: HTMLButtonElement;
   private canvasMenuWrap: HTMLElement | null = null;
   private canvasMenuCtrl: { setOpen: (open: boolean) => void; dispose: () => void } | null = null;
   private readonly canvasMenuButtons: HTMLButtonElement[] = [];
@@ -433,6 +436,9 @@ export class ViewportModule implements PrymaModule {
     setIcon(this.saveIndicatorEl, "save", { size: 16 });
     hub.ui.viewport.appendChild(this.saveIndicatorEl);
 
+    this.modeBadgesEl = document.createElement("div");
+    this.modeBadgesEl.className = "pryma-mode-badges";
+
     this.flipViewBadgeEl = document.createElement("button");
     this.flipViewBadgeEl.type = "button";
     this.flipViewBadgeEl.className = "pryma-flip-view-badge";
@@ -445,7 +451,60 @@ export class ViewportModule implements PrymaModule {
       e.stopPropagation();
       this.setFlipView({ flipX: false, flipY: false });
     });
-    hub.ui.viewport.appendChild(this.flipViewBadgeEl);
+
+    this.symmetryBadgeEl = document.createElement("button");
+    this.symmetryBadgeEl.type = "button";
+    this.symmetryBadgeEl.className = "pryma-flip-view-badge";
+    this.symmetryBadgeEl.style.display = "none";
+    this.symmetryBadgeEl.textContent = "Symmetry";
+    this.symmetryBadgeEl.title = "Click to disable Symmetry";
+    this.symmetryBadgeEl.addEventListener("pointerdown", (e) =>
+      e.stopPropagation()
+    );
+    this.symmetryBadgeEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.hub.doc.hasActiveDocument()) return;
+      const sym = this.hub.doc.getSymmetryState();
+      if (!sym.enabled) return;
+      this.hub.events.emit("symmetry:edit-mode", { active: false });
+      this.hub.doc.setSymmetryState({
+        ...sym,
+        enabled: false,
+      });
+    });
+
+    this.tiledBadgeEl = document.createElement("button");
+    this.tiledBadgeEl.type = "button";
+    this.tiledBadgeEl.className = "pryma-flip-view-badge";
+    this.tiledBadgeEl.style.display = "none";
+    this.tiledBadgeEl.title = "Click to disable Tiled Mode";
+    this.tiledBadgeEl.addEventListener("pointerdown", (e) =>
+      e.stopPropagation()
+    );
+    this.tiledBadgeEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.hub.doc.hasActiveDocument() || this.tiledMode === "off") return;
+      this.tiledMode = "off";
+      this.hub.doc.updateRulerSettings({
+        tiledMode: "off",
+        tiledGridSize: this.tiledGridSize,
+        tiledOpacity: this.tiledOpacity,
+        tiledShowBorder: this.tiledShowBorder,
+      });
+      this.hub.events.emit("viewport:tiled-changed", {
+        mode: "off",
+        gridSize: this.tiledGridSize,
+        opacity: this.tiledOpacity,
+        showBorder: this.tiledShowBorder,
+      });
+    });
+
+    this.modeBadgesEl.append(
+      this.symmetryBadgeEl,
+      this.tiledBadgeEl,
+      this.flipViewBadgeEl
+    );
+    hub.ui.viewport.appendChild(this.modeBadgesEl);
     this.mountCanvasMenu(hub);
     this.mountControls(hub);
     this.allocateOffscreenBuffers();
@@ -481,7 +540,7 @@ export class ViewportModule implements PrymaModule {
 
     this.canvas.remove();
     this.saveIndicatorEl.remove();
-    this.flipViewBadgeEl.remove();
+    this.modeBadgesEl.remove();
     this.canvasMenuCtrl?.dispose();
     this.canvasMenuCtrl = null;
     this.canvasMenuWrap?.remove();
@@ -998,6 +1057,7 @@ export class ViewportModule implements PrymaModule {
           this.tiledGridSize = normalizeTiledGridSize(gridSize);
           this.tiledOpacity = opacity;
           this.tiledShowBorder = showBorder;
+          this.syncTiledBadge();
           this.scheduleRender();
         }
       ),
@@ -1138,6 +1198,7 @@ export class ViewportModule implements PrymaModule {
           }
           this.updateCursorStyle();
         }
+        this.syncSymmetryBadge();
         this.scheduleRender();
       }),
       this.hub.events.on("crop-zones:selected", ({ nodeId }) => {
@@ -2356,16 +2417,43 @@ export class ViewportModule implements PrymaModule {
   }
 
   private syncFlipViewBadge(): void {
-    if (!this.flipViewBadgeEl) return;
-    const fx = this.flipViewX;
-    const fy = this.flipViewY;
-    if (!fx && !fy) {
-      this.flipViewBadgeEl.style.display = "none";
+    this.syncModeBadges();
+  }
+
+  private syncModeBadges(): void {
+    if (this.flipViewBadgeEl) {
+      const fx = this.flipViewX;
+      const fy = this.flipViewY;
+      if (!fx && !fy) {
+        this.flipViewBadgeEl.style.display = "none";
+      } else {
+        this.flipViewBadgeEl.textContent =
+          fx && fy ? "Flip H+V" : fx ? "Flip H" : "Flip V";
+        this.flipViewBadgeEl.style.display = "inline-flex";
+      }
+    }
+    this.syncSymmetryBadge();
+    this.syncTiledBadge();
+  }
+
+  private syncSymmetryBadge(): void {
+    if (!this.symmetryBadgeEl) return;
+    const enabled =
+      this.hub.doc.hasActiveDocument() &&
+      Boolean(this.hub.doc.getSymmetryState().enabled);
+    this.symmetryBadgeEl.style.display = enabled ? "inline-flex" : "none";
+  }
+
+  private syncTiledBadge(): void {
+    if (!this.tiledBadgeEl) return;
+    const mode = this.hub.doc.hasActiveDocument() ? this.tiledMode : "off";
+    if (mode === "off") {
+      this.tiledBadgeEl.style.display = "none";
       return;
     }
-    const label = fx && fy ? "Flip H+V" : fx ? "Flip H" : "Flip V";
-    this.flipViewBadgeEl.textContent = label;
-    this.flipViewBadgeEl.style.display = "inline-flex";
+    this.tiledBadgeEl.textContent =
+      mode === "xy" ? "Tiled XY" : mode === "x" ? "Tiled X" : "Tiled Y";
+    this.tiledBadgeEl.style.display = "inline-flex";
   }
 
   private clientToDocCoords(

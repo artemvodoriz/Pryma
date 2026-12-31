@@ -33,8 +33,11 @@ image-webp = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSImage", "NSPasteboard", "NSPasteboardItem", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSColor", "NSEvent", "NSImage", "NSPasteboard", "NSPasteboardItem", "NSWindow", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", features = ["v3_24"] }
 
 [profile.release]
 opt-level = 3
