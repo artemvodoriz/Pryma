@@ -93,6 +93,9 @@ export interface GradientMapEffect {
 
 export type OutlinePosition = "outside" | "inside";
 export type OutlinePixelMode = "crisp" | "smooth";
+export type OutlineCornerMode = "round" | "sharp" | "smart";
+export type OutlineColorMode = "solid" | "adaptive";
+export type OutlineAdaptPalette = "auto" | "p2" | "p4" | "p12" | "p24" | "p32";
 
 export interface OutlineStyle {
   color: PackedColor;
@@ -100,7 +103,36 @@ export interface OutlineStyle {
   position: OutlinePosition;
   opacity: number;
   pixelMode: OutlinePixelMode;
+  corners?: OutlineCornerMode;
+  /** Solid single-color outline vs pixel-art tone-grouped adaptive palette. */
+  colorMode?: OutlineColorMode;
   blendMode?: BlendMode;
+  /** Palette source in adaptive mode: auto per-layer/folder clustering or fixed shared palette. */
+  adaptPalette?: OutlineAdaptPalette;
+  /** Maximum distinct outline palette colors in adaptive mode (1..16). */
+  adaptColors?: number;
+  /** Tone-similarity merge aggressiveness in adaptive mode (0..100). */
+  adaptGroup?: number;
+  /** OKLCH lightness shift for adaptive outline (-100..50, negative darkens). */
+  adaptLightness?: number;
+  /** Lightness contrast spread across adaptive material groups (-100..100). */
+  adaptContrast?: number;
+  /** OKLCH hue shift in degrees for adaptive outline (-60..60). */
+  adaptHueShift?: number;
+  /** OKLCH chroma adjustment percentage for adaptive outline (-100..100). */
+  adaptChroma?: number;
+  /** Enables directional lighting tint and hard-cutoff artistic breaks. */
+  lightEnabled?: boolean;
+  /** Angle in degrees pointing toward the light source (225 = top-left). */
+  lightAngle?: number;
+  /** Tint color blended onto the lit side of the outline. */
+  lightColor?: PackedColor;
+  /** Strength of directional light tinting (0..100). */
+  lightStrength?: number;
+  /** Hard-cutoff break removing outline pixels facing the light (0..100). */
+  litBreak?: number;
+  /** Hard-cutoff break skipping outline near bright sprite highlights (0..100). */
+  skipHighlights?: number;
 }
 
 export interface OverlayStyle {

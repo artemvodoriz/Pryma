@@ -24,6 +24,8 @@ import {
   type DocumentNode,
   type LayerFxItem,
   type LayerOverscan,
+  type OutlineAdaptPalette,
+  type OutlineCornerMode,
   type OutlinePixelMode,
   type OutlinePosition,
   type PrymaHub,
@@ -74,6 +76,7 @@ function createDefaultStyleItem(kind: StyleFxKind, id: string): StyleFxItem {
           position: "outside",
           opacity: 100,
           pixelMode: "crisp",
+          corners: "round",
         },
       };
     case "overlay":
@@ -330,15 +333,10 @@ export function openStyleModal(options: {
   };
 
   if (working.kind === "outline") {
-    controls.appendChild(
-      makeColorRow(
-        "Outline Color",
-        () => (working.kind === "outline" ? working.params.color : 0),
-        (c) => {
-          if (working.kind === "outline") working.params.color = c;
-        }
-      )
-    );
+    const strokeLabel = document.createElement("div");
+    strokeLabel.className = "pryma-levels-section-label";
+    strokeLabel.textContent = "Stroke";
+    controls.appendChild(strokeLabel);
 
     const row1 = document.createElement("div");
     row1.className = "pryma-filter-opt-row";
@@ -381,6 +379,35 @@ export function openStyleModal(options: {
     row1.append(posSelect.element, modeSelect.element);
     controls.appendChild(row1);
 
+    const cornerRow = document.createElement("div");
+    cornerRow.className = "pryma-fx-hub-card-color-row";
+    const cornerLbl = document.createElement("span");
+    cornerLbl.className = "pryma-option-label";
+    cornerLbl.textContent = "Corners";
+    const cornerSelect = createSelectDropdown<OutlineCornerMode>({
+      className: "pryma-layers-select pryma-gradmap-blend-select",
+      items: [
+        { value: "round", label: "Round" },
+        { value: "sharp", label: "Sharp" },
+        { value: "smart", label: "Smart 90°" },
+      ],
+      value: working.params.corners ?? "round",
+      onChange: (corners) => {
+        if (working.kind === "outline") {
+          working.params.corners = corners;
+          applyLivePreview(working);
+          pushLocalState(working);
+        }
+      },
+    });
+    syncers.push(() => {
+      if (working.kind === "outline") {
+        cornerSelect.setValue(working.params.corners ?? "round");
+      }
+    });
+    cornerRow.append(cornerLbl, cornerSelect.element);
+    controls.appendChild(cornerRow);
+
     const row2 = document.createElement("div");
     row2.className = "pryma-filter-opt-row";
     row2.append(
@@ -404,6 +431,272 @@ export function openStyleModal(options: {
       })
     );
     controls.appendChild(row2);
+
+    const colorLabel = document.createElement("div");
+    colorLabel.className = "pryma-levels-section-label";
+    colorLabel.textContent = "Color";
+    controls.appendChild(colorLabel);
+
+    const colorModeRow = document.createElement("div");
+    colorModeRow.className = "pryma-style-seg";
+    const solidOutlineBtn = document.createElement("button");
+    solidOutlineBtn.type = "button";
+    solidOutlineBtn.className = "pryma-btn-compact";
+    solidOutlineBtn.textContent = "Solid";
+    const adaptOutlineBtn = document.createElement("button");
+    adaptOutlineBtn.type = "button";
+    adaptOutlineBtn.className = "pryma-btn-compact";
+    adaptOutlineBtn.textContent = "Adaptive";
+    solidOutlineBtn.addEventListener("click", () => {
+      if (working.kind === "outline") {
+        working.params.colorMode = "solid";
+        syncAll();
+        applyLivePreview(working);
+        pushLocalState(working);
+      }
+    });
+    adaptOutlineBtn.addEventListener("click", () => {
+      if (working.kind === "outline") {
+        working.params.colorMode = "adaptive";
+        syncAll();
+        applyLivePreview(working);
+        pushLocalState(working);
+      }
+    });
+    colorModeRow.append(solidOutlineBtn, adaptOutlineBtn);
+    controls.appendChild(colorModeRow);
+
+    const solidColorWrap = makeColorRow(
+      "Outline Color",
+      () => (working.kind === "outline" ? working.params.color : 0),
+      (c) => {
+        if (working.kind === "outline") working.params.color = c;
+      }
+    );
+    controls.appendChild(solidColorWrap);
+
+    const adaptWrap = document.createElement("div");
+    adaptWrap.style.display = "flex";
+    adaptWrap.style.flexDirection = "column";
+    adaptWrap.style.gap = "6px";
+    const paletteRow = document.createElement("div");
+    paletteRow.className = "pryma-fx-hub-card-color-row";
+    const paletteLbl = document.createElement("span");
+    paletteLbl.className = "pryma-option-label";
+    paletteLbl.textContent = "Palette";
+    const paletteSelect = createSelectDropdown<OutlineAdaptPalette>({
+      className: "pryma-layers-select pryma-gradmap-blend-select",
+      items: [
+        { value: "auto", label: "Auto (Cluster)" },
+        { value: "p2", label: "2 Colors" },
+        { value: "p4", label: "4 Colors" },
+        { value: "p12", label: "12 Colors" },
+        { value: "p24", label: "24 Colors" },
+        { value: "p32", label: "32 Colors" },
+      ],
+      value: working.params.adaptPalette ?? "auto",
+      onChange: (pal) => {
+        if (working.kind === "outline") {
+          working.params.adaptPalette = pal;
+          syncAll();
+          applyLivePreview(working);
+          pushLocalState(working);
+        }
+      },
+    });
+    paletteRow.append(paletteLbl, paletteSelect.element);
+    adaptWrap.appendChild(paletteRow);
+
+    const adaptRow0 = document.createElement("div");
+    adaptRow0.className = "pryma-filter-opt-row";
+    adaptRow0.append(
+      makeNumField({
+        label: "Colors",
+        min: 1,
+        max: 16,
+        get: () => (working.kind === "outline" ? (working.params.adaptColors ?? 4) : 4),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptColors = v;
+        },
+      }),
+      makeNumField({
+        label: "Group %",
+        min: 0,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.adaptGroup ?? 60) : 60),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptGroup = v;
+        },
+      })
+    );
+    const adaptRow1 = document.createElement("div");
+    adaptRow1.className = "pryma-filter-opt-row";
+    adaptRow1.append(
+      makeNumField({
+        label: "Lightness %",
+        min: -100,
+        max: 50,
+        get: () => (working.kind === "outline" ? (working.params.adaptLightness ?? -55) : -55),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptLightness = v;
+        },
+      }),
+      makeNumField({
+        label: "Hue Shift °",
+        min: -60,
+        max: 60,
+        get: () => (working.kind === "outline" ? (working.params.adaptHueShift ?? 0) : 0),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptHueShift = v;
+        },
+      })
+    );
+    const adaptRow2 = document.createElement("div");
+    adaptRow2.className = "pryma-filter-opt-row";
+    adaptRow2.append(
+      makeNumField({
+        label: "Contrast %",
+        min: -100,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.adaptContrast ?? 0) : 0),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptContrast = v;
+        },
+      }),
+      makeNumField({
+        label: "Chroma %",
+        min: -100,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.adaptChroma ?? 15) : 15),
+        set: (v) => {
+          if (working.kind === "outline") working.params.adaptChroma = v;
+        },
+      })
+    );
+    adaptWrap.append(adaptRow0, adaptRow1, adaptRow2);
+    controls.appendChild(adaptWrap);
+
+    syncers.push(() => {
+      if (working.kind === "outline") {
+        const isAdapt = working.params.colorMode === "adaptive";
+        solidOutlineBtn.classList.toggle("is-active", !isAdapt);
+        adaptOutlineBtn.classList.toggle("is-active", isAdapt);
+        solidColorWrap.style.display = isAdapt ? "none" : "";
+        adaptWrap.style.display = isAdapt ? "flex" : "none";
+        const pal = working.params.adaptPalette ?? "auto";
+        paletteSelect.setValue(pal);
+        adaptRow0.style.display = pal === "auto" ? "flex" : "none";
+      }
+    });
+
+    const lightLabel = document.createElement("div");
+    lightLabel.className = "pryma-levels-section-label";
+    lightLabel.textContent = "Light & Breaks";
+    controls.appendChild(lightLabel);
+
+    const lightModeRow = document.createElement("div");
+    lightModeRow.className = "pryma-style-seg";
+    const lightOffBtn = document.createElement("button");
+    lightOffBtn.type = "button";
+    lightOffBtn.className = "pryma-btn-compact";
+    lightOffBtn.textContent = "Off";
+    const lightOnBtn = document.createElement("button");
+    lightOnBtn.type = "button";
+    lightOnBtn.className = "pryma-btn-compact";
+    lightOnBtn.textContent = "On";
+    lightOffBtn.addEventListener("click", () => {
+      if (working.kind === "outline") {
+        working.params.lightEnabled = false;
+        syncAll();
+        applyLivePreview(working);
+        pushLocalState(working);
+      }
+    });
+    lightOnBtn.addEventListener("click", () => {
+      if (working.kind === "outline") {
+        working.params.lightEnabled = true;
+        if (working.params.lightColor === undefined) {
+          working.params.lightColor = packRgba(255, 230, 168, 255);
+        }
+        syncAll();
+        applyLivePreview(working);
+        pushLocalState(working);
+      }
+    });
+    lightModeRow.append(lightOffBtn, lightOnBtn);
+    controls.appendChild(lightModeRow);
+
+    const lightWrap = document.createElement("div");
+    lightWrap.style.display = "flex";
+    lightWrap.style.flexDirection = "column";
+    lightWrap.style.gap = "6px";
+    lightWrap.appendChild(
+      makeColorRow(
+        "Light Color",
+        () =>
+          working.kind === "outline"
+            ? (working.params.lightColor ?? packRgba(255, 230, 168, 255))
+            : packRgba(255, 230, 168, 255),
+        (c) => {
+          if (working.kind === "outline") working.params.lightColor = c;
+        }
+      )
+    );
+    const lightRow1 = document.createElement("div");
+    lightRow1.className = "pryma-filter-opt-row";
+    lightRow1.append(
+      makeNumField({
+        label: "Angle °",
+        min: 0,
+        max: 360,
+        get: () => (working.kind === "outline" ? (working.params.lightAngle ?? 225) : 225),
+        set: (v) => {
+          if (working.kind === "outline") working.params.lightAngle = v;
+        },
+      }),
+      makeNumField({
+        label: "Strength %",
+        min: 0,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.lightStrength ?? 60) : 60),
+        set: (v) => {
+          if (working.kind === "outline") working.params.lightStrength = v;
+        },
+      })
+    );
+    const lightRow2 = document.createElement("div");
+    lightRow2.className = "pryma-filter-opt-row";
+    lightRow2.append(
+      makeNumField({
+        label: "Lit Break %",
+        min: 0,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.litBreak ?? 0) : 0),
+        set: (v) => {
+          if (working.kind === "outline") working.params.litBreak = v;
+        },
+      }),
+      makeNumField({
+        label: "Skip Hi %",
+        min: 0,
+        max: 100,
+        get: () => (working.kind === "outline" ? (working.params.skipHighlights ?? 0) : 0),
+        set: (v) => {
+          if (working.kind === "outline") working.params.skipHighlights = v;
+        },
+      })
+    );
+    lightWrap.append(lightRow1, lightRow2);
+    controls.appendChild(lightWrap);
+
+    syncers.push(() => {
+      if (working.kind === "outline") {
+        const lightOn = Boolean(working.params.lightEnabled);
+        lightOffBtn.classList.toggle("is-active", !lightOn);
+        lightOnBtn.classList.toggle("is-active", lightOn);
+        lightWrap.style.display = lightOn ? "flex" : "none";
+      }
+    });
   } else if (working.kind === "overlay") {
     const modeRow = document.createElement("div");
     modeRow.className = "pryma-style-seg";

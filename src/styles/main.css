@@ -1451,6 +1451,10 @@ input[type="number"]::-webkit-outer-spin-button {
   background: linear-gradient(90deg, #5b8cff, #a875f8, #d4d4d8, #f5a65b, #f472b6);
 }
 
+.pryma-levels-bar.is-outline-chroma {
+  background: linear-gradient(90deg, #71717a, #a1a1aa, #f59e0b, #ef4444, #d946ef);
+}
+
 .pryma-filter-controls {
   display: flex;
   flex-direction: column;

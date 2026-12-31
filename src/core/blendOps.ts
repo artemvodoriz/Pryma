@@ -5,6 +5,7 @@ import {
   type GradientMapEffect,
   type GradientMapStop,
   type HsbEffect,
+  type LayerFxItem,
   type LayerNode,
   type LevelsEffect,
   type MaskMode,
@@ -469,6 +470,93 @@ function extractCenterWindow(
  * Keeps `outW`/`outH` (target buffer) separate from `docW`/`docH` (source layer
  * pixel buffer dimensions) so padded folders never distort child layers.
  */
+function hasAdaptiveOutline(fx?: LayerFxItem[] | null): boolean {
+  if (!fx || fx.length === 0) return false;
+  return fx.some(
+    (item) =>
+      item.enabled &&
+      item.kind === "outline" &&
+      item.params.colorMode === "adaptive" &&
+      (item.params.adaptPalette ?? "auto") === "auto"
+  );
+}
+
+/**
+ * Collects a stable color histogram across all visible descendant layers of a
+ * folder (ignoring timeline frame visibility) so an adaptive outline applied to
+ * an animated folder keeps identical material clusters on every frame.
+ */
+function collectFolderAdaptiveColorCounts(
+  folder: DocumentNode,
+  effLevels: LevelsEffect | undefined,
+  effHsb: HsbEffect | undefined,
+  gradMaps: GradientMapEffect[]
+): { counts: Map<number, number>; sig: string } | null {
+  if (folder.kind !== "folder") return null;
+
+  const layers: LayerNode[] = [];
+  let totalPixels = 0;
+  const gather = (nodes: DocumentNode[]) => {
+    for (const node of nodes) {
+      if (!node.visible || node.opacity <= 0) continue;
+      if (node.kind === "layer") {
+        layers.push(node);
+        totalPixels += node.pixels.length;
+        if (node.overscan) totalPixels += node.overscan.pixels.length;
+      } else {
+        gather(node.children);
+      }
+    }
+  };
+  gather(folder.children);
+  if (layers.length === 0) return null;
+
+  // Use a deterministic stride only on very large animated folders.
+  const stride = totalPixels > 500_000 ? Math.ceil(totalPixels / 500_000) : 1;
+  const rawCounts = new Map<number, number>();
+  const scanBuf = (pxBuf: Uint32Array) => {
+    for (let i = 0; i < pxBuf.length; i += stride) {
+      const px = pxBuf[i];
+      if (((px >>> 24) & 0xff) <= 3) continue;
+      const rgb24 = px & 0xffffff;
+      rawCounts.set(rgb24, (rawCounts.get(rgb24) ?? 0) + 1);
+    }
+  };
+  for (const layer of layers) {
+    scanBuf(layer.pixels);
+    if (layer.overscan) scanBuf(layer.overscan.pixels);
+  }
+  if (rawCounts.size === 0) return null;
+
+  const hasAdj =
+    Boolean(effLevels && !isDefaultLevels(effLevels)) ||
+    Boolean(effHsb && !isDefaultHsb(effHsb)) ||
+    gradMaps.length > 0;
+  let finalCounts = rawCounts;
+  if (hasAdj) {
+    // Apply the folder's own adjustments to each unique color so clusters match post-adjustment pixels.
+    const entries = Array.from(rawCounts.entries());
+    const tmp = new Uint32Array(entries.length);
+    for (let i = 0; i < entries.length; i++) {
+      tmp[i] = (0xff000000 | entries[i][0]) >>> 0;
+    }
+    applyNodeAdjustments(tmp, entries.length, effLevels, effHsb, gradMaps);
+    const adjusted = new Map<number, number>();
+    for (let i = 0; i < entries.length; i++) {
+      const rgb24 = tmp[i] & 0xffffff;
+      adjusted.set(rgb24, (adjusted.get(rgb24) ?? 0) + entries[i][1]);
+    }
+    finalCounts = adjusted;
+  }
+
+  let hash = 2166136261;
+  for (const [rgb24, cnt] of finalCounts) {
+    hash = Math.imul(hash ^ rgb24, 16777619) >>> 0;
+    hash = Math.imul(hash ^ cnt, 16777619) >>> 0;
+  }
+  return { counts: finalCounts, sig: `${finalCounts.size}:${hash}` };
+}
+
 function renderNodeWithFilters(
   base: DocumentNode,
   outW: number,
@@ -486,7 +574,13 @@ function renderNodeWithFilters(
   const needsPad = hasFxPadding(pad);
   const extW = needsPad ? outW + pad.left + pad.right : outW;
   const extH = needsPad ? outH + pad.top + pad.bottom : outH;
-  const key = buildFxFilterKey(base, outW, outH, dx, dy, effLevels, effHsb, gradMaps);
+  const folderAdaptive =
+    base.kind === "folder" && hasAdaptiveOutline(base.fx)
+      ? collectFolderAdaptiveColorCounts(base, effLevels, effHsb, gradMaps)
+      : null;
+  const key =
+    buildFxFilterKey(base, outW, outH, dx, dy, effLevels, effHsb, gradMaps) +
+    (folderAdaptive ? `|fa:${folderAdaptive.sig}` : "");
 
   // Build un-filtered source buffer (only hashed to validate cache)
   const extBuf = new Uint32Array(extW * extH);
@@ -529,7 +623,15 @@ function renderNodeWithFilters(
 
   applyNodeFilters(extBuf, extW, extH, base.fx);
   applyNodeAdjustments(extBuf, extW, effLevels, effHsb, gradMaps);
-  applyNodeStyles(extBuf, extW, extH, base.fx, blendRgb, sampleGradientMapColor);
+  applyNodeStyles(
+    extBuf,
+    extW,
+    extH,
+    base.fx,
+    blendRgb,
+    sampleGradientMapColor,
+    folderAdaptive?.counts ?? null
+  );
 
   const outBuf = needsPad ? new Uint32Array(outW * outH) : extBuf;
   if (needsPad) {

@@ -313,8 +313,17 @@ export function getFxSummary(item: LayerFxItem): string {
       parts.push(`${Math.round(item.params.opacity)}%`);
       return parts.join(" · ");
     }
-    case "outline":
-      return `${item.params.size}px · ${item.params.pixelMode}`;
+    case "outline": {
+      const parts = [`${item.params.size}px`, item.params.pixelMode];
+      const corners = item.params.corners ?? "round";
+      if (corners !== "round") parts.push(corners);
+      if (item.params.colorMode === "adaptive") {
+        const pal = item.params.adaptPalette ?? "auto";
+        parts.push(pal === "auto" ? `adapt ${Math.round(item.params.adaptColors ?? 4)}c` : `adapt ${pal.slice(1)}c`);
+      }
+      if (item.params.lightEnabled) parts.push("light");
+      return parts.join(" · ");
+    }
     case "overlay":
       return `${item.params.mode === "solid" ? "Solid" : "Grad"} · ${Math.round(item.params.opacity)}%`;
     case "shadow-glow":

@@ -35,6 +35,8 @@ import {
   type GradientMapStop,
   type LayerFxItem,
   type LayerFxKind,
+  type OutlineAdaptPalette,
+  type OutlineCornerMode,
   type OutlinePixelMode,
   type OutlinePosition,
   type PrymaHub,
@@ -167,6 +169,7 @@ function createDefaultFxItem(kind: LayerFxKind): LayerFxItem {
           position: "outside",
           opacity: 100,
           pixelMode: "crisp",
+          corners: "round",
           blendMode: "normal",
         },
       };
@@ -1601,6 +1604,7 @@ export class FxHubPanel {
     rangeClass?: string;
     get: (item: LayerFxItem) => number;
     set: (item: LayerFxItem, val: number) => void;
+    onAfterChange?: (val: number) => void;
   }): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "pryma-fx-hub-range-row";
@@ -1635,6 +1639,7 @@ export class FxHubPanel {
       const res = this.mutateSingleItem(opts.node, opts.item.id, (target) => opts.set(target, val));
       if (!res) return null;
       this.previewFxList(opts.node.id, res.nextList, opts.summaryEl, res.nextItem);
+      opts.onAfterChange?.(val);
       return res;
     };
 
@@ -1670,6 +1675,106 @@ export class FxHubPanel {
 
     top.append(lbl, input);
     wrap.append(top, range);
+    return wrap;
+  }
+
+  /**
+   * Renders a Gradient-Map-style gradient bar with a diamond handle and
+   * synced numeric input for bipolar controls such as Hue Shift and Chroma.
+   */
+  private makeDiamondBarRow(opts: {
+    node: DocumentNode;
+    item: LayerFxItem;
+    label: string;
+    barClass: string;
+    min: number;
+    max: number;
+    locked: boolean;
+    summaryEl: HTMLElement;
+    get: (item: LayerFxItem) => number;
+    set: (item: LayerFxItem, val: number) => void;
+  }): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "pryma-fx-hub-range-row";
+
+    const header = document.createElement("div");
+    header.className = "pryma-levels-nums";
+    const lbl = document.createElement("span");
+    lbl.className = "pryma-option-label";
+    lbl.textContent = opts.label;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(opts.min);
+    input.max = String(opts.max);
+    input.disabled = opts.locked;
+    input.className = "pryma-option-input pryma-levels-num-input";
+
+    const clamp = (v: number) => Math.max(opts.min, Math.min(opts.max, Math.round(v)));
+    const span = Math.max(1, opts.max - opts.min);
+    const initial = clamp(opts.get(opts.item));
+    input.value = String(initial);
+    if (!opts.locked) attachLabelScrub(lbl, input, { dispatchChangeLive: false });
+
+    const barWrap = document.createElement("div");
+    barWrap.className = "pryma-levels-bar-wrap";
+    const bar = document.createElement("div");
+    bar.className = `pryma-levels-bar ${opts.barClass}`;
+    const handle = document.createElement("div");
+    handle.className = "pryma-levels-handle is-gamma";
+    handle.style.left = `${((initial - opts.min) / span) * 100}%`;
+    bar.appendChild(handle);
+    barWrap.appendChild(bar);
+
+    const applyLive = (raw: number) => {
+      const val = clamp(raw);
+      input.value = String(val);
+      handle.style.left = `${((val - opts.min) / span) * 100}%`;
+      this.beginPendingEdit(opts.node, `Edit ${FX_KIND_LABELS[opts.item.kind]}`);
+      const res = this.mutateSingleItem(opts.node, opts.item.id, (target) => opts.set(target, val));
+      if (!res) return null;
+      this.previewFxList(opts.node.id, res.nextList, opts.summaryEl, res.nextItem);
+      return res;
+    };
+
+    if (!opts.locked) {
+      barWrap.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const unlock = lockEwResizeCursor();
+        let lastRes: { nextList: LayerFxItem[]; nextItem: LayerFxItem } | null = null;
+        const updateAt = (clientX: number) => {
+          const rect = bar.getBoundingClientRect();
+          const t = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+          lastRes = applyLive(opts.min + t * span);
+        };
+        updateAt(e.clientX);
+        const onMove = (ev: PointerEvent) => updateAt(ev.clientX);
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          unlock();
+          if (lastRes) this.commitPendingEdit(opts.node.id, lastRes.nextList);
+          else this.pendingEdit = null;
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    }
+
+    input.addEventListener("input", () => {
+      const parsed = Number(input.value);
+      if (Number.isNaN(parsed)) return;
+      applyLive(parsed);
+    });
+    input.addEventListener("change", () => {
+      const parsed = Number(input.value);
+      const res = applyLive(Number.isNaN(parsed) ? opts.get(opts.item) : parsed);
+      if (res) this.commitPendingEdit(opts.node.id, res.nextList);
+    });
+
+    header.append(lbl, input);
+    wrap.append(header, barWrap);
     return wrap;
   }
 
@@ -2646,31 +2751,11 @@ export class FxHubPanel {
     locked: boolean,
     summaryEl: HTMLElement
   ): void {
-    const colorRow = document.createElement("div");
-    colorRow.className = "pryma-fx-hub-card-color-row";
-    const colorLbl = document.createElement("span");
-    colorLbl.className = "pryma-option-label";
-    colorLbl.textContent = "Color";
-    const swatch = document.createElement("button");
-    swatch.type = "button";
-    swatch.className = "pryma-gradmap-swatch";
-    swatch.style.backgroundColor = packedToHex(item.params.color);
-    swatch.disabled = locked;
-    swatch.addEventListener("click", () => {
-      this.pickColorForFx(
-        node,
-        item.id,
-        "Outline Color",
-        item.params.color,
-        (target, col) => {
-          if (target.kind === "outline") target.params.color = col;
-        },
-        swatch,
-        summaryEl
-      );
-    });
-    colorRow.append(colorLbl, swatch);
-    body.appendChild(colorRow);
+    // --- Stroke (Position, Pixel Mode, Corners, Size, Blending) ---
+    const strokeLabel = document.createElement("div");
+    strokeLabel.className = "pryma-levels-section-label";
+    strokeLabel.textContent = "Stroke";
+    body.appendChild(strokeLabel);
 
     const row1 = document.createElement("div");
     row1.className = "pryma-filter-opt-row";
@@ -2713,6 +2798,34 @@ export class FxHubPanel {
     row1.append(posSelect.element, modeSelect.element);
     body.appendChild(row1);
 
+    const cornerRow = document.createElement("div");
+    cornerRow.className = "pryma-fx-hub-card-color-row";
+    const cornerLbl = document.createElement("span");
+    cornerLbl.className = "pryma-option-label";
+    cornerLbl.textContent = "Corners";
+    const cornerSelect = createSelectDropdown<OutlineCornerMode>({
+      className: "pryma-layers-select pryma-gradmap-blend-select",
+      items: [
+        { value: "round", label: "Round" },
+        { value: "sharp", label: "Sharp" },
+        { value: "smart", label: "Smart 90°" },
+      ],
+      value: item.params.corners ?? "round",
+      onChange: (corners) => {
+        if (locked) return;
+        const beforeFx = cloneFxList(getNodeFxList(node));
+        const res = this.mutateSingleItem(node, item.id, (target) => {
+          if (target.kind === "outline") target.params.corners = corners;
+        });
+        if (res) {
+          summaryEl.textContent = getFxSummary(res.nextItem);
+          this.commitSingleMutation(node, "Outline Corners", beforeFx, res);
+        }
+      },
+    });
+    cornerRow.append(cornerLbl, cornerSelect.element);
+    body.appendChild(cornerRow);
+
     body.appendChild(
       this.makeRangeRow({
         node,
@@ -2728,11 +2841,6 @@ export class FxHubPanel {
         },
       })
     );
-
-    const mixLabel = document.createElement("div");
-    mixLabel.className = "pryma-levels-section-label";
-    mixLabel.textContent = "Blending";
-    body.appendChild(mixLabel);
 
     const mixRow = document.createElement("div");
     mixRow.className = "pryma-gradmap-mix-row";
@@ -2768,6 +2876,321 @@ export class FxHubPanel {
       })
     );
     body.appendChild(mixRow);
+
+    // --- Color (Solid | Adaptive) ---
+    const colorHeader = document.createElement("div");
+    colorHeader.className = "pryma-levels-section-label";
+    colorHeader.textContent = "Color";
+    body.appendChild(colorHeader);
+
+    const isAdaptiveMode = item.params.colorMode === "adaptive";
+    const colorRow = document.createElement("div");
+    colorRow.className = "pryma-fx-hub-card-color-row";
+    colorRow.style.display = isAdaptiveMode ? "none" : "";
+    const colorLbl = document.createElement("span");
+    colorLbl.className = "pryma-option-label";
+    colorLbl.textContent = "Color";
+    const swatch = document.createElement("button");
+    swatch.type = "button";
+    swatch.className = "pryma-gradmap-swatch";
+    swatch.style.backgroundColor = packedToHex(item.params.color);
+    swatch.disabled = locked;
+    swatch.addEventListener("click", () => {
+      this.pickColorForFx(
+        node,
+        item.id,
+        "Outline Color",
+        item.params.color,
+        (target, col) => {
+          if (target.kind === "outline") target.params.color = col;
+        },
+        swatch,
+        summaryEl
+      );
+    });
+    colorRow.append(colorLbl, swatch);
+
+    const adaptPaletteVal: OutlineAdaptPalette = item.params.adaptPalette ?? "auto";
+    const isAutoPalette = adaptPaletteVal === "auto";
+    const autoOnlyWrap = document.createElement("div");
+    autoOnlyWrap.style.display = isAutoPalette ? "flex" : "none";
+    autoOnlyWrap.style.flexDirection = "column";
+    autoOnlyWrap.style.gap = "6px";
+    autoOnlyWrap.append(
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Colors",
+        min: 1,
+        max: 16,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptColors ?? 4) : 4),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptColors = v;
+        },
+      }),
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Group Tone (%)",
+        min: 0,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptGroup ?? 60) : 60),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptGroup = v;
+        },
+      })
+    );
+
+    const paletteRow = document.createElement("div");
+    paletteRow.className = "pryma-fx-hub-card-color-row";
+    const paletteLbl = document.createElement("span");
+    paletteLbl.className = "pryma-option-label";
+    paletteLbl.textContent = "Palette";
+    const paletteSelect = createSelectDropdown<OutlineAdaptPalette>({
+      className: "pryma-layers-select pryma-gradmap-blend-select",
+      items: [
+        { value: "auto", label: "Auto (Cluster)" },
+        { value: "p2", label: "2 Colors" },
+        { value: "p4", label: "4 Colors" },
+        { value: "p12", label: "12 Colors" },
+        { value: "p24", label: "24 Colors" },
+        { value: "p32", label: "32 Colors" },
+      ],
+      value: adaptPaletteVal,
+      onChange: (pal) => {
+        if (locked) return;
+        autoOnlyWrap.style.display = pal === "auto" ? "flex" : "none";
+        const beforeFx = cloneFxList(getNodeFxList(node));
+        const res = this.mutateSingleItem(node, item.id, (target) => {
+          if (target.kind === "outline") target.params.adaptPalette = pal;
+        });
+        if (res) {
+          summaryEl.textContent = getFxSummary(res.nextItem);
+          this.commitSingleMutation(node, "Outline Palette", beforeFx, res);
+        }
+      },
+    });
+    paletteRow.append(paletteLbl, paletteSelect.element);
+
+    const adaptSection = document.createElement("div");
+    adaptSection.style.display = isAdaptiveMode ? "flex" : "none";
+    adaptSection.style.flexDirection = "column";
+    adaptSection.style.gap = "6px";
+    adaptSection.append(
+      paletteRow,
+      autoOnlyWrap,
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Lightness (%)",
+        min: -100,
+        max: 50,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptLightness ?? -55) : -55),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptLightness = v;
+        },
+      }),
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Contrast (%)",
+        min: -100,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptContrast ?? 0) : 0),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptContrast = v;
+        },
+      }),
+      this.makeDiamondBarRow({
+        node,
+        item,
+        label: "Hue Shift (°)",
+        barClass: "is-gradmap-hue",
+        min: -60,
+        max: 60,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptHueShift ?? 0) : 0),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptHueShift = v;
+        },
+      }),
+      this.makeDiamondBarRow({
+        node,
+        item,
+        label: "Chroma (%)",
+        barClass: "is-outline-chroma",
+        min: -100,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.adaptChroma ?? 15) : 15),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.adaptChroma = v;
+        },
+      })
+    );
+
+    const modeRow = document.createElement("div");
+    modeRow.className = "pryma-style-seg";
+    const solidBtn = document.createElement("button");
+    solidBtn.type = "button";
+    solidBtn.className = isAdaptiveMode ? "pryma-btn-compact" : "pryma-btn-compact is-active";
+    solidBtn.textContent = "Solid";
+    solidBtn.disabled = locked;
+    const adaptBtn = document.createElement("button");
+    adaptBtn.type = "button";
+    adaptBtn.className = isAdaptiveMode ? "pryma-btn-compact is-active" : "pryma-btn-compact";
+    adaptBtn.textContent = "Adaptive";
+    adaptBtn.disabled = locked;
+
+    const setMode = (nextMode: "solid" | "adaptive") => {
+      if (locked) return;
+      solidBtn.classList.toggle("is-active", nextMode === "solid");
+      adaptBtn.classList.toggle("is-active", nextMode === "adaptive");
+      colorRow.style.display = nextMode === "solid" ? "" : "none";
+      adaptSection.style.display = nextMode === "adaptive" ? "flex" : "none";
+      const beforeFx = cloneFxList(getNodeFxList(node));
+      const res = this.mutateSingleItem(node, item.id, (target) => {
+        if (target.kind === "outline") target.params.colorMode = nextMode;
+      });
+      if (res) {
+        summaryEl.textContent = getFxSummary(res.nextItem);
+        this.commitSingleMutation(node, "Outline Color Mode", beforeFx, res);
+      }
+    };
+    solidBtn.addEventListener("click", () => setMode("solid"));
+    adaptBtn.addEventListener("click", () => setMode("adaptive"));
+    modeRow.append(solidBtn, adaptBtn);
+
+    body.append(modeRow, colorRow, adaptSection);
+
+    // --- Light & Hard Breaks ---
+    const lightHeader = document.createElement("div");
+    lightHeader.className = "pryma-levels-section-label";
+    lightHeader.textContent = "Light & Breaks";
+    body.appendChild(lightHeader);
+
+    const lightDetails = document.createElement("div");
+    lightDetails.style.display = item.params.lightEnabled ? "flex" : "none";
+    lightDetails.style.flexDirection = "column";
+    lightDetails.style.gap = "6px";
+
+    const lightToggle = createToggleSwitch({
+      label: "Directional Light",
+      checked: Boolean(item.params.lightEnabled),
+      onChange: (checked) => {
+        if (locked) return;
+        lightDetails.style.display = checked ? "flex" : "none";
+        const beforeFx = cloneFxList(getNodeFxList(node));
+        const res = this.mutateSingleItem(node, item.id, (target) => {
+          if (target.kind === "outline") {
+            target.params.lightEnabled = checked;
+            if (checked && target.params.lightColor === undefined) {
+              target.params.lightColor = packRgba(255, 230, 168, 255);
+            }
+          }
+        });
+        if (res) {
+          summaryEl.textContent = getFxSummary(res.nextItem);
+          this.commitSingleMutation(node, "Outline Light", beforeFx, res);
+        }
+      },
+    });
+    lightToggle.setDisabled(locked);
+    body.appendChild(lightToggle.row);
+
+    const lightColorRow = document.createElement("div");
+    lightColorRow.className = "pryma-fx-hub-card-color-row";
+    const lightColorLbl = document.createElement("span");
+    lightColorLbl.className = "pryma-option-label";
+    lightColorLbl.textContent = "Light Color";
+    const lightSwatch = document.createElement("button");
+    lightSwatch.type = "button";
+    lightSwatch.className = "pryma-gradmap-swatch";
+    lightSwatch.style.backgroundColor = packedToHex(
+      item.params.lightColor ?? packRgba(255, 230, 168, 255)
+    );
+    lightSwatch.disabled = locked;
+    lightSwatch.addEventListener("click", () => {
+      this.pickColorForFx(
+        node,
+        item.id,
+        "Outline Light Color",
+        item.params.lightColor ?? packRgba(255, 230, 168, 255),
+        (target, col) => {
+          if (target.kind === "outline") target.params.lightColor = col;
+        },
+        lightSwatch,
+        summaryEl
+      );
+    });
+    lightColorRow.append(lightColorLbl, lightSwatch);
+
+    lightDetails.append(
+      lightColorRow,
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Angle (°)",
+        min: 0,
+        max: 360,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.lightAngle ?? 225) : 225),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.lightAngle = v;
+        },
+      }),
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Strength (%)",
+        min: 0,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.lightStrength ?? 60) : 60),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.lightStrength = v;
+        },
+      }),
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Lit Break (%)",
+        min: 0,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.litBreak ?? 0) : 0),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.litBreak = v;
+        },
+      }),
+      this.makeRangeRow({
+        node,
+        item,
+        label: "Skip Highlights (%)",
+        min: 0,
+        max: 100,
+        locked,
+        summaryEl,
+        get: (i) => (i.kind === "outline" ? (i.params.skipHighlights ?? 0) : 0),
+        set: (i, v) => {
+          if (i.kind === "outline") i.params.skipHighlights = v;
+        },
+      })
+    );
+    body.appendChild(lightDetails);
   }
 
   private buildOverlayBody(

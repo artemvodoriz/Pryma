@@ -1,12 +1,176 @@
+import { oklchToRgb, rgbToOklab, rgbToOklch, type OklabColor } from "./colorMath";
 import {
   packRgba,
   type BlendMode,
   type LayerFxItem,
+  type OutlineAdaptPalette,
+  type OutlineCornerMode,
   type OutlineStyle,
   type OverlayStyle,
   type PackedColor,
   type ShadowGlowStyle,
 } from "./types";
+
+/**
+ * Alpha threshold (<= ~1% of 255) for faint helper pixels filled directly by
+ * outside outlines instead of spawning an extra halo ring around them.
+ */
+const FAINT_ALPHA_FILL_MAX = 3;
+
+const DEFAULT_ADAPT_COLORS = 4;
+const DEFAULT_ADAPT_GROUP = 60;
+const DEFAULT_ADAPT_LIGHTNESS = -55;
+const DEFAULT_ADAPT_CHROMA = 15;
+const DEFAULT_LIGHT_ANGLE = 225;
+const DEFAULT_LIGHT_COLOR = packRgba(255, 230, 168, 255);
+const DEFAULT_LIGHT_STRENGTH = 60;
+/** Lightness weight in OKLab tone clustering so hue/material dominates over shading steps. */
+const ADAPT_LIGHTNESS_WEIGHT = 0.2;
+const ADAPT_MAX_MERGE_DIST = 0.16;
+const ADAPT_MAX_EXACT_COLORS = 192;
+const FIXED_PALETTE_LIGHTNESS_WEIGHT = 0.35;
+
+type FixedPaletteId = Exclude<OutlineAdaptPalette, "auto">;
+interface FixedPaletteSpec {
+  hues: number;
+  tiers: ReadonlyArray<{ l: number; c: number }>;
+  neutrals: ReadonlyArray<number>;
+  explicit?: ReadonlyArray<{ l: number; c: number; h: number }>;
+}
+
+const FIXED_PALETTE_SPECS: Record<FixedPaletteId, FixedPaletteSpec> = {
+  p2: {
+    hues: 0,
+    tiers: [],
+    neutrals: [],
+    explicit: [
+      { l: 64, c: 0.09, h: 45 },  // Warm
+      { l: 40, c: 0.09, h: 245 }, // Cool
+    ],
+  },
+  p4: {
+    hues: 0,
+    tiers: [],
+    neutrals: [],
+    explicit: [
+      { l: 62, c: 0.1, h: 42 },  // Warm (skin, red, orange, gold)
+      { l: 54, c: 0.1, h: 155 }, // Green / Teal
+      { l: 46, c: 0.1, h: 255 }, // Cool (blue, armor, violet)
+      { l: 32, c: 0, h: 0 },     // Neutral dark / gray
+    ],
+  },
+  p12: {
+    hues: 10,
+    tiers: [{ l: 64, c: 0.1 }],
+    neutrals: [30, 76],
+  },
+  p24: {
+    hues: 11,
+    tiers: [
+      { l: 44, c: 0.11 },
+      { l: 72, c: 0.1 },
+    ],
+    neutrals: [28, 74],
+  },
+  p32: {
+    hues: 14,
+    tiers: [
+      { l: 44, c: 0.11 },
+      { l: 72, c: 0.1 },
+    ],
+    neutrals: [18, 40, 62, 84],
+  },
+};
+
+const fixedPaletteCache = new Map<FixedPaletteId, OklabColor[]>();
+
+/**
+ * Returns a deterministic, perceptually uniform OKLab reference palette of
+ * exactly 2, 4, 12, 24, or 32 colors for cross-animation/cross-file stability.
+ */
+function getFixedAdaptivePalette(id: FixedPaletteId): OklabColor[] {
+  const cached = fixedPaletteCache.get(id);
+  if (cached) return cached;
+
+  const spec = FIXED_PALETTE_SPECS[id];
+  const entries: OklabColor[] = [];
+  if (spec.explicit) {
+    for (let i = 0; i < spec.explicit.length; i++) {
+      const e = spec.explicit[i];
+      const rgb = oklchToRgb(e.l, e.c, e.h);
+      entries.push(rgbToOklab(clampByte(rgb.r), clampByte(rgb.g), clampByte(rgb.b)));
+    }
+  } else {
+    const hueStep = 360 / spec.hues;
+    for (let hi = 0; hi < spec.hues; hi++) {
+      const h = (hi * hueStep + 20) % 360;
+      for (let ti = 0; ti < spec.tiers.length; ti++) {
+        const tier = spec.tiers[ti];
+        const rgb = oklchToRgb(tier.l, tier.c, h);
+        entries.push(rgbToOklab(clampByte(rgb.r), clampByte(rgb.g), clampByte(rgb.b)));
+      }
+    }
+    for (let ni = 0; ni < spec.neutrals.length; ni++) {
+      const rgb = oklchToRgb(spec.neutrals[ni], 0, 0);
+      entries.push(rgbToOklab(clampByte(rgb.r), clampByte(rgb.g), clampByte(rgb.b)));
+    }
+  }
+
+  fixedPaletteCache.set(id, entries);
+  return entries;
+}
+
+function labToOutlineRgb(
+  lab: OklabColor,
+  pivotL: number,
+  contrastFactor: number,
+  adaptLightness: number,
+  adaptHueShift: number,
+  adaptChroma: number
+): [number, number, number] {
+  const baseL = Math.max(0, Math.min(100, lab.L * 100));
+  const contrastedL = Math.max(0, Math.min(100, pivotL + (baseL - pivotL) * contrastFactor));
+  const baseC = Math.max(0, Math.min(0.4, Math.hypot(lab.a, lab.b)));
+  const baseH = baseC > 1e-4 ? (Math.atan2(lab.b, lab.a) * (180 / Math.PI) + 360) % 360 : 0;
+  const targetL =
+    adaptLightness < 0
+      ? contrastedL * (1 + adaptLightness / 100)
+      : contrastedL + (100 - contrastedL) * (adaptLightness / 100);
+  const targetH = ((baseH + adaptHueShift) % 360 + 360) % 360;
+  const targetC = Math.max(0, baseC * (1 + adaptChroma / 100));
+  const out = oklchToRgb(targetL, targetC, targetH);
+  return [clampByte(out.r), clampByte(out.g), clampByte(out.b)];
+}
+
+/**
+ * Builds the deterministic outline color centroids for a fixed shared palette
+ * using a constant `pivotL = 50` so colors never drift across animations or files.
+ */
+function buildFixedPaletteCentroids(
+  id: FixedPaletteId,
+  adaptLightness: number,
+  adaptContrast: number,
+  adaptHueShift: number,
+  adaptChroma: number
+): Array<{ lab: OklabColor; rgb: [number, number, number] }> {
+  const labs = getFixedAdaptivePalette(id);
+  const contrastFactor =
+    adaptContrast >= 0
+      ? 1 + (adaptContrast / 100) * 1.5
+      : Math.max(0, 1 + adaptContrast / 100);
+  const centroids = new Array<{ lab: OklabColor; rgb: [number, number, number] }>(labs.length);
+  for (let i = 0; i < labs.length; i++) {
+    centroids[i] = {
+      lab: labs[i],
+      rgb: labToOutlineRgb(labs[i], 50, contrastFactor, adaptLightness, adaptHueShift, adaptChroma),
+    };
+  }
+  return centroids;
+}
+
+function outlineNeedsBasePixels(params: OutlineStyle): boolean {
+  return params.colorMode === "adaptive" || Boolean(params.lightEnabled);
+}
 
 export type BlendRgbFn = (
   dr: number,
@@ -75,46 +239,160 @@ function compositeSourceOver(
   return packRgba(clampByte(outR), clampByte(outG), clampByte(outB), clampByte(outA * 255));
 }
 
+function isMaskMatchAt(
+  srcAlpha: Uint8Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  matchOpaque: boolean,
+  alphaThreshold: number
+): boolean {
+  if (x < 0 || y < 0 || x >= w || y >= h) return !matchOpaque;
+  return (srcAlpha[y * w + x] > alphaThreshold) === matchOpaque;
+}
+
 /**
- * Computes minimum Euclidean distance to a matching pixel (predicate == true)
- * within `maxRadius`, returning `maxRadius + 1` if none is found.
+ * Returns true if candidate pixel `(x, y)` sits diagonally outside a true 90°
+ * corner oriented toward `(sx, sy)` (solid arms at least 2px long and open
+ * outside flanks so 1-1-1 diagonals, curves, and 1px tips stay rounded).
+ */
+function isSmart90Corner(
+  srcAlpha: Uint8Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  sx: number,
+  sy: number,
+  matchOpaque: boolean,
+  alphaThreshold: number
+): boolean {
+  // Anchor pixel and its two perpendicular arms must match the silhouette side.
+  if (
+    !isMaskMatchAt(srcAlpha, w, h, x + sx, y + sy, matchOpaque, alphaThreshold) ||
+    !isMaskMatchAt(srcAlpha, w, h, x + 2 * sx, y + sy, matchOpaque, alphaThreshold) ||
+    !isMaskMatchAt(srcAlpha, w, h, x + sx, y + 2 * sy, matchOpaque, alphaThreshold)
+  ) {
+    return false;
+  }
+  // Both outside flanks must stay open so circular/curved steps are not filled.
+  return (
+    !isMaskMatchAt(srcAlpha, w, h, x + sx, y, matchOpaque, alphaThreshold) &&
+    !isMaskMatchAt(srcAlpha, w, h, x + 2 * sx, y, matchOpaque, alphaThreshold) &&
+    !isMaskMatchAt(srcAlpha, w, h, x, y + sy, matchOpaque, alphaThreshold) &&
+    !isMaskMatchAt(srcAlpha, w, h, x, y + 2 * sy, matchOpaque, alphaThreshold)
+  );
+}
+
+/**
+ * Computes minimum distance to a matching pixel (alpha > threshold == matchOpaque)
+ * within `maxRadius`, supporting `round` (4-way for 1px, Euclidean for >1px),
+ * `sharp` (8-way / Chebyshev), and `smart` (Euclidean + sharp 90° corners).
+ * When `nearestIdxOut` is provided, records the index of the closest matching
+ * pixel in the same pass for Sel-Out color sampling and highlight checks.
  */
 function computeMinDistanceMask(
   srcAlpha: Uint8Array,
   w: number,
   h: number,
   matchOpaque: boolean,
-  maxRadius: number
+  maxRadius: number,
+  corners: OutlineCornerMode = "round",
+  alphaThreshold = 0,
+  nearestIdxOut?: Int32Array | null
 ): Float32Array {
   const dist = new Float32Array(w * h);
   const inf = maxRadius + 2;
   const rCeil = Math.ceil(maxRadius);
 
-  // Fast 4-connected path for 1px crisp pixel-art outline
-  const useManhattan1 = maxRadius === 1;
+  const useFast1 = maxRadius === 1;
+  const useChebyshev = corners === "sharp";
+
+  if (nearestIdxOut) {
+    nearestIdxOut.fill(-1);
+  }
 
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
       const idx = row + x;
-      const isOpaque = srcAlpha[idx] > 0;
+      const isOpaque = srcAlpha[idx] > alphaThreshold;
       if (isOpaque === matchOpaque) {
         dist[idx] = 0;
+        if (nearestIdxOut) nearestIdxOut[idx] = idx;
         continue;
       }
 
-      if (useManhattan1) {
-        const hit =
-          (x > 0 && (srcAlpha[idx - 1] > 0) === matchOpaque) ||
-          (x + 1 < w && (srcAlpha[idx + 1] > 0) === matchOpaque) ||
-          (y > 0 && (srcAlpha[idx - w] > 0) === matchOpaque) ||
-          (y + 1 < h && (srcAlpha[idx + w] > 0) === matchOpaque) ||
-          (!matchOpaque && (x === 0 || y === 0 || x === w - 1 || y === h - 1));
+      if (useFast1) {
+        let bestIdx = -1;
+        if (x > 0 && (srcAlpha[idx - 1] > alphaThreshold) === matchOpaque) bestIdx = idx - 1;
+        else if (x + 1 < w && (srcAlpha[idx + 1] > alphaThreshold) === matchOpaque) bestIdx = idx + 1;
+        else if (y > 0 && (srcAlpha[idx - w] > alphaThreshold) === matchOpaque) bestIdx = idx - w;
+        else if (y + 1 < h && (srcAlpha[idx + w] > alphaThreshold) === matchOpaque) bestIdx = idx + w;
+
+        let hit = bestIdx !== -1 || (!matchOpaque && (x === 0 || y === 0 || x === w - 1 || y === h - 1));
+
+        if (!hit && useChebyshev) {
+          if (x > 0 && y > 0 && (srcAlpha[idx - w - 1] > alphaThreshold) === matchOpaque) bestIdx = idx - w - 1;
+          else if (x + 1 < w && y > 0 && (srcAlpha[idx - w + 1] > alphaThreshold) === matchOpaque) bestIdx = idx - w + 1;
+          else if (x > 0 && y + 1 < h && (srcAlpha[idx + w - 1] > alphaThreshold) === matchOpaque) bestIdx = idx + w - 1;
+          else if (x + 1 < w && y + 1 < h && (srcAlpha[idx + w + 1] > alphaThreshold) === matchOpaque) bestIdx = idx + w + 1;
+          hit = bestIdx !== -1;
+        } else if (!hit && corners === "smart") {
+          const dirs: ReadonlyArray<[number, number]> = [
+            [1, 1],
+            [-1, 1],
+            [1, -1],
+            [-1, -1],
+          ];
+          for (let di = 0; di < 4; di++) {
+            const sx = dirs[di][0];
+            const sy = dirs[di][1];
+            if (isSmart90Corner(srcAlpha, w, h, x, y, sx, sy, matchOpaque, alphaThreshold)) {
+              bestIdx = (y + sy) * w + (x + sx);
+              hit = true;
+              break;
+            }
+          }
+        }
         dist[idx] = hit ? 1 : inf;
+        if (nearestIdxOut && bestIdx !== -1) nearestIdxOut[idx] = bestIdx;
+        continue;
+      }
+
+      if (useChebyshev) {
+        let best = inf;
+        let bestIdx = -1;
+        if (!matchOpaque) {
+          const edgeDist = Math.min(x + 1, y + 1, w - x, h - y);
+          if (edgeDist <= rCeil) best = Math.min(best, edgeDist);
+        }
+        const y0 = Math.max(0, y - rCeil);
+        const y1 = Math.min(h - 1, y + rCeil);
+        const x0 = Math.max(0, x - rCeil);
+        const x1 = Math.min(w - 1, x + rCeil);
+
+        for (let sy = y0; sy <= y1; sy++) {
+          const dy = Math.abs(sy - y);
+          if (dy >= best) continue;
+          const sRow = sy * w;
+          for (let sx = x0; sx <= x1; sx++) {
+            if ((srcAlpha[sRow + sx] > alphaThreshold) !== matchOpaque) continue;
+            const d = Math.max(Math.abs(sx - x), dy);
+            if (d < best) {
+              best = d;
+              bestIdx = sRow + sx;
+            }
+          }
+        }
+        dist[idx] = best;
+        if (nearestIdxOut && bestIdx !== -1) nearestIdxOut[idx] = bestIdx;
         continue;
       }
 
       let bestSq = inf * inf;
+      let bestIdx = -1;
       if (!matchOpaque) {
         const edgeDist = Math.min(x + 1, y + 1, w - x, h - y);
         if (edgeDist <= rCeil) bestSq = Math.min(bestSq, edgeDist * edgeDist);
@@ -131,16 +409,105 @@ function computeMinDistanceMask(
         if (dySq >= bestSq) continue;
         const sRow = sy * w;
         for (let sx = x0; sx <= x1; sx++) {
-          if ((srcAlpha[sRow + sx] > 0) !== matchOpaque) continue;
+          if ((srcAlpha[sRow + sx] > alphaThreshold) !== matchOpaque) continue;
           const dx = sx - x;
           const dSq = dx * dx + dySq;
-          if (dSq < bestSq) bestSq = dSq;
+          if (dSq < bestSq) {
+            bestSq = dSq;
+            bestIdx = sRow + sx;
+          }
         }
       }
       dist[idx] = Math.sqrt(bestSq);
+      if (nearestIdxOut && bestIdx !== -1) nearestIdxOut[idx] = bestIdx;
     }
   }
+
+  // Project Chebyshev distance into the outer quadrant of each true 90° corner.
+  if (corners === "smart" && !useFast1) {
+    const dirs: ReadonlyArray<[number, number]> = [
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ];
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const d0 = dist[row + x];
+        // A convex outer corner pixel is diagonally adjacent (dist === √2).
+        if (d0 < 1.35 || d0 > 1.5) continue;
+        for (let di = 0; di < 4; di++) {
+          const sx = dirs[di][0];
+          const sy = dirs[di][1];
+          if (!isSmart90Corner(srcAlpha, w, h, x, y, sx, sy, matchOpaque, alphaThreshold)) {
+            continue;
+          }
+          const ax = x + sx;
+          const ay = y + sy;
+          const anchorIdx = ay * w + ax;
+          for (let ky = 1; ky <= rCeil; ky++) {
+            const py = ay - ky * sy;
+            if (py < 0 || py >= h) break;
+            const pRow = py * w;
+            for (let kx = 1; kx <= rCeil; kx++) {
+              const px = ax - kx * sx;
+              if (px < 0 || px >= w) break;
+              const pIdx = pRow + px;
+              const cheb = kx > ky ? kx : ky;
+              if (dist[pIdx] > 0 && cheb < dist[pIdx]) {
+                dist[pIdx] = cheb;
+                if (nearestIdxOut) nearestIdxOut[pIdx] = anchorIdx;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   return dist;
+}
+
+/**
+ * Computes a smoothed outward unit normal pointing away from the silhouette
+ * (`matchOpaque = true` for outside outlines, `false` for inside outlines).
+ */
+function computeSmoothedNormal(
+  srcAlpha: Uint8Array,
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  radius: number,
+  matchOpaque: boolean,
+  alphaThreshold: number
+): [number, number] {
+  const y0 = Math.max(0, y - radius);
+  const y1 = Math.min(h - 1, y + radius);
+  const x0 = Math.max(0, x - radius);
+  const x1 = Math.min(w - 1, x + radius);
+  const sign = matchOpaque ? 1 : -1;
+  let nx = 0;
+  let ny = 0;
+
+  for (let sy = y0; sy <= y1; sy++) {
+    const dy = y - sy;
+    const sRow = sy * w;
+    for (let sx = x0; sx <= x1; sx++) {
+      if (sx === x && sy === y) continue;
+      if ((srcAlpha[sRow + sx] > alphaThreshold) !== matchOpaque) continue;
+      const dx = x - sx;
+      const dSq = dx * dx + dy * dy;
+      const weight = 1 / dSq;
+      nx += dx * weight * sign;
+      ny += dy * weight * sign;
+    }
+  }
+
+  const len = Math.hypot(nx, ny);
+  if (len <= 1e-5) return [0, 0];
+  return [nx / len, ny / len];
 }
 
 function extractAlphaMask(buf: Uint32Array): Uint8Array {
@@ -179,66 +546,454 @@ function combineExteriorAndInterior(
   }
 }
 
+function toneDistance(x: OklabColor, y: OklabColor): number {
+  const dL = (x.L - y.L) * ADAPT_LIGHTNESS_WEIGHT;
+  const da = x.a - y.a;
+  const db = x.b - y.b;
+  return Math.sqrt(dL * dL + da * da + db * db);
+}
+
+function quantizeRgb24(rgb24: number): number {
+  const r = rgb24 & 0xf8;
+  const g = (rgb24 >>> 8) & 0xf8;
+  const b = (rgb24 >>> 16) & 0xf8;
+  return r | (g << 8) | (b << 16);
+}
+
+interface ToneCluster {
+  count: number;
+  sumL: number;
+  sumA: number;
+  sumB: number;
+  lab: OklabColor;
+  members: number[];
+}
+
+/**
+ * Groups sampled outline-neighbor colors into a cohesive pixel-art palette
+ * using tone-weighted OKLab agglomerative clustering (merging shading steps
+ * of the same material into one shared OKLCH-shifted outline color).
+ */
+function buildAdaptivePaletteMap(
+  colorCounts: Map<number, number>,
+  maxColors: number,
+  groupPct: number,
+  adaptLightness: number,
+  adaptContrast: number,
+  adaptHueShift: number,
+  adaptChroma: number
+): {
+  palette: Map<number, [number, number, number]>;
+  centroids: Array<{ lab: OklabColor; rgb: [number, number, number] }>;
+  quantized: boolean;
+} {
+  const quantized = colorCounts.size > ADAPT_MAX_EXACT_COLORS;
+  const workingCounts = new Map<number, number>();
+  if (quantized) {
+    for (const [rgb24, cnt] of colorCounts) {
+      const q = quantizeRgb24(rgb24);
+      workingCounts.set(q, (workingCounts.get(q) ?? 0) + cnt);
+    }
+  } else {
+    for (const [rgb24, cnt] of colorCounts) {
+      workingCounts.set(rgb24, cnt);
+    }
+  }
+
+  const clusters: ToneCluster[] = [];
+  for (const [rgb24, count] of workingCounts) {
+    const lab = rgbToOklab(rgb24 & 0xff, (rgb24 >>> 8) & 0xff, (rgb24 >>> 16) & 0xff);
+    clusters.push({
+      count,
+      sumL: lab.L * count,
+      sumA: lab.a * count,
+      sumB: lab.b * count,
+      lab,
+      members: [rgb24],
+    });
+  }
+
+  const cap = Math.max(1, Math.min(16, Math.round(maxColors)));
+  const mergeThreshold = (Math.max(0, Math.min(100, groupPct)) / 100) * ADAPT_MAX_MERGE_DIST;
+
+  while (clusters.length > 1) {
+    let bestI = 0;
+    let bestJ = 1;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < clusters.length; i++) {
+      const li = clusters[i].lab;
+      for (let j = i + 1; j < clusters.length; j++) {
+        const d = toneDistance(li, clusters[j].lab);
+        if (d < bestDist) {
+          bestDist = d;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+
+    if (clusters.length <= cap && bestDist > mergeThreshold) {
+      break;
+    }
+
+    const ci = clusters[bestI];
+    const cj = clusters[bestJ];
+    const nextCount = ci.count + cj.count;
+    ci.count = nextCount;
+    ci.sumL += cj.sumL;
+    ci.sumA += cj.sumA;
+    ci.sumB += cj.sumB;
+    ci.lab = {
+      L: ci.sumL / nextCount,
+      a: ci.sumA / nextCount,
+      b: ci.sumB / nextCount,
+    };
+    for (let m = 0; m < cj.members.length; m++) {
+      ci.members.push(cj.members[m]);
+    }
+    clusters.splice(bestJ, 1);
+  }
+
+  let totalWeight = 0;
+  let weightedL = 0;
+  for (let i = 0; i < clusters.length; i++) {
+    weightedL += clusters[i].lab.L * 100 * clusters[i].count;
+    totalWeight += clusters[i].count;
+  }
+  const pivotL = totalWeight > 0 ? weightedL / totalWeight : 50;
+  const contrastFactor =
+    adaptContrast >= 0
+      ? 1 + (adaptContrast / 100) * 1.5
+      : Math.max(0, 1 + adaptContrast / 100);
+
+  const palette = new Map<number, [number, number, number]>();
+  const centroids: Array<{ lab: OklabColor; rgb: [number, number, number] }> = [];
+  for (let i = 0; i < clusters.length; i++) {
+    const cl = clusters[i];
+    const baseL = Math.max(0, Math.min(100, cl.lab.L * 100));
+    const contrastedL = Math.max(0, Math.min(100, pivotL + (baseL - pivotL) * contrastFactor));
+    const baseC = Math.max(0, Math.min(0.4, Math.hypot(cl.lab.a, cl.lab.b)));
+    const baseH =
+      baseC > 1e-4 ? (Math.atan2(cl.lab.b, cl.lab.a) * (180 / Math.PI) + 360) % 360 : 0;
+    const targetL =
+      adaptLightness < 0
+        ? contrastedL * (1 + adaptLightness / 100)
+        : contrastedL + (100 - contrastedL) * (adaptLightness / 100);
+    const targetH = ((baseH + adaptHueShift) % 360 + 360) % 360;
+    const targetC = Math.max(0, baseC * (1 + adaptChroma / 100));
+    const out = oklchToRgb(targetL, targetC, targetH);
+    const rgb: [number, number, number] = [
+      clampByte(out.r),
+      clampByte(out.g),
+      clampByte(out.b),
+    ];
+    centroids.push({ lab: cl.lab, rgb });
+    for (let m = 0; m < cl.members.length; m++) {
+      palette.set(cl.members[m], rgb);
+    }
+  }
+
+  return { palette, centroids, quantized };
+}
+
 function renderOutlineInto(
   baseAlpha: Uint8Array,
+  basePixels: Uint32Array,
   exterior: Uint32Array,
   interior: Uint32Array,
   w: number,
   h: number,
   params: OutlineStyle,
-  blendRgb: BlendRgbFn
+  blendRgb: BlendRgbFn,
+  referenceColorCounts?: Map<number, number> | null
 ): void {
   const size = Math.max(1, Math.min(32, Math.round(params.size)));
   const opacity = Math.max(0, Math.min(1, params.opacity / 100));
   if (opacity <= 0 || w <= 0 || h <= 0) return;
 
-  const sr = params.color & 0xff;
-  const sg = (params.color >>> 8) & 0xff;
-  const sb = (params.color >>> 16) & 0xff;
+  const baseR = params.color & 0xff;
+  const baseG = (params.color >>> 8) & 0xff;
+  const baseB = (params.color >>> 16) & 0xff;
   const crisp = params.pixelMode === "crisp";
+  const corners: OutlineCornerMode = params.corners ?? "round";
   const blendMode = params.blendMode ?? "normal";
   const total = w * h;
 
-  if (params.position === "outside") {
-    const outDist = computeMinDistanceMask(baseAlpha, w, h, true, size);
-    for (let i = 0; i < total; i++) {
-      if (outDist[i] <= 0 || outDist[i] > size + (crisp ? 0 : 0.5)) continue;
+  const isAdaptive = params.colorMode === "adaptive";
+  const adaptPaletteMode: OutlineAdaptPalette = params.adaptPalette ?? "auto";
+  const isFixedPalette = isAdaptive && adaptPaletteMode !== "auto";
+  const adaptColors = params.adaptColors ?? DEFAULT_ADAPT_COLORS;
+  const adaptGroup = params.adaptGroup ?? DEFAULT_ADAPT_GROUP;
+  const adaptLightness = params.adaptLightness ?? DEFAULT_ADAPT_LIGHTNESS;
+  const adaptContrast = Math.max(-100, Math.min(100, params.adaptContrast ?? 0));
+  const adaptHueShift = params.adaptHueShift ?? 0;
+  const adaptChroma = params.adaptChroma ?? DEFAULT_ADAPT_CHROMA;
+
+  const lightEnabled = Boolean(params.lightEnabled);
+  const lightRad = ((params.lightAngle ?? DEFAULT_LIGHT_ANGLE) * Math.PI) / 180;
+  const lightX = Math.cos(lightRad);
+  const lightY = Math.sin(lightRad);
+  const lightColor = params.lightColor ?? DEFAULT_LIGHT_COLOR;
+  const lightR = lightColor & 0xff;
+  const lightG = (lightColor >>> 8) & 0xff;
+  const lightB = (lightColor >>> 16) & 0xff;
+  const lightStrength = Math.max(0, Math.min(100, params.lightStrength ?? DEFAULT_LIGHT_STRENGTH)) / 100;
+  const litBreak = Math.max(0, Math.min(100, params.litBreak ?? 0));
+  const litBreakCutoff = 1 - (litBreak / 100) * 1.4;
+  const skipHighlights = Math.max(0, Math.min(100, params.skipHighlights ?? 0));
+  const highlightThreshold = 100 - skipHighlights;
+  const normalRadius = Math.max(2, Math.min(4, size + 1));
+
+  const isOutside = params.position === "outside";
+  const needsNearest = isOutside && (isAdaptive || (lightEnabled && skipHighlights > 0));
+  const alphaThreshold = isOutside ? FAINT_ALPHA_FILL_MAX : 0;
+  const nearestIdx = needsNearest ? new Int32Array(total) : null;
+
+  const distMask = computeMinDistanceMask(
+    baseAlpha,
+    w,
+    h,
+    isOutside,
+    size,
+    corners,
+    alphaThreshold,
+    nearestIdx
+  );
+
+  const maxDist = size + (crisp ? 0 : 0.5);
+  const dirs8: ReadonlyArray<[number, number]> = [
+    [-1, 0], [1, 0], [0, -1], [0, 1],
+    [-1, -1], [1, -1], [-1, 1], [1, 1],
+  ];
+
+  // Ensure 1% corner helper pixels also resolve their diagonal neighbor for adaptive colors.
+  if (isOutside && nearestIdx) {
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = row + x;
+        const a = baseAlpha[i];
+        if (a <= 0 || a > FAINT_ALPHA_FILL_MAX || nearestIdx[i] !== -1) continue;
+        for (let di = 0; di < 8; di++) {
+          const nx = x + dirs8[di][0];
+          const ny = y + dirs8[di][1];
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const ni = ny * w + nx;
+          if (baseAlpha[ni] > FAINT_ALPHA_FILL_MAX) {
+            nearestIdx[i] = ni;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  let adaptivePalette: Map<number, [number, number, number]> | null = null;
+  let adaptiveCentroids: Array<{ lab: OklabColor; rgb: [number, number, number] }> | null = null;
+  let adaptiveQuantized = false;
+  if (isFixedPalette) {
+    // Fixed shared palette: constant pivotL = 50 guarantees identical output across all files.
+    adaptivePalette = new Map<number, [number, number, number]>();
+    adaptiveCentroids = buildFixedPaletteCentroids(
+      adaptPaletteMode as FixedPaletteId,
+      adaptLightness,
+      adaptContrast,
+      adaptHueShift,
+      adaptChroma
+    );
+  } else if (isAdaptive) {
+    let colorCounts: Map<number, number>;
+    if (referenceColorCounts && referenceColorCounts.size > 0) {
+      // Folder-wide shared histogram keeps adaptive outline colors identical across frames.
+      colorCounts = referenceColorCounts;
+    } else {
+      colorCounts = new Map<number, number>();
+      for (let i = 0; i < total; i++) {
+        const a = baseAlpha[i];
+        if (isOutside) {
+          const isFaint = a > 0 && a <= FAINT_ALPHA_FILL_MAX;
+          if (!isFaint && (distMask[i] <= 0 || distMask[i] > maxDist)) continue;
+        } else {
+          if (a <= 0 || distMask[i] <= 0 || distMask[i] > maxDist) continue;
+        }
+        const nIdx = isOutside ? (nearestIdx ? nearestIdx[i] : -1) : i;
+        if (nIdx < 0) continue;
+        const samplePacked = basePixels[nIdx];
+        if (((samplePacked >>> 24) & 0xff) <= alphaThreshold) continue;
+        const rgb24 = samplePacked & 0xffffff;
+        colorCounts.set(rgb24, (colorCounts.get(rgb24) ?? 0) + 1);
+      }
+    }
+    const built = buildAdaptivePaletteMap(
+      colorCounts,
+      adaptColors,
+      adaptGroup,
+      adaptLightness,
+      adaptContrast,
+      adaptHueShift,
+      adaptChroma
+    );
+    adaptivePalette = built.palette;
+    adaptiveCentroids = built.centroids;
+    adaptiveQuantized = built.quantized;
+  }
+
+  const resolvePixelRgb = (
+    idx: number,
+    x: number,
+    y: number,
+    allowHardBreaks: boolean
+  ): [number, number, number] | null => {
+    const wantsSample = isAdaptive || (lightEnabled && skipHighlights > 0);
+    if (!wantsSample && !lightEnabled) return [baseR, baseG, baseB];
+
+    const nIdx = isOutside ? (nearestIdx ? nearestIdx[idx] : -1) : idx;
+    const samplePacked = nIdx >= 0 ? basePixels[nIdx] : 0;
+    const hasSample = nIdx >= 0 && ((samplePacked >>> 24) & 0xff) > alphaThreshold;
+
+    if (allowHardBreaks && lightEnabled && skipHighlights > 0 && hasSample) {
+      const nOklch = rgbToOklch(
+        samplePacked & 0xff,
+        (samplePacked >>> 8) & 0xff,
+        (samplePacked >>> 16) & 0xff
+      );
+      if (nOklch.l >= highlightThreshold) return null;
+    }
+
+    let facing = 0;
+    if (lightEnabled) {
+      const [nx, ny] = computeSmoothedNormal(
+        baseAlpha,
+        w,
+        h,
+        x,
+        y,
+        normalRadius,
+        isOutside,
+        alphaThreshold
+      );
+      facing = nx * lightX + ny * lightY;
+      if (allowHardBreaks && litBreak > 0 && facing > litBreakCutoff) {
+        return null;
+      }
+    }
+
+    let r = baseR;
+    let g = baseG;
+    let b = baseB;
+    if (isAdaptive && adaptivePalette && hasSample) {
+      const key = adaptiveQuantized ? quantizeRgb24(samplePacked & 0xffffff) : samplePacked & 0xffffff;
+      let mapped = adaptivePalette.get(key);
+      if (!mapped && adaptiveCentroids && adaptiveCentroids.length > 0) {
+        const lab = rgbToOklab(
+          samplePacked & 0xff,
+          (samplePacked >>> 8) & 0xff,
+          (samplePacked >>> 16) & 0xff
+        );
+        let bestDist = Infinity;
+        let bestRgb = adaptiveCentroids[0].rgb;
+        const lWeight = isFixedPalette ? FIXED_PALETTE_LIGHTNESS_WEIGHT : ADAPT_LIGHTNESS_WEIGHT;
+        for (let ci = 0; ci < adaptiveCentroids.length; ci++) {
+          const cl = adaptiveCentroids[ci].lab;
+          const dL = (lab.L - cl.L) * lWeight;
+          const da = lab.a - cl.a;
+          const db = lab.b - cl.b;
+          const d = dL * dL + da * da + db * db;
+          if (d < bestDist) {
+            bestDist = d;
+            bestRgb = adaptiveCentroids[ci].rgb;
+          }
+        }
+        mapped = bestRgb;
+        adaptivePalette.set(key, bestRgb);
+      }
+      if (mapped) {
+        r = mapped[0];
+        g = mapped[1];
+        b = mapped[2];
+      }
+    }
+
+    if (lightEnabled && lightStrength > 0 && facing > 0) {
+      const t = Math.min(1, facing) * lightStrength;
+      r = clampByte(r + (lightR - r) * t);
+      g = clampByte(g + (lightG - g) * t);
+      b = clampByte(b + (lightB - b) * t);
+    }
+
+    return [r, g, b];
+  };
+
+  if (isOutside) {
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = row + x;
+        const a = baseAlpha[i];
+        // Photoshop-style 1% corner pixel hack: fill faint pixels directly instead
+        // of wrapping them in an extra outline ring.
+        if (a > 0 && a <= FAINT_ALPHA_FILL_MAX) {
+          const rgb = resolvePixelRgb(i, x, y, false);
+          if (rgb) {
+            exterior[i] = compositeSourceOver(
+              exterior[i],
+              rgb[0],
+              rgb[1],
+              rgb[2],
+              opacity,
+              blendMode,
+              blendRgb
+            );
+            interior[i] = 0;
+          }
+          continue;
+        }
+        if (distMask[i] <= 0 || distMask[i] > maxDist) continue;
+        const cov = crisp
+          ? 1
+          : Math.max(0, Math.min(1, size + 0.5 - distMask[i]));
+        const strokeA = cov * opacity;
+        if (strokeA <= 0) continue;
+        const rgb = resolvePixelRgb(i, x, y, true);
+        if (!rgb) continue;
+        exterior[i] = compositeSourceOver(
+          exterior[i],
+          rgb[0],
+          rgb[1],
+          rgb[2],
+          strokeA,
+          blendMode,
+          blendRgb
+        );
+      }
+    }
+    return;
+  }
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = row + x;
+      const da = baseAlpha[i] / 255;
+      if (da <= 0 || distMask[i] <= 0 || distMask[i] > maxDist) continue;
       const cov = crisp
         ? 1
-        : Math.max(0, Math.min(1, size + 0.5 - outDist[i]));
-      const strokeA = cov * opacity;
+        : Math.max(0, Math.min(1, size + 0.5 - distMask[i]));
+      const strokeA = cov * opacity * da;
       if (strokeA <= 0) continue;
-      exterior[i] = compositeSourceOver(
-        exterior[i],
-        sr,
-        sg,
-        sb,
+      const rgb = resolvePixelRgb(i, x, y, true);
+      if (!rgb) continue;
+      interior[i] = compositeSourceOver(
+        interior[i],
+        rgb[0],
+        rgb[1],
+        rgb[2],
         strokeA,
         blendMode,
         blendRgb
       );
     }
-    return;
-  }
-
-  const inDist = computeMinDistanceMask(baseAlpha, w, h, false, size);
-  for (let i = 0; i < total; i++) {
-    const da = baseAlpha[i] / 255;
-    if (da <= 0 || inDist[i] <= 0 || inDist[i] > size + (crisp ? 0 : 0.5)) continue;
-    const cov = crisp
-      ? 1
-      : Math.max(0, Math.min(1, size + 0.5 - inDist[i]));
-    const strokeA = cov * opacity * da;
-    if (strokeA <= 0) continue;
-    interior[i] = compositeSourceOver(
-      interior[i],
-      sr,
-      sg,
-      sb,
-      strokeA,
-      blendMode,
-      blendRgb
-    );
   }
 }
 
@@ -253,9 +1008,10 @@ export function applyOutlineStyle(
   blendRgb: BlendRgbFn
 ): void {
   const baseAlpha = extractAlphaMask(buf);
+  const basePixels = outlineNeedsBasePixels(params) ? new Uint32Array(buf) : buf;
   const exterior = new Uint32Array(w * h);
   const interior = new Uint32Array(buf);
-  renderOutlineInto(baseAlpha, exterior, interior, w, h, params, blendRgb);
+  renderOutlineInto(baseAlpha, basePixels, exterior, interior, w, h, params, blendRgb);
   combineExteriorAndInterior(buf, exterior, interior, blendRgb);
 }
 
@@ -590,20 +1346,35 @@ export function applyNodeStyles(
   h: number,
   fx: LayerFxItem[] | undefined | null,
   blendRgb: BlendRgbFn,
-  sampleGradient: SampleGradientFn
+  sampleGradient: SampleGradientFn,
+  referenceColorCounts?: Map<number, number> | null
 ): void {
   if (!fx || fx.length === 0) return;
   const enabled = fx.filter((item) => item.enabled && item.category === "style");
   if (enabled.length === 0) return;
 
   const baseAlpha = extractAlphaMask(buf);
+  const needsBasePixels = enabled.some(
+    (item) => item.kind === "outline" && outlineNeedsBasePixels(item.params)
+  );
+  const basePixels = needsBasePixels ? new Uint32Array(buf) : buf;
   const exterior = new Uint32Array(w * h);
   const interior = new Uint32Array(buf);
 
   for (const item of enabled) {
     switch (item.kind) {
       case "outline":
-        renderOutlineInto(baseAlpha, exterior, interior, w, h, item.params, blendRgb);
+        renderOutlineInto(
+          baseAlpha,
+          basePixels,
+          exterior,
+          interior,
+          w,
+          h,
+          item.params,
+          blendRgb,
+          referenceColorCounts
+        );
         break;
       case "overlay":
         renderOverlayInto(baseAlpha, interior, w, h, item.params, blendRgb, sampleGradient);
