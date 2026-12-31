@@ -214,7 +214,7 @@ fn apply_linux(window: &WebviewWindow) {
 
   let provider = gtk::CssProvider::new();
   let _ = provider.load_from_data(css.as_bytes());
-  if let Some(screen) = gtk_win.screen() {
+  if let Some(screen) = gtk::prelude::GtkWindowExt::screen(&gtk_win) {
     gtk::StyleContext::add_provider_for_screen(
       &screen,
       &provider,
