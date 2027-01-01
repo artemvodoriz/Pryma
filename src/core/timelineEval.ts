@@ -523,6 +523,133 @@ export function getNodeTimelineOffset(
 }
 
 /**
+ * Deep-clones TimelineData including all keyframe channels and play ranges.
+ */
+export function cloneTimelineData(data: TimelineData): TimelineData {
+  return {
+    version: data.version,
+    fps: data.fps,
+    currentFrame: data.currentFrame,
+    totalFrames: data.totalFrames,
+    panelOpen: Boolean(data.panelOpen),
+    tracks: data.tracks.map((t) => ({
+      ...t,
+      cels: t.cels.map((c) => ({ ...c })),
+      keyframes: t.keyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      opacityKeyframes: t.opacityKeyframes.map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      levelsKeyframes: (t.levelsKeyframes ?? []).map((k) => ({
+        ...k,
+        levels: { ...k.levels },
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      hsbKeyframes: (t.hsbKeyframes ?? []).map((k) => ({
+        ...k,
+        hsb: { ...k.hsb },
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+      transformKeyframes: (t.transformKeyframes ?? []).map((k) => ({
+        ...k,
+        inEase: { ...k.inEase },
+        outEase: { ...k.outEase },
+      })),
+    })),
+    playRanges: Array.isArray(data.playRanges)
+      ? data.playRanges.map((r) => ({ ...r }))
+      : [],
+    activeRangeId: data.activeRangeId ?? null,
+  };
+}
+
+function locateNodeInTree(
+  nodes: DocumentNode[],
+  targetId: string,
+  parentId: string | null
+): { parentId: string | null; index: number } | null {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.id === targetId) return { parentId, index: i };
+    if (node.kind === "folder") {
+      const found = locateNodeInTree(node.children, targetId, node.id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes the canonical `(parentId, index)` insertion placement for a new layer or folder.
+ *
+ * Rules:
+ * - No active node: insert at the top of the root list.
+ * - Active regular folder: insert at the top inside the folder.
+ * - Active animated folder: insert outside right above it so timeline cels are never shifted.
+ *   (Adding frames inside an animated folder is handled explicitly via its `+` cel action.)
+ * - Active cel layer inside an animated folder:
+ *   - New layer: insert right after it (below in Layers / later in Timeline).
+ *   - New folder: insert outside above the topmost animated ancestor folder.
+ * - Active regular layer (or track layer outside animated folders): insert right above it.
+ */
+export function resolveNodeInsertPlacement(
+  nodes: DocumentNode[],
+  activeNode: DocumentNode | null,
+  kind: "layer" | "folder"
+): { parentId: string | null; index: number } {
+  if (!activeNode) {
+    return { parentId: null, index: nodes.length };
+  }
+
+  const loc = locateNodeInTree(nodes, activeNode.id, null);
+  if (!loc) {
+    return { parentId: null, index: nodes.length };
+  }
+
+  if (activeNode.kind === "folder") {
+    if (activeNode.isAnimated) {
+      return { parentId: loc.parentId, index: loc.index + 1 };
+    }
+    return { parentId: activeNode.id, index: activeNode.children.length };
+  }
+
+  const parent = loc.parentId ? findNodeInTree(nodes, loc.parentId) : null;
+  if (parent && parent.kind === "folder" && parent.isAnimated) {
+    if (kind === "layer") {
+      if ((activeNode.timelineRole ?? "cel") === "cel") {
+        return { parentId: parent.id, index: loc.index };
+      }
+      return { parentId: parent.id, index: loc.index + 1 };
+    }
+
+    // Place new folders outside the animated hierarchy to avoid implicitly animating them.
+    let topAnimated: DocumentNode = parent;
+    let cursorId = parent.parentId;
+    while (cursorId) {
+      const ancestor = findNodeInTree(nodes, cursorId);
+      if (!ancestor || ancestor.kind !== "folder") break;
+      if (ancestor.isAnimated) {
+        topAnimated = ancestor;
+      }
+      cursorId = ancestor.parentId;
+    }
+    const topLoc = locateNodeInTree(nodes, topAnimated.id, null);
+    if (topLoc) {
+      return { parentId: topLoc.parentId, index: topLoc.index + 1 };
+    }
+  }
+
+  return { parentId: loc.parentId, index: loc.index + 1 };
+}
+
+/**
  * Returns true if the node or any of its ancestor folders is hidden on the
  * current timeline frame.
  */

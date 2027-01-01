@@ -215,8 +215,6 @@ function rasterizeClosedItemMask(
       }
     }
   }
-  // Include the 1px pixel-center boundary so horizontal/vertical/apex edges never drop pixels.
-  strokePolylineIntoMask(pts, true, mask, width, height, 1);
   return mask;
 }
 

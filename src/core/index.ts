@@ -186,6 +186,7 @@ export {
   sampleReferenceColorAt,
 } from "./referenceSampler";
 export {
+  cloneTimelineData,
   computePlaybackEndFrame,
   createDefaultEaseSide,
   evaluateHsbAtFrame,
@@ -199,6 +200,7 @@ export {
   hasTimelineAnimation,
   isNodeHiddenByTimeline,
   MIN_TIMELINE_FRAMES,
+  resolveNodeInsertPlacement,
   sampleCubicBezierEase,
   type TimelineNodeOverride,
 } from "./timelineEval";

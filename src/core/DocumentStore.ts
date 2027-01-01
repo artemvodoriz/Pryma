@@ -1086,7 +1086,8 @@ export class DocumentStore {
   moveNode(
     nodeId: string,
     targetParentId: string | null,
-    targetIndex: number
+    targetIndex: number,
+    options?: { timelineAlreadySynced?: boolean }
   ): boolean {
     if (nodeId === targetParentId) return false;
     const located = this.locateNode(this.state.nodes, nodeId, null);
@@ -1117,6 +1118,9 @@ export class DocumentStore {
       nodeId,
       parentId: targetParentId,
       index: clampedIndex,
+      ...(options?.timelineAlreadySynced
+        ? { timelineAlreadySynced: true }
+        : {}),
     });
     this.events.emit("document:dirty", {});
     return true;

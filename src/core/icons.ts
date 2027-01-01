@@ -389,8 +389,8 @@ const ICON_DEFS = {
   },
   fxPanel: {
     tabler:
-      '<path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z" />',
-    tablerStroke: 1.75,
+      '<text x="11.5" y="17" text-anchor="middle" font-family="inherit" font-size="16" font-weight="700" font-style="italic" letter-spacing="0.03em">fx</text>',
+    tablerFillOnly: true,
   },
   coffee: {
     tabler:

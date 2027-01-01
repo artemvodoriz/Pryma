@@ -589,11 +589,12 @@ export class AppShell {
       const tabRect = activeEl.getBoundingClientRect();
       const cx = tabRect.left + tabRect.width / 2;
       const cy = tabRect.bottom;
+      const rx = Math.max(96, Math.round(tabRect.width * 0.9 + 46));
       titleGradients.push(
-        `radial-gradient(ellipse 360px 88px at ${(cx - titleRect.left).toFixed(2)}px ${(cy - titleRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
+        `radial-gradient(ellipse ${rx}px 88px at ${(cx - titleRect.left).toFixed(2)}px ${(cy - titleRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
       );
       topRowGradients.push(
-        `radial-gradient(ellipse 360px 88px at ${(cx - topRowRect.left).toFixed(2)}px ${(cy - topRowRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
+        `radial-gradient(ellipse ${rx}px 88px at ${(cx - topRowRect.left).toFixed(2)}px ${(cy - topRowRect.top).toFixed(2)}px, ${this.glowInner} 0%, ${this.glowOuter} 52%, transparent 100%)`
       );
     }
 

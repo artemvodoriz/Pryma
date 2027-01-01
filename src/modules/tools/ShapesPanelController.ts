@@ -363,8 +363,15 @@ export class ShapesPanelController {
         if (!isShapeLayer(node)) return null;
         const badge = document.createElement("span");
         badge.className = "pryma-layer-shape-badge";
-        badge.title = "Vector Shape";
-        setIcon(badge, "shapePanel", { size: 18, strokeWidth: 1.9 });
+        badge.title = "Vector Shape — click to open Shapes panel";
+        setIcon(badge, "shapePanel", { size: 14, strokeWidth: 1.9 });
+        badge.addEventListener("pointerdown", (e) => e.stopPropagation());
+        badge.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.hub.doc.setActiveNode(node.id);
+          this.hub.ui.openRightPanel("shapes");
+          this.render();
+        });
         return badge;
       }),
       this.hub.registerLayerContextMenuContributor((node) => {
@@ -393,18 +400,7 @@ export class ShapesPanelController {
       this.hub.events.on("layer:selected", () => {
         this.closeItemContextMenu();
         const layer = this.getActiveShapeLayer();
-        if (layer) {
-          if (!this.isPanelVisible) {
-            this.hub.ui.openRightPanel("shapes");
-            if (!this.isPanelVisible) {
-              this.render();
-            }
-            return;
-          }
-          this.render();
-          return;
-        }
-        if (this.isPanelVisible) {
+        if (!layer && this.isPanelVisible) {
           this.hub.ui.closeRightPanel("shapes");
         }
         this.render();

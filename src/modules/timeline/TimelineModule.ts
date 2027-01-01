@@ -1044,8 +1044,8 @@ export class TimelineModule implements PrymaModule {
         if (this.isSyncingNames) return;
         this.syncAndRender();
       }),
-      this.hub.events.on("layer:reordered", ({ parentId }) =>
-        this.handleLayerReordered(parentId)
+      this.hub.events.on("layer:reordered", ({ parentId, timelineAlreadySynced }) =>
+        this.handleLayerReordered(parentId, timelineAlreadySynced)
       ),
       this.hub.events.on("layer:selected", ({ nodeId, fromTimelineScrub }) => {
         if (!fromTimelineScrub && nodeId) {
@@ -1076,6 +1076,9 @@ export class TimelineModule implements PrymaModule {
         }
       }),
       this.hub.events.on("timeline:toggle-play", () => this.togglePlayback()),
+      this.hub.events.on("timeline:add-cel-to-folder", ({ folderId }) => {
+        this.addNewCelToAnimatedFolder(folderId);
+      }),
       this.hub.events.on("timeline:clone-layer", ({ layerId }) => {
         const tl = this.getTimelineData();
         for (const track of tl.tracks) {
@@ -1208,9 +1211,13 @@ export class TimelineModule implements PrymaModule {
     });
   }
 
-  private handleLayerReordered(parentId: string | null): void {
+  private handleLayerReordered(
+    parentId: string | null,
+    timelineAlreadySynced?: boolean
+  ): void {
     if (this.isSyncingOrder) return;
     this.syncAndRender();
+    if (timelineAlreadySynced) return;
     if (!parentId || !this.hub.doc.hasActiveDocument()) return;
     const folder = this.hub.doc.findNode(parentId);
     if (!folder || folder.kind !== "folder" || !folder.isAnimated) return;
@@ -1684,16 +1691,28 @@ export class TimelineModule implements PrymaModule {
 
   private captureAllNodeMeta(): Map<
     string,
-    { timelineRole: TimelineLayerRole | undefined; name: string }
+    {
+      timelineRole: TimelineLayerRole | undefined;
+      isAnimated: boolean | undefined;
+      name: string;
+    }
   > {
     const map = new Map<
       string,
-      { timelineRole: TimelineLayerRole | undefined; name: string }
+      {
+        timelineRole: TimelineLayerRole | undefined;
+        isAnimated: boolean | undefined;
+        name: string;
+      }
     >();
     if (!this.hub.doc.hasActiveDocument()) return map;
     const walk = (nodes: DocumentNode[]) => {
       for (const n of nodes) {
-        map.set(n.id, { timelineRole: n.timelineRole, name: n.name });
+        map.set(n.id, {
+          timelineRole: n.timelineRole,
+          isAnimated: n.isAnimated,
+          name: n.name,
+        });
         if (n.kind === "folder") walk(n.children);
       }
     };
@@ -1704,7 +1723,11 @@ export class TimelineModule implements PrymaModule {
   private restoreAllNodeMeta(
     meta: Map<
       string,
-      { timelineRole: TimelineLayerRole | undefined; name: string }
+      {
+        timelineRole: TimelineLayerRole | undefined;
+        isAnimated: boolean | undefined;
+        name: string;
+      }
     >
   ): void {
     if (!this.hub.doc.hasActiveDocument()) return;
@@ -1714,6 +1737,7 @@ export class TimelineModule implements PrymaModule {
         const prev = meta.get(n.id);
         if (prev) {
           n.timelineRole = prev.timelineRole;
+          n.isAnimated = prev.isAnimated;
           if (n.name !== prev.name) {
             n.name = prev.name;
             changedIds.push(n.id);
@@ -5373,11 +5397,80 @@ export class TimelineModule implements PrymaModule {
     }
   }
 
+  private addNewCelToAnimatedFolder(folderId: string): void {
+    const folder = this.hub.doc.findNode(folderId);
+    if (!folder || folder.kind !== "folder" || !folder.isAnimated) return;
+
+    const tl = this.getTimelineData();
+    const track = tl.tracks.find((t) => t.nodeId === folder.id);
+    if (track) {
+      this.addNewCelAtTrackEnd(track);
+      return;
+    }
+
+    const state = this.hub.doc.getState();
+    const prevActiveId = state.activeNodeId;
+    const prevExpanded = folder.expanded;
+    const beforeTl = cloneTimelineData(state.timeline);
+    const beforeMeta = this.captureAllNodeMeta();
+    const newLayer: LayerNode = {
+      kind: "layer",
+      id: crypto.randomUUID(),
+      name: `Frame ${folder.children.length + 1}`,
+      visible: true,
+      opacity: 100,
+      blendMode: "normal",
+      maskMode: "normal",
+      color: folder.color ?? null,
+      timelineRole: "cel",
+      parentId: folder.id,
+      pixels: new Uint32Array(state.width * state.height),
+    };
+    let afterTl: TimelineData | null = null;
+    let afterMeta: ReturnType<typeof this.captureAllNodeMeta> | null = null;
+
+    const cmd: Command = {
+      id: crypto.randomUUID(),
+      label: "Timeline: Add Frame Layer",
+      execute: () => {
+        if (!folder.expanded) {
+          this.hub.doc.updateNodeProps(folder.id, { expanded: true });
+        }
+        this.hub.doc.insertNode(newLayer, folder.id, 0);
+        if (afterTl && afterMeta) {
+          this.restoreAllNodeMeta(afterMeta);
+          this.hub.doc.setTimelineData(cloneTimelineData(afterTl), true);
+        }
+        this.hub.doc.setActiveNode(newLayer.id);
+        this.goToFrame(0);
+        if (!afterTl) {
+          afterTl = cloneTimelineData(this.getTimelineData());
+          afterMeta = this.captureAllNodeMeta();
+        }
+      },
+      undo: () => {
+        this.hub.doc.removeNode(newLayer.id);
+        this.restoreAllNodeMeta(beforeMeta);
+        this.hub.doc.setTimelineData(cloneTimelineData(beforeTl), true);
+        if (!prevExpanded) {
+          this.hub.doc.updateNodeProps(folder.id, { expanded: false });
+        }
+        this.hub.doc.setActiveNode(prevActiveId);
+      },
+    };
+    this.hub.history.execute(cmd);
+    this.syncAndRender();
+  }
+
   private addNewCelAtTrackEnd(track: TimelineTrack): void {
     const folder = this.hub.doc.findNode(track.nodeId);
     if (!folder || folder.kind !== "folder") return;
 
     const state = this.hub.doc.getState();
+    const prevActiveId = state.activeNodeId;
+    const prevExpanded = folder.expanded;
+    const beforeTl = cloneTimelineData(state.timeline);
+    const beforeMeta = this.captureAllNodeMeta();
     const endFrame = findNextFreeFrame(track.cels);
     const newLayer: LayerNode = {
       kind: "layer",
@@ -5392,17 +5485,36 @@ export class TimelineModule implements PrymaModule {
       parentId: folder.id,
       pixels: new Uint32Array(state.width * state.height),
     };
+    let afterTl: TimelineData | null = null;
+    let afterMeta: ReturnType<typeof this.captureAllNodeMeta> | null = null;
 
     const cmd: Command = {
       id: crypto.randomUUID(),
       label: "Timeline: Add Frame Layer",
       execute: () => {
+        if (!folder.expanded) {
+          this.hub.doc.updateNodeProps(folder.id, { expanded: true });
+        }
         this.hub.doc.insertNode(newLayer, folder.id, 0);
+        if (afterTl && afterMeta) {
+          this.restoreAllNodeMeta(afterMeta);
+          this.hub.doc.setTimelineData(cloneTimelineData(afterTl), true);
+        }
         this.hub.doc.setActiveNode(newLayer.id);
         this.goToFrame(endFrame);
+        if (!afterTl) {
+          afterTl = cloneTimelineData(this.getTimelineData());
+          afterMeta = this.captureAllNodeMeta();
+        }
       },
       undo: () => {
         this.hub.doc.removeNode(newLayer.id);
+        this.restoreAllNodeMeta(beforeMeta);
+        this.hub.doc.setTimelineData(cloneTimelineData(beforeTl), true);
+        if (!prevExpanded) {
+          this.hub.doc.updateNodeProps(folder.id, { expanded: false });
+        }
+        this.hub.doc.setActiveNode(prevActiveId);
       },
     };
     this.hub.history.execute(cmd);
@@ -5451,6 +5563,8 @@ export class TimelineModule implements PrymaModule {
       pixels: new Uint32Array(srcNode.pixels),
     };
 
+    const prevActiveId = this.hub.doc.getState().activeNodeId;
+    const beforeMeta = this.captureAllNodeMeta();
     const beforeTl = cloneTimelineData(this.getTimelineData());
     const afterTl = cloneTimelineData(beforeTl);
     const targetTrack = afterTl.tracks.find((t) => t.id === track.id);
@@ -5476,7 +5590,9 @@ export class TimelineModule implements PrymaModule {
       },
       undo: () => {
         this.hub.doc.removeNode(newLayer.id);
+        this.restoreAllNodeMeta(beforeMeta);
         this.hub.doc.setTimelineData(cloneTimelineData(beforeTl));
+        this.hub.doc.setActiveNode(prevActiveId);
       },
     };
     this.hub.history.execute(cmd);
@@ -5505,6 +5621,8 @@ export class TimelineModule implements PrymaModule {
       pixels: new Uint32Array(srcNode.pixels),
     };
 
+    const prevActiveId = this.hub.doc.getState().activeNodeId;
+    const beforeMeta = this.captureAllNodeMeta();
     const beforeTl = cloneTimelineData(this.getTimelineData());
     const afterTl = cloneTimelineData(beforeTl);
     const targetTrack = afterTl.tracks.find((t) => t.id === track.id);
@@ -5524,7 +5642,9 @@ export class TimelineModule implements PrymaModule {
       },
       undo: () => {
         this.hub.doc.removeNode(newLayer.id);
+        this.restoreAllNodeMeta(beforeMeta);
         this.hub.doc.setTimelineData(cloneTimelineData(beforeTl));
+        this.hub.doc.setActiveNode(prevActiveId);
       },
     };
     this.hub.history.execute(cmd);

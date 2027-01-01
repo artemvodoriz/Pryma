@@ -1,4 +1,5 @@
 import {
+  cloneTimelineData,
   computePlaybackEndFrame,
   MIN_TIMELINE_FRAMES,
   type DocumentNode,
@@ -9,7 +10,7 @@ import {
   type TimelineTrack,
 } from "../../core";
 
-export { computePlaybackEndFrame, MIN_TIMELINE_FRAMES };
+export { cloneTimelineData, computePlaybackEndFrame, MIN_TIMELINE_FRAMES };
 
 export interface FlattenedTimelineRow {
   track: TimelineTrack;
@@ -33,51 +34,6 @@ export function createDefaultTimelineData(): TimelineData {
     totalFrames: MIN_TIMELINE_FRAMES,
     panelOpen: false,
     tracks: [],
-  };
-}
-
-export function cloneTimelineData(data: TimelineData): TimelineData {
-  return {
-    version: data.version,
-    fps: data.fps,
-    currentFrame: data.currentFrame,
-    totalFrames: data.totalFrames,
-    panelOpen: Boolean(data.panelOpen),
-    tracks: data.tracks.map((t) => ({
-      ...t,
-      cels: t.cels.map((c) => ({ ...c })),
-      keyframes: t.keyframes.map((k) => ({
-        ...k,
-        inEase: { ...k.inEase },
-        outEase: { ...k.outEase },
-      })),
-      opacityKeyframes: t.opacityKeyframes.map((k) => ({
-        ...k,
-        inEase: { ...k.inEase },
-        outEase: { ...k.outEase },
-      })),
-      levelsKeyframes: (t.levelsKeyframes ?? []).map((k) => ({
-        ...k,
-        levels: { ...k.levels },
-        inEase: { ...k.inEase },
-        outEase: { ...k.outEase },
-      })),
-      hsbKeyframes: (t.hsbKeyframes ?? []).map((k) => ({
-        ...k,
-        hsb: { ...k.hsb },
-        inEase: { ...k.inEase },
-        outEase: { ...k.outEase },
-      })),
-      transformKeyframes: (t.transformKeyframes ?? []).map((k) => ({
-        ...k,
-        inEase: { ...k.inEase },
-        outEase: { ...k.outEase },
-      })),
-    })),
-    playRanges: Array.isArray(data.playRanges)
-      ? data.playRanges.map((r) => ({ ...r }))
-      : [],
-    activeRangeId: data.activeRangeId ?? null,
   };
 }
 

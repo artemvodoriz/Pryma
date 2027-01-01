@@ -242,6 +242,7 @@ export class SmartObjectModule implements PrymaModule {
 
   private hub!: PrymaHub;
   private panel!: SmartObjectPanelController;
+  private isPanelVisible = false;
   private readonly frameCache = new SmartObjectFrameCache(64);
   private readonly renderCache = new SmartObjectRenderCache(96);
   private readonly decodedDocs = new Map<
@@ -293,6 +294,13 @@ export class SmartObjectModule implements PrymaModule {
       element: this.panel.element,
       dockable: false,
       flyoutWidth: 260,
+      onShow: () => {
+        this.isPanelVisible = true;
+        this.panel.render();
+      },
+      onHide: () => {
+        this.isPanelVisible = false;
+      },
     });
 
     this.unsubscribers.push(
@@ -336,7 +344,15 @@ export class SmartObjectModule implements PrymaModule {
     const syncPanel = () => this.panel.render();
 
     this.unsubscribers.push(
-      this.hub.events.on("layer:selected", syncPanel),
+      this.hub.events.on("layer:selected", () => {
+        const active = this.hub.doc.hasActiveDocument()
+          ? this.hub.doc.getActiveNode()
+          : null;
+        if (!isSmartObjectLayer(active) && this.isPanelVisible) {
+          this.hub.ui.closeRightPanel("mod-smart-object");
+        }
+        syncPanel();
+      }),
       this.hub.events.on("layers:selection-changed", syncPanel),
       this.hub.events.on("layer:updated", syncPanel),
       this.hub.events.on("layer:added", syncPanel),
@@ -434,14 +450,25 @@ export class SmartObjectModule implements PrymaModule {
       source?.kind === "linked"
         ? "pryma-layer-smart-badge is-linked"
         : "pryma-layer-smart-badge is-embedded";
-    setIcon(kindBadge, "smartObject", {
-      size: 16,
-      strokeWidth: 1.8,
-    });
+    setIcon(
+      kindBadge,
+      source?.kind === "linked" ? "smartLinked" : "smartObject",
+      {
+        size: 14,
+        strokeWidth: 1.9,
+      }
+    );
     kindBadge.title =
       source?.kind === "linked"
-        ? `Linked Layer (${source.relativePath || source.absolutePath || source.name}) — double-click to edit`
-        : `Smart Object (${source?.name ?? "Source"}) — double-click to edit`;
+        ? `Linked Layer (${source.relativePath || source.absolutePath || source.name}) — click to inspect, double-click to edit`
+        : `Smart Object (${source?.name ?? "Source"}) — click to inspect, double-click to edit`;
+    kindBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
+    kindBadge.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.hub.doc.setActiveNode(node.id);
+      this.hub.ui.openRightPanel("mod-smart-object");
+      this.panel.render();
+    });
     kindBadge.addEventListener("dblclick", (e) => {
       e.stopPropagation();
       void this.openSourceForLayer(node.id);
@@ -453,8 +480,9 @@ export class SmartObjectModule implements PrymaModule {
       if (count > 1) {
         const sharedBadge = document.createElement("span");
         sharedBadge.className = "pryma-layer-smart-badge is-shared";
-        setIcon(sharedBadge, "smartShared", { size: 15, strokeWidth: 2 });
+        setIcon(sharedBadge, "smartShared", { size: 14, strokeWidth: 2 });
         sharedBadge.title = `Synced with ${count} Smart Object instances`;
+        sharedBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
         sharedBadge.addEventListener("click", (e) => {
           e.stopPropagation();
           this.selectAllSynced(node.id);
@@ -465,7 +493,7 @@ export class SmartObjectModule implements PrymaModule {
       if (source.status !== "ok") {
         const warn = document.createElement("span");
         warn.className = "pryma-layer-smart-badge is-warning";
-        setIcon(warn, "warning", { size: 15, strokeWidth: 2 });
+        setIcon(warn, "warning", { size: 14, strokeWidth: 2 });
         warn.title =
           source.status === "missing"
             ? "Linked file missing"

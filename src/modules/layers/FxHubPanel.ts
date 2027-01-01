@@ -315,6 +315,7 @@ export class FxHubPanel {
   private readonly listBodyEl: HTMLElement;
 
   private isPanelVisible = false;
+  private openedForNodeId: string | null = null;
   private selectedKind: LayerFxKind = "outline";
   private selectedFxId: string | null = null;
   private draftItem: LayerFxItem | null = null;
@@ -384,6 +385,9 @@ export class FxHubPanel {
       flyoutWidth: 380,
       onShow: () => {
         this.isPanelVisible = true;
+        this.openedForNodeId = this.hub.doc.hasActiveDocument()
+          ? this.hub.doc.getState().activeNodeId
+          : null;
         this.render();
         this.listWinEl.hidden = !this.hub.doc.hasActiveDocument();
         this.positionListWindow();
@@ -391,6 +395,7 @@ export class FxHubPanel {
       },
       onHide: () => {
         this.isPanelVisible = false;
+        this.openedForNodeId = null;
         this.listWinEl.hidden = true;
       },
     });
@@ -418,7 +423,17 @@ export class FxHubPanel {
       this.hub.events.on("tabs:will-change", () => {
         this.listWinEl.hidden = true;
       }),
-      this.hub.events.on("layer:selected", onRefresh),
+      this.hub.events.on("layer:selected", ({ nodeId, fromTimelineScrub }) => {
+        if (
+          this.isPanelVisible &&
+          !fromTimelineScrub &&
+          nodeId !== this.openedForNodeId
+        ) {
+          this.hub.ui.closeRightPanel("fx");
+          return;
+        }
+        onRefresh();
+      }),
       this.hub.events.on("layer:updated", onRefresh),
       this.hub.events.on("layer:added", onRefresh),
       this.hub.events.on("layer:removed", onRefresh),
@@ -477,6 +492,7 @@ export class FxHubPanel {
     }
 
     this.isPanelVisible = true;
+    this.openedForNodeId = nodeId;
     this.hub.ui.openRightPanel("fx");
     this.render();
     this.listWinEl.hidden = !this.hub.doc.hasActiveDocument();

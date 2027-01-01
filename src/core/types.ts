@@ -1559,7 +1559,12 @@ export interface CoreEventMap {
   "layer:added": { nodeId: string; parentId: string | null };
   "layer:removed": { nodeId: string };
   "layer:updated": { nodeId: string };
-  "layer:reordered": { nodeId: string; parentId: string | null; index: number };
+  "layer:reordered": {
+    nodeId: string;
+    parentId: string | null;
+    index: number;
+    timelineAlreadySynced?: boolean;
+  };
   "layer:selected": {
     nodeId: string | null;
     fromTimelineScrub?: boolean;
@@ -1676,6 +1681,7 @@ export interface CoreEventMap {
   "settings:onion-skin-changed": OnionSkinPrefs;
   "settings:viewport-changed": ViewportPrefs;
   "timeline:toggle-play": Record<string, never>;
+  "timeline:add-cel-to-folder": { folderId: string };
   "timeline:clone-layer": { layerId: string };
   "timeline:cels-selected": { layerIds: string[]; cloneCelIds: string[] };
   "layers:selection-changed": { nodeIds: string[]; cloneCelIds: string[] };

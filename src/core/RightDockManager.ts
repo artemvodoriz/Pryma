@@ -20,6 +20,15 @@ interface RegisteredPanel {
 export const STORAGE_RIGHT_DOCK_KEY = "pryma.rightDockLayout.v1";
 const MIN_DOCK_WIDTH = 240;
 const MAX_DOCK_WIDTH = 520;
+/**
+ * Layer-contextual panel icons kept stationary next to Layers in fixed order
+ * and excluded from drag-and-drop reordering.
+ */
+const FIXED_LAYER_PANEL_ORDER: readonly string[] = [
+  "fx",
+  "shapes",
+  "mod-smart-object",
+];
 
 /**
  * Manages Photoshop-style right-side dockable panels:
@@ -123,6 +132,7 @@ export class RightDockManager {
     const iconBtn = document.createElement("button");
     iconBtn.type = "button";
     iconBtn.className = "pryma-right-icon-btn";
+    iconBtn.dataset.panelId = config.id;
     iconBtn.title = config.title;
     iconBtn.setAttribute("aria-label", config.title);
     if (config.iconId) {
@@ -151,7 +161,7 @@ export class RightDockManager {
     const entry: RegisteredPanel = { config, iconBtn, pinBtn, headerEl };
     this.panels.set(config.id, entry);
 
-    if (!dockable) {
+    if (!dockable && !this.isFixedIcon(config.id)) {
       this.bindDragSource(iconBtn, config.id, () => "icon");
     }
 
@@ -201,15 +211,29 @@ export class RightDockManager {
     return Boolean(this.panels.get(panelId)?.config.dockable);
   }
 
+  private isFixedIcon(panelId: string): boolean {
+    return FIXED_LAYER_PANEL_ORDER.includes(panelId);
+  }
+
+  private getFixedIcons(): string[] {
+    return FIXED_LAYER_PANEL_ORDER.filter((id) => this.panels.has(id));
+  }
+
   private getIconGroup(panelId: string): string[] {
+    if (this.isFixedIcon(panelId)) return [];
     const dockable = this.isDockable(panelId);
-    return this.iconOrder.filter((id) => this.isDockable(id) === dockable);
+    return this.iconOrder.filter(
+      (id) => !this.isFixedIcon(id) && this.isDockable(id) === dockable
+    );
   }
 
   private partitionIconOrder(): void {
     const dockable = this.iconOrder.filter((id) => this.isDockable(id));
-    const flyout = this.iconOrder.filter((id) => !this.isDockable(id));
-    this.iconOrder = [...dockable, ...flyout];
+    const fixed = this.getFixedIcons();
+    const flyout = this.iconOrder.filter(
+      (id) => !this.isDockable(id) && !this.isFixedIcon(id)
+    );
+    this.iconOrder = [...dockable, ...fixed, ...flyout];
   }
 
   private getZone(panelId: string): DockZone {
@@ -271,6 +295,7 @@ export class RightDockManager {
   }
 
   private movePanel(panelId: string, targetZone: DockZone, targetIndex: number): void {
+    if (this.isFixedIcon(panelId)) return;
     if (targetZone === "pinned" && !this.isDockable(panelId)) return;
 
     const dockable = this.isDockable(panelId);
@@ -287,10 +312,13 @@ export class RightDockManager {
       }
     } else if (!dockable) {
       const dockableIcons = this.iconOrder.filter((id) => this.isDockable(id));
-      const flyoutIcons = this.iconOrder.filter((id) => !this.isDockable(id));
+      const fixedIcons = this.getFixedIcons();
+      const flyoutIcons = this.iconOrder.filter(
+        (id) => !this.isDockable(id) && !this.isFixedIcon(id)
+      );
       const clampedIndex = Math.max(0, Math.min(flyoutIcons.length, targetIndex));
       flyoutIcons.splice(clampedIndex, 0, panelId);
-      this.iconOrder = [...dockableIcons, ...flyoutIcons];
+      this.iconOrder = [...dockableIcons, ...fixedIcons, ...flyoutIcons];
     }
 
     this.saveLayout();
@@ -650,11 +678,14 @@ export class RightDockManager {
     this.hostEl.classList.toggle("has-pinned", hasPinned);
 
     // 1. Render icon strip (always horizontal in the top row beside tabs):
-    // Right-handed: flyout icons | separator | dockable icons (e.g. Layers at far right)
-    // Left-handed: dockable icons (at far left) | separator | flyout icons
+    // Right-handed: flyout icons | [fx, shapes, mod-smart-object] [Layers]
+    // Left-handed: [Layers] [fx, shapes, mod-smart-object] | flyout icons
     this.iconDockEl.innerHTML = "";
     const dockableIcons = this.iconOrder.filter((id) => this.isDockable(id));
-    const flyoutIcons = this.iconOrder.filter((id) => !this.isDockable(id));
+    const fixedLayerIcons = this.getFixedIcons();
+    const flyoutIcons = this.iconOrder.filter(
+      (id) => !this.isDockable(id) && !this.isFixedIcon(id)
+    );
     const appendIcon = (id: string, isFirstDockable = false) => {
       const entry = this.panels.get(id);
       if (!entry) return;
@@ -676,13 +707,16 @@ export class RightDockManager {
       this.iconDockEl.appendChild(sep);
     };
 
+    const hasLayerCluster = dockableIcons.length > 0 || fixedLayerIcons.length > 0;
     if (this.isLeftHanded()) {
       dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
-      if (dockableIcons.length > 0 && flyoutIcons.length > 0) appendSep();
+      for (const id of fixedLayerIcons) appendIcon(id);
+      if (hasLayerCluster && flyoutIcons.length > 0) appendSep();
       for (const id of flyoutIcons) appendIcon(id);
     } else {
       for (const id of flyoutIcons) appendIcon(id);
-      if (flyoutIcons.length > 0 && dockableIcons.length > 0) appendSep();
+      if (flyoutIcons.length > 0 && hasLayerCluster) appendSep();
+      for (const id of fixedLayerIcons) appendIcon(id);
       dockableIcons.forEach((id, i) => appendIcon(id, i === 0));
     }
     this.iconDockEl.appendChild(this.iconInsertLineEl);

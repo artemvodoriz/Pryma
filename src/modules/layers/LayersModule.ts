@@ -7,11 +7,11 @@ import {
   BLEND_MODE_LABELS,
   buildUnifiedLayerBuffer,
   cloneExportCropZone,
-  cloneFxItem,
   cloneFxList,
   cloneLayerOverscan,
   cloneShapeItem,
   cloneShapeLayerData,
+  cloneTimelineData,
   compositeNodeTree,
   createDefaultEaseSide,
   createSelectDropdown,
@@ -34,6 +34,7 @@ import {
   cloneSmartObjectInstance,
   MASK_MODE_LABELS,
   nextShapeItemId,
+  resolveNodeInsertPlacement,
   resolveUiColor,
   setIcon,
   type BlendMode,
@@ -75,7 +76,6 @@ import {
   bakeStyleIntoLayerBuffers,
   type StyleFxItem,
 } from "./StyleModal";
-import { FxPopoverController, type FxDragPayload } from "./FxPopover";
 import { FxHubPanel } from "./FxHubPanel";
 import { collectNestedLayers } from "./bakeAdjustment";
 
@@ -137,7 +137,6 @@ export class LayersModule implements PrymaModule {
   private lastClickedId: string | null = null;
   private visibleNodeOrder: string[] = [];
   private contextMenuEl: HTMLElement | null = null;
-  private fxPopover!: FxPopoverController;
   private fxHub!: FxHubPanel;
   private lastCopyAt = 0;
   private lastPasteAt = 0;
@@ -170,27 +169,6 @@ export class LayersModule implements PrymaModule {
       },
       onBakeAllFx: (node) => this.handleBakeAllFx(node),
     });
-    this.fxPopover = new FxPopoverController({
-      getNode: (nodeId) =>
-        this.hub.doc.hasActiveDocument() ? this.hub.doc.findNode(nodeId) : null,
-      getTrack: (nodeId) =>
-        this.hub.doc.hasActiveDocument()
-          ? findTrackAtNode(this.hub.doc.getState().timeline, nodeId)
-          : undefined,
-      isLocked: (node) => this.hub.doc.isNodeLocked(node),
-      onEditFx: (node, kind, fxId) => this.openFxEditor(node.id, kind, fxId),
-      onAddFx: (node, kind) => this.openFxEditor(node.id, kind),
-      onToggleFx: (node, fxId) => this.handleToggleFx(node, fxId),
-      onDeleteFx: (node, fxId) => this.handleDeleteFx(node, fxId),
-      onCopyFx: (items) => this.fxHub.copyItems(items),
-      onPasteFx: (node) => this.fxHub.pasteIntoNode(node),
-      onBakeAllFx: (node) => this.handleBakeAllFx(node),
-      canPasteFx: () => this.fxHub.hasClipboard(),
-      canBakeFx: (node) =>
-        getNodeFxList(node).some((i) => i.enabled),
-      onDropFx: (payload, targetNode, copy) =>
-        this.handleDropFx(payload, targetNode, copy),
-    });
     this.mountPanel();
     this.bindEvents();
     this.renderTree();
@@ -200,7 +178,6 @@ export class LayersModule implements PrymaModule {
 
   dispose(): void {
     this.closeContextMenu();
-    this.fxPopover?.dispose();
     this.fxHub?.dispose();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -320,11 +297,6 @@ export class LayersModule implements PrymaModule {
 
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
-    this.treeEl.addEventListener(
-      "scroll",
-      () => this.fxPopover?.hideNow(),
-      { passive: true }
-    );
     this.treeEl.addEventListener("click", (e) => {
       if (e.target !== this.treeEl) return;
       this.selectedIds.clear();
@@ -396,13 +368,7 @@ export class LayersModule implements PrymaModule {
       }),
       this.hub.events.on("layer:added", refresh),
       this.hub.events.on("layer:removed", refresh),
-      this.hub.events.on("layer:updated", (payload) => {
-        refresh();
-        this.fxPopover?.refreshIfOpen(payload.nodeId);
-      }),
-      this.hub.events.on("tabs:will-change", () => {
-        this.fxPopover?.hideNow();
-      }),
+      this.hub.events.on("layer:updated", refresh),
       this.hub.events.on("smart-object:changed", refresh),
       this.hub.events.on("layer:reordered", refresh),
       this.hub.events.on("timeline:changed", refresh),
@@ -609,20 +575,11 @@ export class LayersModule implements PrymaModule {
     const state = this.hub.doc.getState();
     const active = this.hub.doc.getActiveNode();
     const prevActiveId = state.activeNodeId;
-
-    let parentId: string | null = null;
-    let insertIndex: number;
-
-    if (active && active.kind === "folder") {
-      parentId = active.id;
-      insertIndex = active.children.length;
-    } else if (active) {
-      const loc = this.findLocation(state.nodes, active.id, null);
-      parentId = loc ? loc.parentId : null;
-      insertIndex = loc ? loc.index + 1 : state.nodes.length;
-    } else {
-      insertIndex = 0;
-    }
+    const { parentId, index: insertIndex } = resolveNodeInsertPlacement(
+      state.nodes,
+      active,
+      kind
+    );
 
     const node =
       kind === "folder"
@@ -1706,6 +1663,22 @@ export class LayersModule implements PrymaModule {
       row.appendChild(badge);
     }
 
+    if (node.kind === "folder" && node.isAnimated) {
+      const addCelBtn = document.createElement("button");
+      addCelBtn.type = "button";
+      addCelBtn.className = "pryma-layer-state-badge is-add-cel";
+      addCelBtn.textContent = "+";
+      addCelBtn.title = "Add new frame cel at end of animated folder";
+      addCelBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      addCelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hub.events.emit("timeline:add-cel-to-folder", {
+          folderId: node.id,
+        });
+      });
+      row.appendChild(addCelBtn);
+    }
+
     const defaultBlend: BlendMode = node.kind === "folder" ? "pass-through" : "normal";
     const hasCustomBlend = node.blendMode !== defaultBlend;
     const nodeTrack = this.hub.doc.hasActiveDocument()
@@ -1766,11 +1739,9 @@ export class LayersModule implements PrymaModule {
       fxIndicator.addEventListener("pointerdown", (e) => e.stopPropagation());
       fxIndicator.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.fxPopover.hideNow();
         this.hub.doc.setActiveNode(node.id);
         this.fxHub.openAndFocus(node.id);
       });
-      this.fxPopover.attachTrigger(fxIndicator, node.id);
       row.appendChild(fxIndicator);
     }
     if (node.kind === "layer" && node.alphaLocked) {
@@ -1910,7 +1881,6 @@ export class LayersModule implements PrymaModule {
     });
 
     this.attachDragEvents(row, node, parentId, index);
-    this.attachFxDropTarget(row, node);
     return row;
   }
 
@@ -2114,12 +2084,12 @@ export class LayersModule implements PrymaModule {
 
     let destParentId = meta.parentId;
     let destIndex = meta.index;
-
-    if (
+    const droppedIntoFolderTop =
       meta.node.kind === "folder" &&
       (drag.dropPos === "inside" ||
-        (drag.dropPos === "below" && meta.node.expanded))
-    ) {
+        (drag.dropPos === "below" && meta.node.expanded));
+
+    if (droppedIntoFolderTop && meta.node.kind === "folder") {
       destParentId = meta.node.id;
       destIndex = meta.node.children.length;
       if (!meta.node.expanded) {
@@ -2130,6 +2100,12 @@ export class LayersModule implements PrymaModule {
       destIndex = meta.index + 1;
     }
 
+    const destFolderNode = destParentId
+      ? this.hub.doc.findNode(destParentId)
+      : null;
+    const isAnimatedDest =
+      destFolderNode?.kind === "folder" && Boolean(destFolderNode.isAnimated);
+
     if (isCopyDrag) {
       const copy = this.cloneNode(
         srcNode,
@@ -2137,19 +2113,65 @@ export class LayersModule implements PrymaModule {
         true,
         `${srcNode.name} copy`
       );
+      let copyTracks: TimelineTrack[] | undefined;
+      if (
+        isAnimatedDest &&
+        copy.kind === "layer" &&
+        (copy.timelineRole ?? "cel") === "cel" &&
+        destFolderNode
+      ) {
+        const afterTl = this.buildAnimatedFolderDropTimeline(
+          state.timeline,
+          copy.id,
+          null,
+          destFolderNode.id,
+          meta,
+          drag.dropPos,
+          droppedIntoFolderTop,
+          true
+        );
+        const destTrack = afterTl?.tracks.find(
+          (t) => t.nodeId === destFolderNode.id
+        );
+        if (destTrack) {
+          copyTracks = [destTrack];
+        }
+      }
       this.hub.history.execute(
         createAddNodeCommand(
           this.hub.doc,
           copy,
           destParentId,
           destIndex,
-          state.activeNodeId
+          state.activeNodeId,
+          copyTracks
         )
       );
       return;
     }
 
-    if (destParentId === fromLoc.parentId && destIndex === fromLoc.index) {
+    const afterTlForMove =
+      isAnimatedDest &&
+      srcNode.kind === "layer" &&
+      (srcNode.timelineRole ?? "cel") === "cel" &&
+      destFolderNode
+        ? this.buildAnimatedFolderDropTimeline(
+            state.timeline,
+            srcNode.id,
+            fromLoc.parentId,
+            destFolderNode.id,
+            meta,
+            drag.dropPos,
+            droppedIntoFolderTop,
+            false
+          )
+        : undefined;
+
+    if (
+      destParentId === fromLoc.parentId &&
+      destIndex === fromLoc.index &&
+      !afterTlForMove
+    ) {
       return;
     }
 
@@ -2160,10 +2182,173 @@ export class LayersModule implements PrymaModule {
         fromLoc.parentId,
         fromLoc.index,
         destParentId,
-        destIndex
+        destIndex,
+        afterTlForMove
       )
     );
   };
+
+  /**
+   * Builds an updated TimelineData snapshot that places a dropped cel-role layer
+   * at the exact visual slot inside an animated folder, ignoring stale independent
+   * track positions (`prevIndep`) and desynchronized `folder.children` indices.
+   */
+  private buildAnimatedFolderDropTimeline(
+    beforeTl: TimelineData,
+    layerId: string,
+    fromParentId: string | null,
+    destFolderId: string,
+    meta: { node: DocumentNode; parentId: string | null; index: number; cloneCelId?: string },
+    dropPos: DropPosition,
+    droppedIntoFolderTop: boolean,
+    isCopy: boolean
+  ): TimelineData {
+    const afterTl = cloneTimelineData(beforeTl);
+
+    let duration = 1;
+    let movedCel: TimelineCel | null = null;
+
+    if (!isCopy) {
+      // Remove any stale cel/track belonging to this layer from other folders
+      // or from an independent track so `syncTimelineWithDocument` cannot snap it back.
+      const prevIndepIdx = afterTl.tracks.findIndex((t) => t.nodeId === layerId);
+      if (prevIndepIdx !== -1) {
+        const prevIndep = afterTl.tracks[prevIndepIdx];
+        if (prevIndep.cels.length > 0) {
+          duration = Math.max(1, prevIndep.cels[0].duration);
+        }
+        afterTl.tracks.splice(prevIndepIdx, 1);
+      }
+
+      if (fromParentId && fromParentId !== destFolderId) {
+        const srcTrack = afterTl.tracks.find((t) => t.nodeId === fromParentId);
+        if (srcTrack) {
+          const idx = srcTrack.cels.findIndex(
+            (c) => !c.isClone && c.layerId === layerId
+          );
+          if (idx !== -1) {
+            const [removed] = srcTrack.cels.splice(idx, 1);
+            duration = Math.max(1, removed.duration);
+            movedCel = removed;
+          }
+        }
+      }
+    }
+
+    let destTrack = afterTl.tracks.find((t) => t.nodeId === destFolderId);
+    if (!destTrack) {
+      destTrack = {
+        id: `trk_${destFolderId}`,
+        nodeId: destFolderId,
+        collapsed: false,
+        cels: [],
+        keyframes: [],
+        opacityKeyframes: [],
+        levelsKeyframes: [],
+        hsbKeyframes: [],
+      };
+      afterTl.tracks.push(destTrack);
+    }
+
+    const destOrdered = [...destTrack.cels].sort(
+      (a, b) => a.startFrame - b.startFrame
+    );
+
+    let insertIdx = 0;
+    if (!droppedIntoFolderTop) {
+      let targetIdx = -1;
+      if (meta.cloneCelId) {
+        targetIdx = destOrdered.findIndex((c) => c.id === meta.cloneCelId);
+      } else {
+        targetIdx = destOrdered.findIndex(
+          (c) => !c.isClone && c.layerId === meta.node.id
+        );
+      }
+      if (targetIdx !== -1) {
+        insertIdx = dropPos === "below" ? targetIdx + 1 : targetIdx;
+      } else {
+        insertIdx = 0;
+      }
+    }
+
+    if (!isCopy && fromParentId === destFolderId) {
+      const oldIdx = destOrdered.findIndex(
+        (c) => !c.isClone && c.layerId === layerId
+      );
+      if (oldIdx !== -1) {
+        const [existing] = destOrdered.splice(oldIdx, 1);
+        duration = Math.max(1, existing.duration);
+        movedCel = existing;
+        if (oldIdx < insertIdx) {
+          insertIdx -= 1;
+        }
+      }
+    }
+
+    const insertedCel: TimelineCel = movedCel
+      ? { ...movedCel, layerId, duration, isClone: false }
+      : {
+          id: `cel_${layerId}`,
+          layerId,
+          startFrame: 0,
+          duration,
+          isClone: false,
+        };
+
+    destOrdered.splice(insertIdx, 0, insertedCel);
+
+    if (insertIdx === destOrdered.length - 1) {
+      let maxEnd = 0;
+      for (let i = 0; i < destOrdered.length - 1; i++) {
+        maxEnd = Math.max(
+          maxEnd,
+          destOrdered[i].startFrame + Math.max(1, destOrdered[i].duration)
+        );
+      }
+      insertedCel.startFrame = maxEnd;
+    } else {
+      if (insertIdx === 0) {
+        insertedCel.startFrame = 0;
+      } else {
+        const prev = destOrdered[insertIdx - 1];
+        insertedCel.startFrame = prev.startFrame + Math.max(1, prev.duration);
+      }
+      for (let i = insertIdx + 1; i < destOrdered.length; i++) {
+        const prevEnd =
+          destOrdered[i - 1].startFrame + Math.max(1, destOrdered[i - 1].duration);
+        if (destOrdered[i].startFrame < prevEnd) {
+          destOrdered[i].startFrame = prevEnd;
+        }
+      }
+    }
+
+    destTrack.cels = destOrdered;
+
+    let maxFrame = afterTl.totalFrames;
+    for (const tr of afterTl.tracks) {
+      for (const c of tr.cels) {
+        maxFrame = Math.max(maxFrame, c.startFrame + Math.max(1, c.duration));
+      }
+      for (const k of tr.keyframes) {
+        maxFrame = Math.max(maxFrame, k.frame + 1);
+      }
+      for (const k of tr.opacityKeyframes) {
+        maxFrame = Math.max(maxFrame, k.frame + 1);
+      }
+      for (const k of tr.levelsKeyframes ?? []) {
+        maxFrame = Math.max(maxFrame, k.frame + 1);
+      }
+      for (const k of tr.hsbKeyframes ?? []) {
+        maxFrame = Math.max(maxFrame, k.frame + 1);
+      }
+      for (const k of tr.transformKeyframes ?? []) {
+        maxFrame = Math.max(maxFrame, k.frame + 1);
+      }
+    }
+    afterTl.totalFrames = maxFrame;
+
+    return afterTl;
+  }
 
   /**
    * Reorders a clone cel within its animated folder or moves it into another
@@ -3738,21 +3923,30 @@ export class LayersModule implements PrymaModule {
       let wasCollapsedFolderId: string | null = null;
       const prevSelectedIds = Array.from(this.selectedIds);
 
-      if (active && active.kind === "folder") {
+      if (targetNodeId !== undefined && active && active.kind === "folder") {
+        // Explicit "Paste into Folder": regular folders place at the top;
+        // animated folders append at the end of the sequence (index = 0).
         parentId = active.id;
-        // Normal folders place new items at the top (index = children.length);
-        // animated folders place new cels at the end of the sequence (index = 0).
         insertIndex = active.isAnimated ? 0 : active.children.length;
         if (!active.expanded) {
           wasCollapsedFolderId = active.id;
           this.hub.doc.updateNodeProps(active.id, { expanded: true });
         }
-      } else if (active) {
-        const loc = this.findLocation(state.nodes, active.id, null);
-        parentId = loc ? loc.parentId : null;
-        insertIndex = loc ? loc.index + 1 : state.nodes.length;
       } else {
-        insertIndex = 0;
+        const placement = resolveNodeInsertPlacement(
+          state.nodes,
+          active,
+          "layer"
+        );
+        parentId = placement.parentId;
+        insertIndex = placement.index;
+        if (parentId) {
+          const parentFolder = this.hub.doc.findNode(parentId);
+          if (parentFolder && parentFolder.kind === "folder" && !parentFolder.expanded) {
+            wasCollapsedFolderId = parentFolder.id;
+            this.hub.doc.updateNodeProps(parentFolder.id, { expanded: true });
+          }
+        }
       }
 
       return {
@@ -4138,65 +4332,7 @@ export class LayersModule implements PrymaModule {
     if (this.hub.doc.getState().activeNodeId !== nodeId) {
       this.hub.doc.setActiveNode(nodeId);
     }
-    this.fxPopover.hideNow();
     this.fxHub.openAndFocus(nodeId, kind, fxId);
-  }
-
-  private mergeFxItems(
-    baseList: LayerFxItem[],
-    incoming: LayerFxItem[]
-  ): LayerFxItem[] {
-    const next = baseList.map((i) => cloneFxItem(i));
-    for (const rawItem of incoming) {
-      const item = cloneFxItem(rawItem, true);
-      if (item.kind === "levels" || item.kind === "hsb") {
-        const idx = next.findIndex((i) => i.kind === item.kind);
-        if (idx !== -1) {
-          next[idx] = { ...item, id: next[idx].id };
-          continue;
-        }
-      }
-      next.push(item);
-    }
-    return next;
-  }
-
-  private handleToggleFx(node: DocumentNode, fxId: string): void {
-    if (this.hub.doc.isNodeLocked(node)) return;
-    const beforeFx = cloneFxList(getNodeFxList(node));
-    if (!beforeFx) return;
-    const afterFx = beforeFx.map((item) =>
-      item.id === fxId ? { ...cloneFxItem(item), enabled: !item.enabled } : cloneFxItem(item)
-    );
-    const target = afterFx.find((item) => item.id === fxId);
-    if (!target) return;
-    this.hub.history.execute(
-      createUpdateNodePropCommand(
-        this.hub.doc,
-        node.id,
-        `${target.enabled ? "Enable" : "Disable"} ${FX_KIND_LABELS[target.kind]}`,
-        { fx: beforeFx },
-        { fx: afterFx }
-      )
-    );
-  }
-
-  private handleDeleteFx(node: DocumentNode, fxId: string): void {
-    if (this.hub.doc.isNodeLocked(node)) return;
-    const beforeFx = cloneFxList(getNodeFxList(node));
-    if (!beforeFx) return;
-    const removed = beforeFx.find((item) => item.id === fxId);
-    if (!removed) return;
-    const filtered = beforeFx.filter((item) => item.id !== fxId);
-    this.hub.history.execute(
-      createUpdateNodePropCommand(
-        this.hub.doc,
-        node.id,
-        `Remove ${FX_KIND_LABELS[removed.kind]}`,
-        { fx: beforeFx },
-        { fx: filtered.length > 0 ? filtered : undefined }
-      )
-    );
   }
 
   private handleBakeAllFx(node: DocumentNode): void {
@@ -4331,74 +4467,5 @@ export class LayersModule implements PrymaModule {
       },
     };
     this.hub.history.execute(cmd);
-  }
-
-  private handleDropFx(
-    payload: FxDragPayload,
-    targetNode: DocumentNode,
-    copy: boolean
-  ): void {
-    if (payload.sourceNodeId === targetNode.id) return;
-    if (this.hub.doc.isNodeLocked(targetNode)) return;
-    const sourceNode = this.hub.doc.findNode(payload.sourceNodeId);
-    if (!sourceNode) return;
-    if (!copy && this.hub.doc.isNodeLocked(sourceNode)) return;
-
-    const targetBefore = cloneFxList(getNodeFxList(targetNode));
-    const targetAfter = this.mergeFxItems(targetBefore ?? [], [payload.item]);
-    const sourceBefore = cloneFxList(getNodeFxList(sourceNode));
-    const sourceAfterList = sourceBefore
-      ? sourceBefore.filter((i) => i.id !== payload.fxId)
-      : [];
-    const sourceAfter =
-      sourceAfterList.length > 0 ? sourceAfterList : undefined;
-
-    const label = `${copy ? "Copy" : "Move"} ${FX_KIND_LABELS[payload.item.kind]}`;
-    const cmd: Command = {
-      id: `fx-dnd-${Date.now().toString(36)}`,
-      label,
-      execute: () => {
-        this.hub.doc.updateNodeProps(targetNode.id, { fx: cloneFxList(targetAfter) });
-        if (!copy) {
-          this.hub.doc.updateNodeProps(sourceNode.id, { fx: cloneFxList(sourceAfter) });
-        }
-      },
-      undo: () => {
-        this.hub.doc.updateNodeProps(targetNode.id, { fx: cloneFxList(targetBefore) });
-        if (!copy) {
-          this.hub.doc.updateNodeProps(sourceNode.id, { fx: cloneFxList(sourceBefore) });
-        }
-      },
-    };
-    this.hub.history.execute(cmd);
-  }
-
-  private attachFxDropTarget(row: HTMLElement, node: DocumentNode): void {
-    row.addEventListener("dragover", (e) => {
-      if (!this.fxPopover?.isDraggingFx()) return;
-      const payload = this.fxPopover.getDragPayload();
-      if (!payload || payload.sourceNodeId === node.id) return;
-      if (this.hub.doc.isNodeLocked(node)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const copy = e.altKey;
-      if (e.dataTransfer) {
-        e.dataTransfer.dropEffect = copy ? "copy" : "move";
-      }
-      row.classList.toggle("is-fx-drop-copy", copy);
-      row.classList.toggle("is-fx-drop-target", !copy);
-    });
-
-    row.addEventListener("dragleave", () => {
-      row.classList.remove("is-fx-drop-target", "is-fx-drop-copy");
-    });
-
-    row.addEventListener("drop", (e) => {
-      if (!this.fxPopover?.isDraggingFx()) return;
-      row.classList.remove("is-fx-drop-target", "is-fx-drop-copy");
-      e.preventDefault();
-      e.stopPropagation();
-      this.fxPopover.handleDropOnRow(node, e.altKey);
-    });
   }
 }
