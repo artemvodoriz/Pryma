@@ -421,6 +421,16 @@ const ICON_DEFS = {
     tabler: '<path d="M18 6l-12 12" /><path d="M6 6l12 12" />',
     tablerStroke: 2,
   },
+  search: {
+    tabler:
+      '<path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" />',
+    tablerStroke: 1.75,
+  },
+  filter: {
+    tabler:
+      '<path d="M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z" />',
+    tablerStroke: 1.75,
+  },
   arrowUp: {
     tabler: '<path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" />',
     tablerStroke: 2,

@@ -1516,6 +1516,238 @@ input[type="number"]::-webkit-outer-spin-button {
   gap: 6px;
 }
 
+.pryma-panel-layers .pryma-panel-header .pryma-panel-actions {
+  margin-left: auto;
+}
+
+.pryma-layers-search-toggle,
+.pryma-layers-filter-btn {
+  position: relative;
+}
+
+.pryma-layers-search-toggle svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-layers-search-toggle.is-active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pryma-layers-search-toggle.has-active-filter::after,
+.pryma-layers-filter-btn.has-active-filter::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.pryma-layers-search-toggle.is-active.has-active-filter::after,
+.pryma-layers-filter-btn.is-active.has-active-filter::after {
+  background-color: #ffffff;
+}
+
+.pryma-right-pinned-dock .pryma-panel-layers .pryma-layers-search-bar[hidden],
+.pryma-layers-search-bar[hidden] {
+  display: none;
+}
+
+.pryma-layers-search-bar {
+  gap: 4px;
+}
+
+.pryma-layers-search-wrap {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background-color: var(--bg-app);
+  box-sizing: border-box;
+}
+
+.pryma-layers-search-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.pryma-layers-search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.pryma-layers-search-icon svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.pryma-layers-search-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  outline: none;
+}
+
+.pryma-layers-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.pryma-layers-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: var(--cursor-pointer);
+  flex-shrink: 0;
+}
+
+.pryma-layers-search-clear[hidden] {
+  display: none;
+}
+
+.pryma-layers-search-clear:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.pryma-layers-search-clear svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.pryma-layers-filter-popover {
+  z-index: 1600;
+  width: 218px;
+  padding: 8px;
+  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.pryma-layers-filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-layers-filter-header .pryma-context-section-title {
+  padding: 0;
+}
+
+.pryma-layers-filter-reset {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+.pryma-layers-filter-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pryma-layers-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  background-color: rgba(255, 255, 255, 0.02);
+}
+
+.pryma-layers-filter-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pryma-layers-filter-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.pryma-layers-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pryma-layers-filter-chip {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+.pryma-layers-filter-chip.is-mini {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.pryma-layers-filter-popover .pryma-tab-color-grid {
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.pryma-layers-filter-popover .pryma-tab-color-swatch {
+  width: 100%;
+  height: 18px;
+}
+
+.pryma-layers-empty {
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.pryma-layer-row.is-filter-context .pryma-layer-name,
+.pryma-layer-row.is-filter-context .pryma-folder-toggle,
+.pryma-layer-row.is-filter-context .pryma-layer-vis {
+  opacity: 0.52;
+}
+
 .pryma-layers-select {
   height: 20px;
   min-width: 0;

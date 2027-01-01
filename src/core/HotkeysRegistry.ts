@@ -62,6 +62,7 @@ export const HOTKEY_ACTIONS: HotkeyActionDef[] = [
   { id: "layers.levels-last", category: "Layers", label: "Levels (Last Settings)", defaultCombo: "Mod+Alt+KeyL" },
   { id: "layers.hsb", category: "Layers", label: "Hue / Saturation Adjustment", defaultCombo: "Mod+KeyU" },
   { id: "layers.hsb-last", category: "Layers", label: "Hue / Saturation (Last Settings)", defaultCombo: "Mod+Alt+KeyU" },
+  { id: "layers.search", category: "Layers", label: "Search / Filter Layers", defaultCombo: "Mod+KeyF" },
 
   // Selection
   { id: "selection.deselect", category: "Selection", label: "Deselect", defaultCombo: "Escape" },

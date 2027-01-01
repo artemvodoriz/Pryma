@@ -80,6 +80,24 @@ import { FxHubPanel } from "./FxHubPanel";
 import { collectNestedLayers } from "./bakeAdjustment";
 
 type DropPosition = "above" | "below" | "inside";
+type LayerTypeFilter = "raster" | "shape" | "text" | "smart" | "folder";
+
+interface FilterMatchSets {
+  visibleIds: Set<string>;
+  matchedIds: Set<string>;
+  matchedCloneIds: Set<string>;
+}
+
+const LAYER_TYPE_FILTER_OPTIONS: ReadonlyArray<{
+  id: LayerTypeFilter;
+  label: string;
+}> = [
+  { id: "raster", label: "Raster" },
+  { id: "shape", label: "Shape" },
+  { id: "text", label: "Text" },
+  { id: "smart", label: "Smart" },
+  { id: "folder", label: "Folder" },
+];
 
 interface RowMeta {
   node: DocumentNode;
@@ -126,6 +144,22 @@ export class LayersModule implements PrymaModule {
   private opacityInput!: HTMLInputElement;
   private blendModeSelect!: SelectDropdownHandle<BlendMode | "__mixed__">;
   private maskModeSelect!: SelectDropdownHandle<MaskMode | "__mixed__">;
+  private searchBtn!: HTMLButtonElement;
+  private searchBarEl!: HTMLElement;
+  private searchInput!: HTMLInputElement;
+  private searchClearBtn!: HTMLButtonElement;
+  private filterBtn!: HTMLButtonElement;
+  private filterPopoverEl: HTMLElement | null = null;
+  private filterOutsideHandler: ((e: PointerEvent) => void) | null = null;
+  private filterEscapeHandler: ((e: KeyboardEvent) => void) | null = null;
+  private searchOpen = false;
+  private searchQuery = "";
+  private readonly filterTypes = new Set<LayerTypeFilter>();
+  private filterHasFx = false;
+  private filterHasMask = false;
+  private readonly filterColorIndices = new Set<number>();
+  private filterNoColor = false;
+  private activeFilterSets: FilterMatchSets | null = null;
   private deleteBtn!: HTMLButtonElement;
 
   private pointerDrag: PointerDragState | null = null;
@@ -178,6 +212,7 @@ export class LayersModule implements PrymaModule {
 
   dispose(): void {
     this.closeContextMenu();
+    this.closeFilterPopover();
     this.fxHub?.dispose();
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -198,6 +233,18 @@ export class LayersModule implements PrymaModule {
 
     const actions = document.createElement("div");
     actions.className = "pryma-panel-actions";
+
+    this.searchBtn = document.createElement("button");
+    this.searchBtn.type = "button";
+    this.searchBtn.className = "pryma-icon-btn pryma-layers-search-toggle";
+    setIcon(this.searchBtn, "search");
+    this.searchBtn.title = "Search & Filter Layers (Cmd/Ctrl+F)";
+    this.searchBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.setSearchOpen(!this.searchOpen, true);
+    });
+    actions.appendChild(this.searchBtn);
+
     header.append(title, actions);
 
     const topToolbar = document.createElement("div");
@@ -295,6 +342,79 @@ export class LayersModule implements PrymaModule {
 
     fxToolbar.append(this.blendModeSelect.element, this.maskModeSelect.element);
 
+    this.searchBarEl = document.createElement("div");
+    this.searchBarEl.className = "pryma-layers-toolbar pryma-layers-search-bar";
+    this.searchBarEl.hidden = true;
+
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "pryma-layers-search-wrap";
+
+    const searchLeadIcon = document.createElement("span");
+    searchLeadIcon.className = "pryma-layers-search-icon";
+    setIcon(searchLeadIcon, "search");
+
+    this.searchInput = document.createElement("input");
+    this.searchInput.type = "text";
+    this.searchInput.className = "pryma-layers-search-input";
+    this.searchInput.placeholder = "Search layers...";
+    this.searchInput.spellcheck = false;
+    this.searchInput.autocomplete = "off";
+    this.searchInput.addEventListener("input", () => {
+      this.searchQuery = this.searchInput.value;
+      this.syncSearchControls();
+      this.renderTree();
+    });
+    this.searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.filterPopoverEl) {
+          this.closeFilterPopover();
+        } else if (this.searchQuery.length > 0) {
+          this.searchQuery = "";
+          this.searchInput.value = "";
+          this.syncSearchControls();
+          this.renderTree();
+        } else if (!this.isFilterActive()) {
+          this.setSearchOpen(false);
+        } else {
+          this.searchInput.blur();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        this.searchInput.blur();
+      }
+    });
+
+    this.searchClearBtn = document.createElement("button");
+    this.searchClearBtn.type = "button";
+    this.searchClearBtn.className = "pryma-layers-search-clear";
+    setIcon(this.searchClearBtn, "close");
+    this.searchClearBtn.title = "Clear search";
+    this.searchClearBtn.hidden = true;
+    this.searchClearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.searchQuery = "";
+      this.searchInput.value = "";
+      this.syncSearchControls();
+      this.renderTree();
+      this.searchInput.focus();
+    });
+
+    searchWrap.append(searchLeadIcon, this.searchInput, this.searchClearBtn);
+
+    this.filterBtn = document.createElement("button");
+    this.filterBtn.type = "button";
+    this.filterBtn.className = "pryma-icon-btn pryma-layers-filter-btn";
+    setIcon(this.filterBtn, "filter");
+    this.filterBtn.title = "Filter layers by type, FX, mask, or color";
+    this.filterBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleFilterPopover();
+    });
+
+    this.searchBarEl.append(searchWrap, this.filterBtn);
+
     this.treeEl = document.createElement("div");
     this.treeEl.className = "pryma-layers-tree";
     this.treeEl.addEventListener("click", (e) => {
@@ -336,7 +456,7 @@ export class LayersModule implements PrymaModule {
 
     footer.append(addLayerBtn, addFolderBtn, this.deleteBtn);
 
-    this.panelEl.append(header, topToolbar, fxToolbar, this.treeEl, footer);
+    this.panelEl.append(header, this.searchBarEl, topToolbar, fxToolbar, this.treeEl, footer);
     this.panelEl.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -364,6 +484,8 @@ export class LayersModule implements PrymaModule {
       this.hub.events.on("document:created", () => {
         this.soloTriggerNodeId = null;
         this.soloHiddenNodeIds.clear();
+        this.closeFilterPopover();
+        this.resetSearchAndFilters(false);
         refresh();
       }),
       this.hub.events.on("layer:added", refresh),
@@ -432,6 +554,9 @@ export class LayersModule implements PrymaModule {
       }),
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.renderTree();
+        if (this.filterPopoverEl) {
+          this.renderFilterPopoverContent(this.filterPopoverEl);
+        }
       }),
       this.hub.events.on("timeline:cels-selected", ({ layerIds, cloneCelIds }) => {
         if (this.isSyncingMultiSelection) return;
@@ -461,6 +586,17 @@ export class LayersModule implements PrymaModule {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.hub.doc.hasActiveDocument()) return;
+
+      if (
+        this.hub.hotkeys.matches(e, "layers.search") &&
+        (e.target === this.searchInput || !isInputFocused(e.target))
+      ) {
+        e.preventDefault();
+        this.hub.ui.openRightPanel("layers");
+        this.setSearchOpen(true, true);
+        return;
+      }
+
       if (isInputFocused(e.target)) return;
 
       if (this.hub.hotkeys.matches(e, "layers.new-layer")) {
@@ -1174,7 +1310,442 @@ export class LayersModule implements PrymaModule {
     this.visibleNodeOrder = [];
     this.rowMeta.clear();
     this.treeEl.innerHTML = "";
+
+    const filterSets = this.isFilterActive()
+      ? this.computeFilterMatchSets(state.nodes, state.timeline)
+      : null;
+    this.activeFilterSets = filterSets;
+    this.treeEl.classList.toggle("is-filter-active", filterSets !== null);
+
+    if (
+      filterSets &&
+      filterSets.visibleIds.size === 0 &&
+      filterSets.matchedCloneIds.size === 0
+    ) {
+      const empty = document.createElement("div");
+      empty.className = "pryma-layers-empty";
+
+      const msg = document.createElement("span");
+      msg.textContent = "No matching layers";
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "pryma-btn-compact";
+      resetBtn.textContent = "Reset filters";
+      resetBtn.addEventListener("click", () => this.resetSearchAndFilters(true));
+
+      empty.append(msg, resetBtn);
+      this.treeEl.appendChild(empty);
+      return;
+    }
+
     this.renderNodeList(state.nodes, null, [], state.activeNodeId);
+  }
+
+  private isFilterActive(): boolean {
+    return (
+      this.searchQuery.trim().length > 0 ||
+      this.filterTypes.size > 0 ||
+      this.filterHasFx ||
+      this.filterHasMask ||
+      this.filterColorIndices.size > 0 ||
+      this.filterNoColor
+    );
+  }
+
+  private hasNonTextFilter(): boolean {
+    return (
+      this.filterTypes.size > 0 ||
+      this.filterHasFx ||
+      this.filterHasMask ||
+      this.filterColorIndices.size > 0 ||
+      this.filterNoColor
+    );
+  }
+
+  private setSearchOpen(open: boolean, focusInput = false): void {
+    this.searchOpen = open;
+    this.searchBarEl.hidden = !open;
+    if (!open) {
+      this.closeFilterPopover();
+    }
+    this.syncSearchControls();
+    if (open && focusInput) {
+      requestAnimationFrame(() => {
+        this.searchInput.focus();
+        this.searchInput.select();
+      });
+    }
+  }
+
+  private syncSearchControls(): void {
+    const anyActive = this.isFilterActive();
+    const nonTextActive = this.hasNonTextFilter();
+    this.searchBtn.classList.toggle("is-active", this.searchOpen);
+    this.searchBtn.classList.toggle("has-active-filter", anyActive);
+    this.searchClearBtn.hidden = this.searchQuery.length === 0;
+    this.filterBtn.classList.toggle("is-active", this.filterPopoverEl !== null);
+    this.filterBtn.classList.toggle("has-active-filter", nonTextActive);
+  }
+
+  private resetSearchAndFilters(rerender: boolean): void {
+    this.searchQuery = "";
+    this.searchInput.value = "";
+    this.filterTypes.clear();
+    this.filterHasFx = false;
+    this.filterHasMask = false;
+    this.filterColorIndices.clear();
+    this.filterNoColor = false;
+    this.syncSearchControls();
+    if (this.filterPopoverEl) {
+      this.renderFilterPopoverContent(this.filterPopoverEl);
+    }
+    if (rerender) {
+      this.renderTree();
+    }
+  }
+
+  private getNodeTypeCategory(node: DocumentNode): LayerTypeFilter {
+    if (node.kind === "folder") return "folder";
+    if (isShapeLayer(node)) return "shape";
+    if (isTextLayer(node)) return "text";
+    if (isSmartObjectLayer(node)) return "smart";
+    return "raster";
+  }
+
+  private getNodeColorIndex(node: DocumentNode): number {
+    if (!node.color) return -1;
+    const resolved = resolveUiColor(node.color).toLowerCase();
+    return getUiColors().findIndex((c) => c.toLowerCase() === resolved);
+  }
+
+  private getNodeFxState(node: DocumentNode, timeline?: TimelineData): {
+    hasCustomBlend: boolean;
+    hasStackedFx: boolean;
+    hasActiveStackedFx: boolean;
+    hasStaticLevels: boolean;
+    hasAnimLevels: boolean;
+    hasStaticHsb: boolean;
+    hasAnimHsb: boolean;
+    hasCustomMask: boolean;
+    hasAnyFx: boolean;
+  } {
+    const defaultBlend: BlendMode =
+      node.kind === "folder" ? "pass-through" : "normal";
+    const hasCustomBlend = node.blendMode !== defaultBlend;
+    const tl =
+      timeline ??
+      (this.hub.doc.hasActiveDocument()
+        ? this.hub.doc.getState().timeline
+        : undefined);
+    const nodeTrack = tl ? findTrackAtNode(tl, node.id) : undefined;
+    const fxList = getNodeFxList(node);
+    const hasStackedFx = fxList.length > 0;
+    const hasActiveStackedFx = hasEnabledFx(node);
+    const hasStaticLevels = fxList.some((i) => i.kind === "levels");
+    const hasAnimLevels = Boolean(
+      nodeTrack?.levelsKeyframes?.some((k) => !isDefaultLevels(k.levels))
+    );
+    const hasStaticHsb = fxList.some((i) => i.kind === "hsb");
+    const hasAnimHsb = Boolean(
+      nodeTrack?.hsbKeyframes?.some((k) => !isDefaultHsb(k.hsb))
+    );
+    const hasCustomLevels = hasStaticLevels || hasAnimLevels;
+    const hasCustomHsb = hasStaticHsb || hasAnimHsb;
+    const hasCustomMask = node.maskMode !== "normal";
+    return {
+      hasCustomBlend,
+      hasStackedFx,
+      hasActiveStackedFx,
+      hasStaticLevels,
+      hasAnimLevels,
+      hasStaticHsb,
+      hasAnimHsb,
+      hasCustomMask,
+      hasAnyFx: hasCustomBlend || hasStackedFx || hasCustomLevels || hasCustomHsb,
+    };
+  }
+
+  private nodeMatchesFilter(
+    node: DocumentNode,
+    queryLower: string,
+    timeline: TimelineData
+  ): boolean {
+    if (queryLower && !node.name.toLowerCase().includes(queryLower)) {
+      return false;
+    }
+    if (
+      this.filterTypes.size > 0 &&
+      !this.filterTypes.has(this.getNodeTypeCategory(node))
+    ) {
+      return false;
+    }
+    if (this.filterHasFx && !this.getNodeFxState(node, timeline).hasAnyFx) {
+      return false;
+    }
+    if (this.filterHasMask && node.maskMode === "normal") {
+      return false;
+    }
+    if (this.filterColorIndices.size > 0 || this.filterNoColor) {
+      const idx = this.getNodeColorIndex(node);
+      const matchNone = this.filterNoColor && idx === -1;
+      const matchColor = idx !== -1 && this.filterColorIndices.has(idx);
+      if (!matchNone && !matchColor) return false;
+    }
+    return true;
+  }
+
+  private computeFilterMatchSets(
+    roots: DocumentNode[],
+    timeline: TimelineData
+  ): FilterMatchSets {
+    const queryLower = this.searchQuery.trim().toLowerCase();
+    const visibleIds = new Set<string>();
+    const matchedIds = new Set<string>();
+    const matchedCloneIds = new Set<string>();
+
+    const walk = (list: DocumentNode[]): boolean => {
+      let anyVisible = false;
+      for (const node of list) {
+        const selfMatch = this.nodeMatchesFilter(node, queryLower, timeline);
+        if (selfMatch) matchedIds.add(node.id);
+
+        let childVisible = false;
+        if (node.kind === "folder") {
+          if (walk(node.children)) childVisible = true;
+          if (node.isAnimated) {
+            const track = timeline.tracks.find((t) => t.nodeId === node.id);
+            if (track) {
+              for (const cel of track.cels) {
+                if (!cel.isClone) continue;
+                const src =
+                  node.children.find((c) => c.id === cel.layerId) ??
+                  this.hub.doc.findNode(cel.layerId);
+                if (src && this.nodeMatchesFilter(src, queryLower, timeline)) {
+                  matchedCloneIds.add(cel.id);
+                  childVisible = true;
+                }
+              }
+            }
+          }
+        }
+
+        if (selfMatch || childVisible) {
+          visibleIds.add(node.id);
+          anyVisible = true;
+        }
+      }
+      return anyVisible;
+    };
+
+    walk(roots);
+    return { visibleIds, matchedIds, matchedCloneIds };
+  }
+
+  private toggleFilterPopover(): void {
+    if (this.filterPopoverEl) {
+      this.closeFilterPopover();
+      return;
+    }
+
+    const pop = document.createElement("div");
+    pop.className = "pryma-context-menu pryma-layers-filter-popover";
+    pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+    pop.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    this.renderFilterPopoverContent(pop);
+    document.body.appendChild(pop);
+
+    const anchor = this.filterBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const left = Math.max(
+      8,
+      Math.min(anchor.right - popRect.width, window.innerWidth - popRect.width - 8)
+    );
+    const top = Math.max(
+      8,
+      Math.min(anchor.bottom + 4, window.innerHeight - popRect.height - 8)
+    );
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    this.filterOutsideHandler = (ev: PointerEvent) => {
+      if (
+        ev.target instanceof Node &&
+        !pop.contains(ev.target) &&
+        !this.filterBtn.contains(ev.target)
+      ) {
+        this.closeFilterPopover();
+      }
+    };
+    window.addEventListener("pointerdown", this.filterOutsideHandler, true);
+    this.filterEscapeHandler = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeFilterPopover();
+      }
+    };
+    window.addEventListener("keydown", this.filterEscapeHandler, true);
+    this.filterPopoverEl = pop;
+    this.syncSearchControls();
+  }
+
+  private closeFilterPopover(): void {
+    if (this.filterOutsideHandler) {
+      window.removeEventListener("pointerdown", this.filterOutsideHandler, true);
+      this.filterOutsideHandler = null;
+    }
+    if (this.filterEscapeHandler) {
+      window.removeEventListener("keydown", this.filterEscapeHandler, true);
+      this.filterEscapeHandler = null;
+    }
+    if (this.filterPopoverEl) {
+      this.filterPopoverEl.remove();
+      this.filterPopoverEl = null;
+    }
+    if (this.searchBtn && this.filterBtn) {
+      this.syncSearchControls();
+    }
+  }
+
+  private renderFilterPopoverContent(pop: HTMLElement): void {
+    pop.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "pryma-layers-filter-header";
+
+    const heading = document.createElement("span");
+    heading.className = "pryma-context-section-title";
+    heading.textContent = "Filter Layers";
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "pryma-btn-compact pryma-layers-filter-reset";
+    resetBtn.textContent = "Reset";
+    resetBtn.disabled = !this.isFilterActive();
+    resetBtn.addEventListener("click", () => {
+      this.resetSearchAndFilters(true);
+    });
+
+    header.append(heading, resetBtn);
+    pop.appendChild(header);
+
+    // Type section
+    const typeSection = document.createElement("div");
+    typeSection.className = "pryma-layers-filter-section";
+    const typeLabel = document.createElement("span");
+    typeLabel.className = "pryma-layers-filter-label";
+    typeLabel.textContent = "Type";
+    const typeChips = document.createElement("div");
+    typeChips.className = "pryma-layers-filter-chips";
+    for (const opt of LAYER_TYPE_FILTER_OPTIONS) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "pryma-btn-compact pryma-layers-filter-chip";
+      if (this.filterTypes.has(opt.id)) chip.classList.add("is-active");
+      chip.textContent = opt.label;
+      chip.addEventListener("click", () => {
+        if (this.filterTypes.has(opt.id)) {
+          this.filterTypes.delete(opt.id);
+        } else {
+          this.filterTypes.add(opt.id);
+        }
+        this.syncSearchControls();
+        this.renderFilterPopoverContent(pop);
+        this.renderTree();
+      });
+      typeChips.appendChild(chip);
+    }
+    typeSection.append(typeLabel, typeChips);
+    pop.appendChild(typeSection);
+
+    // Effects section
+    const fxSection = document.createElement("div");
+    fxSection.className = "pryma-layers-filter-section";
+    const fxLabel = document.createElement("span");
+    fxLabel.className = "pryma-layers-filter-label";
+    fxLabel.textContent = "Effects";
+    const fxChips = document.createElement("div");
+    fxChips.className = "pryma-layers-filter-chips";
+
+    const fxBtn = document.createElement("button");
+    fxBtn.type = "button";
+    fxBtn.className = "pryma-btn-compact pryma-layers-filter-chip";
+    if (this.filterHasFx) fxBtn.classList.add("is-active");
+    fxBtn.textContent = "Has FX";
+    fxBtn.addEventListener("click", () => {
+      this.filterHasFx = !this.filterHasFx;
+      this.syncSearchControls();
+      this.renderFilterPopoverContent(pop);
+      this.renderTree();
+    });
+
+    const maskBtn = document.createElement("button");
+    maskBtn.type = "button";
+    maskBtn.className = "pryma-btn-compact pryma-layers-filter-chip";
+    if (this.filterHasMask) maskBtn.classList.add("is-active");
+    maskBtn.textContent = "Has Mask";
+    maskBtn.addEventListener("click", () => {
+      this.filterHasMask = !this.filterHasMask;
+      this.syncSearchControls();
+      this.renderFilterPopoverContent(pop);
+      this.renderTree();
+    });
+
+    fxChips.append(fxBtn, maskBtn);
+    fxSection.append(fxLabel, fxChips);
+    pop.appendChild(fxSection);
+
+    // Color tag section
+    const colorSection = document.createElement("div");
+    colorSection.className = "pryma-layers-filter-section";
+    const colorLabelRow = document.createElement("div");
+    colorLabelRow.className = "pryma-layers-filter-label-row";
+    const colorLabel = document.createElement("span");
+    colorLabel.className = "pryma-layers-filter-label";
+    colorLabel.textContent = "Color Tag";
+    const noColorChip = document.createElement("button");
+    noColorChip.type = "button";
+    noColorChip.className = "pryma-btn-compact pryma-layers-filter-chip is-mini";
+    if (this.filterNoColor) noColorChip.classList.add("is-active");
+    noColorChip.textContent = "No Color";
+    noColorChip.addEventListener("click", () => {
+      this.filterNoColor = !this.filterNoColor;
+      this.syncSearchControls();
+      this.renderFilterPopoverContent(pop);
+      this.renderTree();
+    });
+    colorLabelRow.append(colorLabel, noColorChip);
+
+    const colorGrid = document.createElement("div");
+    colorGrid.className = "pryma-tab-color-grid";
+    const uiColors = getUiColors();
+    for (let i = 0; i < uiColors.length; i++) {
+      const hex = uiColors[i];
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "pryma-tab-color-swatch";
+      if (this.filterColorIndices.has(i)) swatch.classList.add("is-selected");
+      swatch.style.backgroundColor = hex;
+      swatch.title = `Filter color ${i + 1}`;
+      swatch.addEventListener("click", () => {
+        if (this.filterColorIndices.has(i)) {
+          this.filterColorIndices.delete(i);
+        } else {
+          this.filterColorIndices.add(i);
+        }
+        this.syncSearchControls();
+        this.renderFilterPopoverContent(pop);
+        this.renderTree();
+      });
+      colorGrid.appendChild(swatch);
+    }
+    colorSection.append(colorLabelRow, colorGrid);
+    pop.appendChild(colorSection);
   }
 
   private renderNodeList(
@@ -1248,9 +1819,18 @@ export class LayersModule implements PrymaModule {
       }
       pushOrderedCels();
 
-      for (let idx = 0; idx < entries.length; idx++) {
-        const entry = entries[idx];
-        const hasMoreSiblings = idx < entries.length - 1;
+      const filterSets = this.activeFilterSets;
+      const visibleEntries = filterSets
+        ? entries.filter((entry) =>
+            entry.kind === "clone"
+              ? filterSets.matchedCloneIds.has(entry.cel.id)
+              : filterSets.visibleIds.has(entry.node.id)
+          )
+        : entries;
+
+      for (let idx = 0; idx < visibleEntries.length; idx++) {
+        const entry = visibleEntries[idx];
+        const hasMoreSiblings = idx < visibleEntries.length - 1;
         if (entry.kind === "clone") {
           this.treeEl.appendChild(
             this.createCloneCelRow(
@@ -1281,14 +1861,22 @@ export class LayersModule implements PrymaModule {
     }
 
     // Top-most layers in render order appear first in the UI list
+    const filterSets = this.activeFilterSets;
+    const visibleIndices: number[] = [];
     for (let i = nodes.length - 1; i >= 0; i--) {
+      if (!filterSets || filterSets.visibleIds.has(nodes[i].id)) {
+        visibleIndices.push(i);
+      }
+    }
+    for (let idx = 0; idx < visibleIndices.length; idx++) {
+      const i = visibleIndices[idx];
       this.renderSingleNode(
         nodes,
         nodes[i],
         i,
         parentId,
         ancestorHasMore,
-        i > 0,
+        idx < visibleIndices.length - 1,
         activeId,
         inheritedModes,
         inheritedOwners,
@@ -1387,7 +1975,7 @@ export class LayersModule implements PrymaModule {
       );
       this.treeEl.appendChild(row);
 
-      if (node.kind === "folder" && node.expanded) {
+      if (node.kind === "folder" && (node.expanded || this.activeFilterSets !== null)) {
         const folderIsolated =
           node.blendMode !== "pass-through" || node.maskMode !== "normal";
         const folderOuterBelow = folderIsolated
@@ -1492,7 +2080,7 @@ export class LayersModule implements PrymaModule {
 
     if (parentId) {
       row.addEventListener("pointerdown", (e: PointerEvent) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || this.activeFilterSets !== null) return;
         const target = e.target as HTMLElement;
         if (target.closest("button, input")) return;
         this.pointerDrag = {
@@ -1537,6 +2125,9 @@ export class LayersModule implements PrymaModule {
     if (this.selectedIds.has(node.id)) row.classList.add("is-selected");
     if (!node.visible) row.classList.add("is-hidden");
     if (isMaskBase) row.classList.add("is-mask-base");
+    if (this.activeFilterSets && !this.activeFilterSets.matchedIds.has(node.id)) {
+      row.classList.add("is-filter-context");
+    }
 
     if (railModes.length > 0) {
       const shadows: string[] = [];
@@ -1636,7 +2227,8 @@ export class LayersModule implements PrymaModule {
 
     if (node.kind === "folder") {
       const hasChildren = node.children.length > 0;
-      const isExpandedWithChildren = hasChildren && node.expanded;
+      const isExpandedWithChildren =
+        hasChildren && (node.expanded || this.activeFilterSets !== null);
       const expBtn = document.createElement("button");
       expBtn.type = "button";
       expBtn.className = "pryma-folder-toggle";
@@ -1679,25 +2271,19 @@ export class LayersModule implements PrymaModule {
       row.appendChild(addCelBtn);
     }
 
-    const defaultBlend: BlendMode = node.kind === "folder" ? "pass-through" : "normal";
-    const hasCustomBlend = node.blendMode !== defaultBlend;
-    const nodeTrack = this.hub.doc.hasActiveDocument()
-      ? findTrackAtNode(this.hub.doc.getState().timeline, node.id)
-      : undefined;
+    const {
+      hasCustomBlend,
+      hasActiveStackedFx,
+      hasStaticLevels,
+      hasAnimLevels,
+      hasStaticHsb,
+      hasAnimHsb,
+      hasCustomMask,
+    } = this.getNodeFxState(node);
     const fxList = getNodeFxList(node);
     const hasStackedFx = fxList.length > 0;
-    const hasActiveStackedFx = hasEnabledFx(node);
-    const hasStaticLevels = fxList.some((i) => i.kind === "levels");
-    const hasAnimLevels = Boolean(
-      nodeTrack?.levelsKeyframes?.some((k) => !isDefaultLevels(k.levels))
-    );
-    const hasStaticHsb = fxList.some((i) => i.kind === "hsb");
-    const hasAnimHsb = Boolean(
-      nodeTrack?.hsbKeyframes?.some((k) => !isDefaultHsb(k.hsb))
-    );
     const hasCustomLevels = hasStaticLevels || hasAnimLevels;
     const hasCustomHsb = hasStaticHsb || hasAnimHsb;
-    const hasCustomMask = node.maskMode !== "normal";
 
     if (fxWarning) {
       const warnIcon = document.createElement("span");
@@ -1939,7 +2525,7 @@ export class LayersModule implements PrymaModule {
     });
 
     row.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.activeFilterSets !== null) return;
       const target = e.target as HTMLElement;
       if (target.closest("button, input")) return;
 
