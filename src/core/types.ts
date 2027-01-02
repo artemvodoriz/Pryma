@@ -393,6 +393,13 @@ export interface OnionSkinPrefs {
   colors: OnionSkinColorPreset;
 }
 
+export interface TimelineCustomRange {
+  /** 0-based inclusive start frame */
+  startFrame: number;
+  /** 0-based inclusive end frame */
+  endFrame: number;
+}
+
 export interface TimelineData {
   version: number;
   fps: number;
@@ -402,6 +409,8 @@ export interface TimelineData {
   tracks: TimelineTrack[];
   playRanges?: TimelinePlayRange[];
   activeRangeId?: string | null;
+  /** Built-in resizable "Custom" play range; cannot be deleted, renamed, or recolored */
+  customRange?: TimelineCustomRange;
 }
 
 export type UiColorScheme = "pastel" | "vivid" | "acid";

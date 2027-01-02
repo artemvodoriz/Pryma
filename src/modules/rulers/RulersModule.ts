@@ -210,6 +210,7 @@ export class RulersModule implements PrymaModule {
   private goldenRatioBadge!: HTMLElement;
   private readonly goldenModeBtns = new Map<GoldenGuideMode, HTMLButtonElement>();
   private popoverOpen = false;
+  private lastActiveTabId: string | null = null;
 
   private visible = true;
   private guidesVisible = true;
@@ -244,6 +245,7 @@ export class RulersModule implements PrymaModule {
 
   init(hub: PrymaHub): void {
     this.hub = hub;
+    this.lastActiveTabId = this.hub.doc.getActiveTabId();
     this.mountRulers();
     this.mountFloatingWidget();
     this.bindEvents();
@@ -964,7 +966,8 @@ export class RulersModule implements PrymaModule {
 
     this.popoverEl.append(title, tabsRow, form, goldenForm);
 
-    this.hub.ui.viewport.append(this.settingsBtn, this.popoverEl);
+    this.hub.ui.viewport.append(this.settingsBtn);
+    document.body.appendChild(this.popoverEl);
     this.setPopoverTab(this.popoverTab);
     this.syncSnapButtons();
     this.syncStyleButtons();
@@ -1319,10 +1322,33 @@ export class RulersModule implements PrymaModule {
     }
   }
 
+  private positionPopover(): void {
+    if (!this.popoverEl) return;
+    const vpRect = this.hub.ui.viewport.getBoundingClientRect();
+    if (vpRect.width === 0 && vpRect.height === 0) return;
+    const topOffset = this.visible ? RULER_SIZE + 8 : 8;
+    const isLeftHanded = this.hub.handedness === "left";
+    const topEdge = vpRect.top + topOffset + 38;
+    this.popoverEl.style.top = `${Math.round(topEdge)}px`;
+    if (isLeftHanded) {
+      this.popoverEl.style.left = "auto";
+      this.popoverEl.style.right = `${Math.round(window.innerWidth - vpRect.right + topOffset)}px`;
+    } else {
+      this.popoverEl.style.left = `${Math.round(vpRect.left + topOffset)}px`;
+      this.popoverEl.style.right = "auto";
+    }
+    // Allow popover to extend over the timeline dock to avoid clipping
+    const maxH = Math.max(160, window.innerHeight - topEdge - 12);
+    this.popoverEl.style.maxHeight = `${Math.round(maxH)}px`;
+  }
+
   private setPopoverOpen(open: boolean, restoreTool = true): void {
     if (this.popoverOpen === open) return;
     this.popoverOpen = open;
     this.popoverEl.style.display = open ? "flex" : "none";
+    if (open) {
+      this.positionPopover();
+    }
     this.settingsBtn.classList.toggle("is-active", open);
     if (open) {
       if (this.activeTool !== "move") {
@@ -1657,7 +1683,20 @@ export class RulersModule implements PrymaModule {
       });
     }
 
+    const onPopoverReposition = () => {
+      if (this.popoverOpen) {
+        this.positionPopover();
+      }
+    };
+    window.addEventListener("resize", onPopoverReposition);
+    const vpResizeObserver = new ResizeObserver(onPopoverReposition);
+    vpResizeObserver.observe(this.hub.ui.viewport);
+
     this.unsubscribers.push(
+      () => {
+        window.removeEventListener("resize", onPopoverReposition);
+        vpResizeObserver.disconnect();
+      },
       this.hub.events.on("settings:color-scheme-changed", () => {
         this.scheduleRender();
       }),
@@ -1711,7 +1750,16 @@ export class RulersModule implements PrymaModule {
         }
       }),
       this.hub.events.on("document:created", () => {
+        this.lastActiveTabId = this.hub.doc.getActiveTabId();
         this.loadFromDocument();
+      }),
+      this.hub.events.on("tabs:changed", ({ activeTabId }) => {
+        // Ignore metadata-only tab updates (e.g. dirty flag toggled on edit)
+        if (activeTabId === this.lastActiveTabId) return;
+        this.lastActiveTabId = activeTabId;
+        if (this.popoverOpen) {
+          this.setPopoverOpen(false, false);
+        }
       }),
       this.hub.events.on("golden-guide:changed", ({ settings, committed }) => {
         // Keep popover controls in sync when ViewportModule updates manual frame rect
@@ -2545,17 +2593,15 @@ export class RulersModule implements PrymaModule {
     const topOffset = this.visible ? RULER_SIZE + 8 : 8;
     const isLeftHanded = this.hub.handedness === "left";
     this.settingsBtn.style.top = `${topOffset}px`;
-    this.popoverEl.style.top = `${topOffset + 38}px`;
     if (isLeftHanded) {
       this.settingsBtn.style.left = "auto";
       this.settingsBtn.style.right = `${topOffset}px`;
-      this.popoverEl.style.left = "auto";
-      this.popoverEl.style.right = `${topOffset}px`;
     } else {
       this.settingsBtn.style.left = `${topOffset}px`;
       this.settingsBtn.style.right = "auto";
-      this.popoverEl.style.left = `${topOffset}px`;
-      this.popoverEl.style.right = "auto";
+    }
+    if (this.popoverOpen) {
+      this.positionPopover();
     }
 
     this.syncGuidesButton();

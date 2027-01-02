@@ -2,8 +2,11 @@ import {
   compositeNodeTree,
   computePlaybackEndFrame,
   createSegmentedToggle,
+  CUSTOM_PLAY_RANGE_ID,
   evaluateTimelineOverrides,
   hasTimelineAnimation,
+  resolveActivePlayRange,
+  resolveCustomPlayRange,
   resolveUiColor,
   setIcon,
   STORAGE_PREVIEW_PREFS_KEY,
@@ -748,6 +751,9 @@ export class PreviewModule implements PrymaModule {
     if (!tabId) return "follow";
     const source = this.tabRangeSource.get(tabId) ?? "follow";
     if (source !== "follow" && source !== "all") {
+      if (source === CUSTOM_PLAY_RANGE_ID) {
+        return source;
+      }
       const tl = this.hub.doc.getState().timeline;
       const exists = tl.playRanges?.some((r) => r.id === source);
       if (!exists) {
@@ -778,8 +784,10 @@ export class PreviewModule implements PrymaModule {
     const source = this.getCurrentRangeSource();
     if (source === "all") return null;
     if (source === "follow") {
-      if (!tl.activeRangeId) return null;
-      return tl.playRanges?.find((r) => r.id === tl.activeRangeId) ?? null;
+      return resolveActivePlayRange(tl);
+    }
+    if (source === CUSTOM_PLAY_RANGE_ID) {
+      return resolveCustomPlayRange(tl);
     }
     return tl.playRanges?.find((r) => r.id === source) ?? null;
   }
@@ -1089,9 +1097,8 @@ export class PreviewModule implements PrymaModule {
     const tl = this.hub.doc.getState().timeline;
     const ranges = tl.playRanges ?? [];
     const currentSource = this.getCurrentRangeSource();
-    const activeTlRange = tl.activeRangeId
-      ? ranges.find((r) => r.id === tl.activeRangeId) ?? null
-      : null;
+    const activeTlRange = resolveActivePlayRange(tl);
+    const defaultCustomRange = resolveCustomPlayRange(tl);
 
     const menu = document.createElement("div");
     menu.className = "pryma-context-menu pryma-preview-range-menu";
@@ -1144,6 +1151,12 @@ export class PreviewModule implements PrymaModule {
     );
     addOption("All Frames (Ignore Range)", currentSource === "all", () =>
       this.setCurrentRangeSource("all")
+    );
+    addOption(
+      `Custom (${defaultCustomRange.startFrame + 1}–${defaultCustomRange.endFrame + 1})`,
+      currentSource === CUSTOM_PLAY_RANGE_ID,
+      () => this.setCurrentRangeSource(CUSTOM_PLAY_RANGE_ID),
+      resolveUiColor(defaultCustomRange.color)
     );
 
     if (ranges.length > 0) {

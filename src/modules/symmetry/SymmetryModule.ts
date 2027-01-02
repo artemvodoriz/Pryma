@@ -476,15 +476,40 @@ export class SymmetryModule implements PrymaModule {
       this.tiledPageEl,
       this.viewPageEl
     );
-    this.hub.ui.viewport.append(this.fabBtn, this.popoverEl);
+    this.hub.ui.viewport.append(this.fabBtn);
+    document.body.appendChild(this.popoverEl);
     this.setPopoverTab(this.popoverTab);
     this.syncTiledUI();
     this.syncViewUI();
   }
 
+  private positionPopover(): void {
+    if (!this.popoverEl) return;
+    const vpRect = this.hub.ui.viewport.getBoundingClientRect();
+    if (vpRect.width === 0 && vpRect.height === 0) return;
+    const hasRulers = this.hub.ui.viewport.classList.contains("pryma-has-rulers");
+    const topOffset = hasRulers ? 26 : 8;
+    const isLeftHanded = this.hub.handedness === "left";
+    const topEdge = vpRect.top + topOffset + 38;
+    this.popoverEl.style.top = `${Math.round(topEdge)}px`;
+    if (isLeftHanded) {
+      this.popoverEl.style.left = "auto";
+      this.popoverEl.style.right = `${Math.round(window.innerWidth - vpRect.right + topOffset)}px`;
+    } else {
+      this.popoverEl.style.left = `${Math.round(vpRect.left + topOffset)}px`;
+      this.popoverEl.style.right = "auto";
+    }
+    // Allow popover to extend over the timeline dock to avoid clipping
+    const maxH = Math.max(160, window.innerHeight - topEdge - 12);
+    this.popoverEl.style.maxHeight = `${Math.round(maxH)}px`;
+  }
+
   private setPopoverOpen(open: boolean): void {
     this.popoverOpen = open;
     this.popoverEl.style.display = open ? "flex" : "none";
+    if (open) {
+      this.positionPopover();
+    }
     this.fabBtn.classList.toggle("is-active", open);
     this.syncFabIndicators();
   }
@@ -671,6 +696,19 @@ export class SymmetryModule implements PrymaModule {
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onWindowPointerDown, true);
+    const onPopoverReposition = () => {
+      if (this.popoverOpen) {
+        this.positionPopover();
+      }
+    };
+    window.addEventListener("resize", onPopoverReposition);
+    const vpResizeObserver = new ResizeObserver(onPopoverReposition);
+    vpResizeObserver.observe(this.hub.ui.viewport);
+    const vpClassObserver = new MutationObserver(onPopoverReposition);
+    vpClassObserver.observe(this.hub.ui.viewport, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
 
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       let unlisten: (() => void) | null = null;
@@ -695,6 +733,12 @@ export class SymmetryModule implements PrymaModule {
     this.unsubscribers.push(
       () => window.removeEventListener("keydown", onKeyDown, true),
       () => window.removeEventListener("pointerdown", onWindowPointerDown, true),
+      () => {
+        window.removeEventListener("resize", onPopoverReposition);
+        vpResizeObserver.disconnect();
+        vpClassObserver.disconnect();
+      },
+      this.hub.events.on("settings:handedness-changed", onPopoverReposition),
       this.hub.events.on("tool:changed", ({ toolId }) => {
         this.activeTool = toolId;
       }),

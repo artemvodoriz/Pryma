@@ -27,8 +27,10 @@ import {
 import {
   attachLabelScrub,
   createDefaultEaseSide,
+  CUSTOM_PLAY_RANGE_ID,
   DEFAULT_HSB,
   DEFAULT_LEVELS,
+  DEFAULT_PLAY_RANGE_COLOR,
   evaluateHsbAtFrame,
   evaluateLevelsAtFrame,
   evaluateOpacityAtFrame,
@@ -38,6 +40,8 @@ import {
   isInputFocused,
   isSmartObjectLayer,
   lockEwResizeCursor,
+  resolveActivePlayRange,
+  resolveCustomPlayRange,
   resolveSmartObjectFrameBounds,
   resolveUiColor,
   setIcon,
@@ -1887,9 +1891,7 @@ export class TimelineModule implements PrymaModule {
       this.stopPlayback(false);
     }
     const tl = this.getTimelineData();
-    const activeRange = tl.activeRangeId
-      ? tl.playRanges?.find((r) => r.id === tl.activeRangeId)
-      : undefined;
+    const activeRange = resolveActivePlayRange(tl);
     if (activeRange) {
       const start = Math.max(0, activeRange.startFrame);
       const end = Math.max(start, activeRange.endFrame);
@@ -2255,9 +2257,7 @@ export class TimelineModule implements PrymaModule {
   }
 
   private getActivePlayRangeBounds(tl: TimelineData): { start: number; end: number } {
-    const active = tl.activeRangeId
-      ? tl.playRanges?.find((r) => r.id === tl.activeRangeId)
-      : undefined;
+    const active = resolveActivePlayRange(tl);
     if (active) {
       const start = Math.max(0, active.startFrame);
       const end = Math.max(start, active.endFrame);
@@ -2606,8 +2606,8 @@ export class TimelineModule implements PrymaModule {
     this.syncTransportButtons();
     if (returnToStart && this.hub.doc.hasActiveDocument()) {
       const tl = this.getTimelineData();
-      // Custom play ranges always stop in place; only the default "All" mode returns to start
-      if (!tl.activeRangeId) {
+      // Built-in Custom and user play ranges always stop in place; only "None" returns to start
+      if (!resolveActivePlayRange(tl)) {
         const { start, end } = this.getActivePlayRangeBounds(tl);
         if (this.playReturnFrame >= start && this.playReturnFrame <= end) {
           this.goToFrame(this.playReturnFrame);
@@ -2871,25 +2871,31 @@ export class TimelineModule implements PrymaModule {
       name: "None",
       startFrame: 0,
       endFrame: maxEndFrame,
-      color: "#71717a",
+      color: DEFAULT_PLAY_RANGE_COLOR,
     };
+    const defaultCustomRange = resolveCustomPlayRange(tl);
 
-    const customRanges = tl.playRanges ?? [];
-    const activeCustom = tl.activeRangeId
-      ? customRanges.find((r) => r.id === tl.activeRangeId)
-      : undefined;
+    const userRanges = tl.playRanges ?? [];
+    const activeRange = resolveActivePlayRange(tl);
 
-    const allTopRanges: TimelinePlayRange[] = [allRange, ...customRanges];
+    const allTopRanges: TimelinePlayRange[] = [
+      allRange,
+      defaultCustomRange,
+      ...userRanges,
+    ];
 
     // 1. Top tier: static range tabs in non-scrolling header bar
     let suppressTabClick = false;
     const topTabEls: Array<{ id: string; el: HTMLElement }> = [];
+    const isBuiltinId = (id: string) =>
+      id === "__all__" || id === CUSTOM_PLAY_RANGE_ID;
 
     for (let idx = 0; idx < allTopRanges.length; idx++) {
       const r = allTopRanges[idx];
+      const isBuiltin = isBuiltinId(r.id);
       const isTabActive =
-        (r.id === "__all__" && !activeCustom) ||
-        (activeCustom !== undefined && r.id === activeCustom.id);
+        (r.id === "__all__" && !activeRange) ||
+        (activeRange !== null && r.id === activeRange.id);
       const displayName = r.name.slice(0, MAX_PLAY_RANGE_NAME_LENGTH);
 
       const tab = document.createElement("div");
@@ -2899,7 +2905,9 @@ export class TimelineModule implements PrymaModule {
       tab.title =
         r.id === "__all__"
           ? "No active play range (full timeline)"
-          : `${r.name} (${r.startFrame + 1}–${r.endFrame + 1}) — Click to activate, drag to reorder`;
+          : r.id === CUSTOM_PLAY_RANGE_ID
+            ? `Custom (${r.startFrame + 1}–${r.endFrame + 1}) — Click to activate`
+            : `${r.name} (${r.startFrame + 1}–${r.endFrame + 1}) — Click to activate, drag to reorder`;
 
       if (r.linkedNodeId || r.locked) {
         const iconSpan = document.createElement("span");
@@ -2915,14 +2923,14 @@ export class TimelineModule implements PrymaModule {
 
       topTabEls.push({ id: r.id, el: tab });
 
-      if (r.id !== "__all__") {
+      if (!isBuiltin) {
         tab.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
           const startX = e.clientX;
           let dragging = false;
           const customCenters = topTabEls
-            .filter((t) => t.id !== "__all__")
+            .filter((t) => !isBuiltinId(t.id))
             .map((t) => {
               const rect = t.el.getBoundingClientRect();
               return { id: t.id, centerX: rect.left + rect.width / 2 };
@@ -2984,7 +2992,7 @@ export class TimelineModule implements PrymaModule {
         this.setActivePlayRange(r.id === "__all__" ? null : r.id);
       });
 
-      if (r.id !== "__all__") {
+      if (!isBuiltin) {
         tab.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -2995,27 +3003,29 @@ export class TimelineModule implements PrymaModule {
       this.rangeTabsBarEl.appendChild(tab);
     }
 
-    // 2. Active range bar inside the ranges strip (handles on edges + drag body to move)
-    if (activeCustom) {
-      const startX = Math.max(0, activeCustom.startFrame * CELL_WIDTH);
+    // 2. Active range bar inside the ranges strip (handles on edges + drag body to move for user ranges)
+    if (activeRange) {
+      const startX = Math.max(0, activeRange.startFrame * CELL_WIDTH);
       const spanW = Math.max(
         CELL_WIDTH,
-        (activeCustom.endFrame - activeCustom.startFrame + 1) * CELL_WIDTH
+        (activeRange.endFrame - activeRange.startFrame + 1) * CELL_WIDTH
       );
-      const isEditable = !activeCustom.linkedNodeId && !activeCustom.locked;
+      const isDefaultCustom = activeRange.id === CUSTOM_PLAY_RANGE_ID;
+      const isEditable =
+        isDefaultCustom || (!activeRange.linkedNodeId && !activeRange.locked);
 
       const activeBar = document.createElement("div");
       activeBar.className = `pryma-timeline-range-active${isEditable ? "" : " is-locked"}`;
       activeBar.style.left = `${startX}px`;
       activeBar.style.width = `${spanW}px`;
-      activeBar.style.setProperty("--range-color", resolveUiColor(activeCustom.color));
+      activeBar.style.setProperty("--range-color", resolveUiColor(activeRange.color));
       activeBar.title = isEditable
-        ? `${activeCustom.name} (${activeCustom.startFrame + 1}–${activeCustom.endFrame + 1}) — Drag to move, drag edges to resize`
-        : `${activeCustom.name} (${activeCustom.startFrame + 1}–${activeCustom.endFrame + 1})`;
+        ? `${activeRange.name} (${activeRange.startFrame + 1}–${activeRange.endFrame + 1}) — Drag to move, drag edges to resize`
+        : `${activeRange.name} (${activeRange.startFrame + 1}–${activeRange.endFrame + 1})`;
 
       const activeLen = Math.max(
         1,
-        activeCustom.endFrame - activeCustom.startFrame + 1
+        activeRange.endFrame - activeRange.startFrame + 1
       );
       const textEl = document.createElement("span");
       textEl.className = "pryma-timeline-range-bar-label";
@@ -3027,28 +3037,28 @@ export class TimelineModule implements PrymaModule {
         e.preventDefault();
         e.stopPropagation();
         if (!isEditable) return;
-        this.beginMoveRange(activeCustom, e.clientX);
+        this.beginMoveRange(activeRange, e.clientX);
       });
 
       if (isEditable) {
         const leftHandle = document.createElement("div");
         leftHandle.className = "pryma-timeline-range-handle is-left";
-        leftHandle.title = `Start: frame ${activeCustom.startFrame + 1} — Drag to adjust start`;
+        leftHandle.title = `Start: frame ${activeRange.startFrame + 1} — Drag to adjust start`;
         leftHandle.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.preventDefault();
           e.stopPropagation();
-          this.beginResizeRange(activeCustom, "left", e.clientX);
+          this.beginResizeRange(activeRange, "left", e.clientX);
         });
 
         const rightHandle = document.createElement("div");
         rightHandle.className = "pryma-timeline-range-handle is-right";
-        rightHandle.title = `End: frame ${activeCustom.endFrame + 1} — Drag to adjust end`;
+        rightHandle.title = `End: frame ${activeRange.endFrame + 1} — Drag to adjust end`;
         rightHandle.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.preventDefault();
           e.stopPropagation();
-          this.beginResizeRange(activeCustom, "right", e.clientX);
+          this.beginResizeRange(activeRange, "right", e.clientX);
         });
 
         activeBar.append(leftHandle, rightHandle);
@@ -3059,22 +3069,49 @@ export class TimelineModule implements PrymaModule {
   }
 
   private beginMoveRange(range: TimelinePlayRange, startClientX: number): void {
-    const origStart = range.startFrame;
-    const origEnd = range.endFrame;
+    const tl = this.getTimelineData();
+    const isDefaultCustom = range.id === CUSTOM_PLAY_RANGE_ID;
+    const before = isDefaultCustom ? cloneTimelineData(tl) : null;
+    const hadCustomRange = Boolean(tl.customRange);
+
+    if (isDefaultCustom && !tl.customRange) {
+      tl.customRange = {
+        startFrame: range.startFrame,
+        endFrame: range.endFrame,
+      };
+    }
+
+    const targetBounds = isDefaultCustom ? tl.customRange! : range;
+    const origStart = targetBounds.startFrame;
+    const origEnd = targetBounds.endFrame;
     const span = Math.max(0, origEnd - origStart);
-    const maxFrame = computeTimelineMaxFrame(this.getTimelineData()) - 1;
+    const maxFrame = computeTimelineMaxFrame(tl) - 1;
 
     const onMove = (ev: PointerEvent) => {
       const df = Math.round((ev.clientX - startClientX) / CELL_WIDTH);
       const nextStart = Math.max(0, Math.min(maxFrame - span, origStart + df));
-      range.startFrame = nextStart;
-      range.endFrame = nextStart + span;
+      targetBounds.startFrame = nextStart;
+      targetBounds.endFrame = nextStart + span;
       this.syncAndRender();
     };
 
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      const changed =
+        targetBounds.startFrame !== origStart ||
+        targetBounds.endFrame !== origEnd;
+      if (isDefaultCustom && !changed && !hadCustomRange) {
+        delete tl.customRange;
+        return;
+      }
+      if (isDefaultCustom && changed && before) {
+        this.pushTimelineCommand(
+          "Timeline: Move Play Range",
+          before,
+          cloneTimelineData(tl)
+        );
+      }
       this.hub.doc.markDirty();
     };
 
@@ -3087,39 +3124,34 @@ export class TimelineModule implements PrymaModule {
     side: "left" | "right",
     startClientX: number
   ): void {
-    let targetRange = range;
-    if (range.id === "__all__") {
-      // Dragging All's handles spawns a new custom range so All stays dynamic
-      const tl = this.getTimelineData();
-      const list = tl.playRanges ?? (tl.playRanges = []);
-      const uiCols = getUiColors();
-      const palette = [uiCols[4], uiCols[3], uiCols[1], uiCols[6], uiCols[0]];
-      targetRange = {
-        id: crypto.randomUUID(),
-        name: `Range ${list.length + 1}`,
+    const tl = this.getTimelineData();
+    const isDefaultCustom = range.id === CUSTOM_PLAY_RANGE_ID;
+    const before = isDefaultCustom ? cloneTimelineData(tl) : null;
+    const hadCustomRange = Boolean(tl.customRange);
+
+    if (isDefaultCustom && !tl.customRange) {
+      tl.customRange = {
         startFrame: range.startFrame,
         endFrame: range.endFrame,
-        color: palette[list.length % palette.length],
       };
-      list.push(targetRange);
-      tl.activeRangeId = targetRange.id;
     }
 
-    if (targetRange.linkedNodeId) {
+    const targetBounds = isDefaultCustom ? tl.customRange! : range;
+    if (!isDefaultCustom && range.linkedNodeId) {
       // Manual handle drag detaches the range from automatic track tracking
-      delete targetRange.linkedNodeId;
+      delete range.linkedNodeId;
     }
 
-    const origStart = targetRange.startFrame;
-    const origEnd = targetRange.endFrame;
-    const maxFrame = computeTimelineMaxFrame(this.getTimelineData()) - 1;
+    const origStart = targetBounds.startFrame;
+    const origEnd = targetBounds.endFrame;
+    const maxFrame = computeTimelineMaxFrame(tl) - 1;
 
     const onMove = (ev: PointerEvent) => {
       const df = Math.round((ev.clientX - startClientX) / CELL_WIDTH);
       if (side === "left") {
-        targetRange.startFrame = Math.max(0, Math.min(origEnd - 1, origStart + df));
+        targetBounds.startFrame = Math.max(0, Math.min(origEnd - 1, origStart + df));
       } else {
-        targetRange.endFrame = Math.max(origStart + 1, Math.min(maxFrame, origEnd + df));
+        targetBounds.endFrame = Math.max(origStart + 1, Math.min(maxFrame, origEnd + df));
       }
       this.syncAndRender();
     };
@@ -3127,6 +3159,20 @@ export class TimelineModule implements PrymaModule {
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      const changed =
+        targetBounds.startFrame !== origStart ||
+        targetBounds.endFrame !== origEnd;
+      if (isDefaultCustom && !changed && !hadCustomRange) {
+        delete tl.customRange;
+        return;
+      }
+      if (isDefaultCustom && changed && before) {
+        this.pushTimelineCommand(
+          "Timeline: Resize Play Range",
+          before,
+          cloneTimelineData(tl)
+        );
+      }
       this.hub.doc.markDirty();
     };
 
@@ -3156,9 +3202,7 @@ export class TimelineModule implements PrymaModule {
   }
 
   private syncRangeButton(tl: TimelineData): void {
-    const active = tl.activeRangeId
-      ? tl.playRanges?.find((r) => r.id === tl.activeRangeId)
-      : undefined;
+    const active = resolveActivePlayRange(tl);
     if (active) {
       const len = Math.max(1, active.endFrame - active.startFrame + 1);
       this.rangeSelectBtn.textContent = `${active.name} (${len}f) ▾`;
@@ -3203,15 +3247,13 @@ export class TimelineModule implements PrymaModule {
     if (!this.hub.doc.hasActiveDocument()) return;
     const tl = this.getTimelineData();
     tl.activeRangeId = rangeId;
-    if (rangeId) {
-      const r = tl.playRanges?.find((item) => item.id === rangeId);
-      if (r) {
-        if (r.linkedNodeId && this.hub.doc.findNode(r.linkedNodeId)) {
-          this.hub.doc.setActiveNode(r.linkedNodeId);
-        }
-        if (tl.currentFrame < r.startFrame || tl.currentFrame > r.endFrame) {
-          this.goToFrame(r.startFrame);
-        }
+    const r = resolveActivePlayRange(tl);
+    if (r) {
+      if (r.linkedNodeId && this.hub.doc.findNode(r.linkedNodeId)) {
+        this.hub.doc.setActiveNode(r.linkedNodeId);
+      }
+      if (tl.currentFrame < r.startFrame || tl.currentFrame > r.endFrame) {
+        this.goToFrame(r.startFrame);
       }
     }
     this.hub.doc.markDirty();
@@ -3282,7 +3324,14 @@ export class TimelineModule implements PrymaModule {
       menu.appendChild(row);
     };
 
+    const defaultCustomRange = resolveCustomPlayRange(tl);
     addOpt("None", !tl.activeRangeId, () => this.setActivePlayRange(null));
+    addOpt(
+      `Custom (${defaultCustomRange.startFrame + 1}–${defaultCustomRange.endFrame + 1})`,
+      tl.activeRangeId === CUSTOM_PLAY_RANGE_ID,
+      () => this.setActivePlayRange(CUSTOM_PLAY_RANGE_ID),
+      resolveUiColor(defaultCustomRange.color)
+    );
 
     if (ranges.length > 0) {
       const div = document.createElement("div");
@@ -3684,6 +3733,7 @@ export class TimelineModule implements PrymaModule {
   }
 
   private deletePlayRange(rangeId: string): void {
+    if (rangeId === CUSTOM_PLAY_RANGE_ID) return;
     const before = cloneTimelineData(this.getTimelineData());
     const after = cloneTimelineData(before);
     after.playRanges = (after.playRanges ?? []).filter((r) => r.id !== rangeId);
@@ -4428,22 +4478,20 @@ export class TimelineModule implements PrymaModule {
   }
 
   private syncRangeHighlight(tlData: TimelineData): void {
-    const activeCustom = tlData.activeRangeId
-      ? tlData.playRanges?.find((r) => r.id === tlData.activeRangeId)
-      : undefined;
+    const activeRange = resolveActivePlayRange(tlData);
 
-    if (!activeCustom) {
+    if (!activeRange) {
       this.rulerRangeHighlightEl.style.display = "none";
       this.rangeHighlightEl.style.display = "none";
       return;
     }
 
-    const startX = Math.max(0, activeCustom.startFrame * CELL_WIDTH);
+    const startX = Math.max(0, activeRange.startFrame * CELL_WIDTH);
     const spanW = Math.max(
       CELL_WIDTH,
-      (activeCustom.endFrame - activeCustom.startFrame + 1) * CELL_WIDTH
+      (activeRange.endFrame - activeRange.startFrame + 1) * CELL_WIDTH
     );
-    const rangeColor = resolveUiColor(activeCustom.color);
+    const rangeColor = resolveUiColor(activeRange.color);
     for (const el of [this.rulerRangeHighlightEl, this.rangeHighlightEl]) {
       el.style.display = "block";
       el.style.left = `${startX}px`;

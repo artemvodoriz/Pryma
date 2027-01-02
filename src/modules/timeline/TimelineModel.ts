@@ -60,6 +60,9 @@ export function computeTimelineMaxFrame(data: TimelineData): number {
       if (key.frame + 1 > maxEnd) maxEnd = key.frame + 1;
     }
   }
+  if (data.customRange && data.customRange.endFrame + 1 > maxEnd) {
+    maxEnd = data.customRange.endFrame + 1;
+  }
   if (data.playRanges) {
     for (const range of data.playRanges) {
       if (range.endFrame + 1 > maxEnd) maxEnd = range.endFrame + 1;

@@ -95,6 +95,7 @@ import {
   normalizeTiledMode,
   normalizeTiledOpacity,
   resizeGoldenGuideRect,
+  resolveActivePlayRange,
   resolveExportCropZoneRect,
   resolveGoldenGuideRect,
   resolveGoldenOrientation,
@@ -5905,9 +5906,7 @@ export class ViewportModule implements PrymaModule {
               : [-1, 1];
         const colorPair = ONION_SKIN_COLOR_PAIRS[this.onionColors];
         const dst = this.onionTintedBuffer;
-        const activeRange = tl.activeRangeId
-          ? tl.playRanges?.find((r) => r.id === tl.activeRangeId)
-          : undefined;
+        const activeRange = resolveActivePlayRange(tl);
         const wrapRange =
           activeRange &&
           activeRange.endFrame > activeRange.startFrame &&

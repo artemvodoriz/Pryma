@@ -6099,6 +6099,7 @@ export class ToolsModule implements PrymaModule {
     return {
       ...data,
       playRanges: data.playRanges?.map((r) => ({ ...r })),
+      ...(data.customRange ? { customRange: { ...data.customRange } } : {}),
       tracks: data.tracks.map((t) => ({
         ...t,
         cels: t.cels.map((c) => ({ ...c })),

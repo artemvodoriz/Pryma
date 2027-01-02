@@ -7,6 +7,7 @@ import type {
   TimelineHsbKey,
   TimelineLevelsKey,
   TimelineOpacityKey,
+  TimelinePlayRange,
   TimelineSmartTransformKey,
   TimelineTrack,
   TimelineTransformKey,
@@ -423,6 +424,48 @@ export function evaluateTimelineOverrides(
 }
 
 export const MIN_TIMELINE_FRAMES = 24;
+export const DEFAULT_PLAY_RANGE_COLOR = "#71717a";
+export const CUSTOM_PLAY_RANGE_ID = "__custom__";
+
+/**
+ * Resolves the built-in resizable "Custom" play range.
+ * Falls back to the full playback span (at least 2 frames) until resized.
+ */
+export function resolveCustomPlayRange(data: TimelineData): TimelinePlayRange {
+  if (data.customRange) {
+    const start = Math.max(0, Math.round(data.customRange.startFrame));
+    const end = Math.max(start + 1, Math.round(data.customRange.endFrame));
+    return {
+      id: CUSTOM_PLAY_RANGE_ID,
+      name: "Custom",
+      startFrame: start,
+      endFrame: end,
+      color: DEFAULT_PLAY_RANGE_COLOR,
+    };
+  }
+  const maxEnd = Math.max(1, computePlaybackEndFrame(data) - 1);
+  return {
+    id: CUSTOM_PLAY_RANGE_ID,
+    name: "Custom",
+    startFrame: 0,
+    endFrame: maxEnd,
+    color: DEFAULT_PLAY_RANGE_COLOR,
+  };
+}
+
+/**
+ * Resolves the currently active play range (built-in "Custom" or user range).
+ * Returns null when "None" is active or when activeRangeId points to a missing range.
+ */
+export function resolveActivePlayRange(
+  data: TimelineData
+): TimelinePlayRange | null {
+  if (!data.activeRangeId) return null;
+  if (data.activeRangeId === CUSTOM_PLAY_RANGE_ID) {
+    return resolveCustomPlayRange(data);
+  }
+  return data.playRanges?.find((r) => r.id === data.activeRangeId) ?? null;
+}
 
 /**
  * Computes the last active frame (exclusive) across all timeline tracks, cels,
@@ -567,6 +610,7 @@ export function cloneTimelineData(data: TimelineData): TimelineData {
       ? data.playRanges.map((r) => ({ ...r }))
       : [],
     activeRangeId: data.activeRangeId ?? null,
+    ...(data.customRange ? { customRange: { ...data.customRange } } : {}),
   };
 }
 

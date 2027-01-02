@@ -972,6 +972,21 @@ function normalizeTimelineData(raw?: Partial<TimelineData>): TimelineData {
         })
       : [],
     activeRangeId: typeof raw?.activeRangeId === "string" ? raw.activeRangeId : null,
+    ...(raw?.customRange && typeof raw.customRange === "object"
+      ? {
+          customRange: (() => {
+            const start = Math.max(
+              0,
+              Math.round(Number(raw.customRange.startFrame) || 0)
+            );
+            const end = Math.max(
+              start + 1,
+              Math.round(Number(raw.customRange.endFrame) || 0)
+            );
+            return { startFrame: start, endFrame: end };
+          })(),
+        }
+      : {}),
   };
 }
 

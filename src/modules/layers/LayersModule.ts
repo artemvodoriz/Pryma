@@ -797,6 +797,7 @@ export class LayersModule implements PrymaModule {
         ...beforeTl,
         tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
         playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+        ...(beforeTl.customRange ? { customRange: { ...beforeTl.customRange } } : {}),
       };
       const afterSnap: TimelineData = {
         ...beforeTl,
@@ -807,6 +808,7 @@ export class LayersModule implements PrymaModule {
             .map((c) => ({ ...c })),
         })),
         playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+        ...(beforeTl.customRange ? { customRange: { ...beforeTl.customRange } } : {}),
       };
       let maxFrame = 1;
       for (const t of afterSnap.tracks) {
@@ -1132,6 +1134,7 @@ export class LayersModule implements PrymaModule {
     return {
       ...src,
       playRanges: src.playRanges?.map((r) => ({ ...r })),
+      ...(src.customRange ? { customRange: { ...src.customRange } } : {}),
       tracks: src.tracks.map((t) => ({
         ...this.cloneTimelineTrack(t),
         keyframes: t.keyframes.map((k) => ({
@@ -2974,6 +2977,7 @@ export class LayersModule implements PrymaModule {
       ...beforeTl,
       tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
       playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+      ...(beforeTl.customRange ? { customRange: { ...beforeTl.customRange } } : {}),
     };
 
     const srcTrack = afterTl.tracks.find((t) => t.nodeId === srcFolderId);
@@ -3056,6 +3060,7 @@ export class LayersModule implements PrymaModule {
       ...beforeTl,
       tracks: beforeTl.tracks.map((t) => this.cloneTimelineTrack(t)),
       playRanges: beforeTl.playRanges?.map((r) => ({ ...r })),
+      ...(beforeTl.customRange ? { customRange: { ...beforeTl.customRange } } : {}),
     };
 
     const cmd: Command = {

@@ -3513,18 +3513,6 @@ input[type="number"]::-webkit-outer-spin-button {
   left: 68px;
 }
 
-.pryma-draw-mode-popover {
-  top: 46px;
-  left: 8px;
-  max-height: calc(100vh - 96px);
-  overflow-y: auto;
-}
-
-.pryma-has-rulers .pryma-draw-mode-popover {
-  top: 64px;
-  left: 26px;
-}
-
 .pryma-timeline-fab {
   bottom: 8px;
   left: 8px;
@@ -3534,8 +3522,9 @@ input[type="number"]::-webkit-outer-spin-button {
   left: 26px;
 }
 
+/* Mounted on document.body (position: fixed) so popovers render above the timeline dock */
 .pryma-ruler-popover {
-  position: absolute;
+  position: fixed;
   z-index: 60;
   width: 280px;
   box-sizing: border-box;
@@ -3547,6 +3536,7 @@ input[type="number"]::-webkit-outer-spin-button {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
 }
 
 .pryma-ruler-popover-title {
@@ -8045,16 +8035,6 @@ body.pryma-cursor-grabbing * {
 .pryma-shell.is-left-handed .pryma-has-rulers .pryma-mode-badges {
   left: auto;
   right: 110px;
-}
-
-.pryma-shell.is-left-handed .pryma-draw-mode-popover {
-  left: auto;
-  right: 8px;
-}
-
-.pryma-shell.is-left-handed .pryma-has-rulers .pryma-draw-mode-popover {
-  left: auto;
-  right: 26px;
 }
 
 .pryma-shell.is-left-handed .pryma-dp-fab {
