@@ -4,6 +4,44 @@ All notable changes to **Pryma** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2027-01-02
+
+### English
+
+#### Added
+- **Layers search & filters (`Cmd/Ctrl+F`):** filter layers by type, effects, mask, and color.
+- **Adaptive Outline:** palette modes, corner styles (`Round`, `Sharp`, `Smart 90°`), and directional lighting.
+- **Flip View & canvas actions:** flip the view (`F` / `Shift+F`), flip or rotate the canvas, `Trim Transparent Pixels`, and quick selection flip (`Shift+H` / `Shift+V`).
+- **`Custom` timeline range:** a built-in draggable and resizable range synced with `Preview` and `Onion Skin`.
+- **Mode badges & `Ctrl+Tab`:** quick toggles for active `Symmetry`, `Tiled`, and `Flip View` modes, plus tab switching with `Ctrl+Tab`.
+
+#### Changed
+- **New top bar:** unified titlebar with native OS buttons, active-tab glow, and a horizontal right-panel icon strip.
+- **Crop aspect lock:** lock proportions while cropping (`Esc` to revert).
+- **Layers & timeline:** clearer separation between active frame and selected layers, and unified layer insertion and undo.
+
+#### Fixed
+- `Rulers & Guides` and `Draw Assist` now open above the timeline.
+- Fixed notches in shape outlines and a Linux build error.
+
+### Українською
+
+#### Додано
+- **Пошук і фільтри шарів (`Cmd/Ctrl+F`):** за типом, ефектами, маскою та кольором.
+- **Адаптивний `Outline`:** вибір палітри, стилі кутів (`Round`, `Sharp`, `Smart 90°`) та напрямлене освітлення.
+- **`Flip View` і дії з полотном:** віддзеркалення перегляду (`F` / `Shift+F`), фліп і поворот полотна, `Trim Transparent Pixels` та швидкий фліп виділення (`Shift+H` / `Shift+V`).
+- **Діапазон `Custom` на таймлайні:** вбудований діапазон, який можна рухати й тягнути за краї; працює з `Preview` та `Onion Skin`.
+- **Індикатори режимів і `Ctrl+Tab`:** швидке вимкнення `Symmetry`, `Tiled` і `Flip View`, плюс перемикання вкладок через `Ctrl+Tab`.
+
+#### Змінено
+- **Новий верх вікна:** єдина верхня панель із рідними кнопками ОС, підсвічуванням активної вкладки та горизонтальною панеллю іконок праворуч.
+- **Фіксація пропорцій у `Crop`:** блокування співвідношення сторін (`Esc` — повернути).
+- **Шари й таймлайн:** розділено активний кадр і ручне виділення, уніфіковано додавання й `Undo`.
+
+#### Виправлено
+- Панелі `Rulers & Guides` і `Draw Assist` тепер відкриваються поверх таймлайну.
+- Виправлено засічки в обводці фігур і помилку збірки на Linux.
+
 ## [0.6.1] - 2026-12-30
 
 ### Added

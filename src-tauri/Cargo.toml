@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.6.1"
+version = "0.7.0"
 description = "Pryma — modular pixel-art and animation editor"
 authors = ["Artem Vodoriz"]
 license = "GPL-3.0-only"
